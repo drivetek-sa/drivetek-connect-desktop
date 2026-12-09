@@ -65,7 +65,7 @@ func polkitAuthorize(action, subject string) error {
 		return errors.New("timed out waiting for authentication")
 	}
 	if strings.Contains(detail, "is not registered") {
-		return fmt.Errorf("polkit doesn't know the %s action; reinstall Pangolin", action)
+		return fmt.Errorf("polkit doesn't know the %s action; reinstall Drivetek Connect", action)
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {

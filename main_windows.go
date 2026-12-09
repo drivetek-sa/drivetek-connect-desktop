@@ -69,7 +69,7 @@ func main() {
 	setupLogging()
 
 	// Log version on startup
-	logger.Info("Pangolin version %s starting", version.Number)
+	logger.Info("Drivetek Connect version %s starting", version.Number)
 
 	// COM starts a new process to deliver a toast click (see ui.HandleToastActivation).
 	if ui.IsToastActivation(os.Args) {
@@ -161,7 +161,7 @@ func main() {
 		}
 
 		// Pipe connect failed (manager not running or not installed). Use SCM to install/start; may require UAC.
-		serviceName := config.AppName + "Manager"
+		serviceName := config.AppID + "Manager"
 		m, err := mgr.Connect()
 		if err != nil {
 			if err == windows.ERROR_ACCESS_DENIED {
@@ -197,8 +197,8 @@ func main() {
 			if managers.RequestUILaunchWithRetry(15 * time.Second) {
 				return
 			}
-			logger.Error("Could not start Pangolin. Please try again or contact your administrator.")
-			showMessageBox("Could not start Pangolin. Please try again or contact your administrator.", "Pangolin")
+			logger.Error("Could not start Drivetek Connect. Please try again or contact your administrator.")
+			showMessageBox("Could not start Drivetek Connect. Please try again or contact your administrator.", "Drivetek Connect")
 			return
 		}
 
@@ -253,8 +253,8 @@ func main() {
 
 	err := runUI("")
 	if errors.Is(err, ui.ErrWebView2Missing) {
-		showMessageBox("Pangolin needs the Microsoft Edge WebView2 Runtime, which is not installed.\n\n"+
-			"Download it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and then start Pangolin again.", config.AppName)
+		showMessageBox("Drivetek Connect needs the Microsoft Edge WebView2 Runtime, which is not installed.\n\n"+
+			"Download it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and then start Drivetek Connect again.", config.AppName)
 		os.Exit(1)
 	}
 	if err != nil {

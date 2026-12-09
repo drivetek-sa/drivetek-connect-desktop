@@ -66,7 +66,7 @@ var (
 func createTrayWindow() {
 	opts := application.WebviewWindowOptions{
 		Name:                       "tray",
-		Title:                      "Pangolin",
+		Title:                      "Drivetek Connect",
 		URL:                        "/#/tray",
 		Width:                      trayWindowWidth,
 		Height:                     trayHeight,
@@ -412,7 +412,7 @@ func showSettingsWindow(tab int, login *LoginRequest) {
 	if settingsWindow == nil {
 		opts := application.WebviewWindowOptions{
 			Name:             "settings",
-			Title:            "Pangolin Settings",
+			Title:            "Drivetek Connect Settings",
 			URL:              "/#/settings",
 			Width:            960,
 			Height:           600,

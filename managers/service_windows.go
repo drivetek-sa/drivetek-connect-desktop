@@ -36,7 +36,7 @@ func (service *managerService) Execute(args []string, r <-chan svc.ChangeRequest
 		changes <- svc.Status{State: svc.StopPending}
 	}()
 
-	logger.Info("Pangolin Manager service starting")
+	logger.Info("Drivetek Connect Manager service starting")
 
 	// A tunnel that crashed before a reboot leaves an NRPT rule that breaks
 	// all DNS until it is removed.
@@ -742,5 +742,5 @@ func sessionHasExplorer(sessionID uint32) bool {
 }
 
 func Run() error {
-	return svc.Run(config.AppName+"Manager", &managerService{})
+	return svc.Run(config.AppID+"Manager", &managerService{})
 }

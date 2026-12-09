@@ -53,7 +53,7 @@ func InstallManager() error {
 
 	// TODO: Do we want to bail if executable isn't being run from the right location?
 
-	serviceName := config.AppName + "Manager"
+	serviceName := config.AppID + "Manager"
 	service, err := m.OpenService(serviceName)
 	if err == nil {
 		status, err := service.Query()
@@ -106,7 +106,7 @@ func UninstallManager() error {
 	if err != nil {
 		return err
 	}
-	serviceName := config.AppName + "Manager"
+	serviceName := config.AppID + "Manager"
 	service, err := m.OpenService(serviceName)
 	if err != nil {
 		return err
@@ -143,7 +143,7 @@ func InstallTunnel(configJSON string) error {
 	}
 
 	// Create service name (Windows service names have restrictions)
-	serviceName := config.AppName + "Tunnel$" + sanitizeServiceName(name)
+	serviceName := config.AppID + "Tunnel$" + sanitizeServiceName(name)
 	if len(serviceName) > 80 {
 		serviceName = serviceName[:80]
 	}
@@ -181,7 +181,7 @@ func InstallTunnel(configJSON string) error {
 	}
 
 	// Save config to temp file to pass to service
-	configDir := filepath.Join(os.Getenv("ProgramData"), config.AppName, "Tunnels")
+	configDir := filepath.Join(os.Getenv("ProgramData"), config.AppID, "Tunnels")
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
@@ -217,7 +217,7 @@ func UninstallTunnel(name string) error {
 		return err
 	}
 
-	serviceName := config.AppName + "Tunnel$" + sanitizeServiceName(name)
+	serviceName := config.AppID + "Tunnel$" + sanitizeServiceName(name)
 	if len(serviceName) > 80 {
 		serviceName = serviceName[:80]
 	}
@@ -244,7 +244,7 @@ func UninstallTunnel(name string) error {
 	waitForServiceDeleted(m, serviceName, serviceDeleteTimeout)
 
 	// Clean up config file
-	configDir := filepath.Join(os.Getenv("ProgramData"), config.AppName, "Tunnels")
+	configDir := filepath.Join(os.Getenv("ProgramData"), config.AppID, "Tunnels")
 	configPath := filepath.Join(configDir, name+".json")
 	os.Remove(configPath) // Best effort cleanup
 

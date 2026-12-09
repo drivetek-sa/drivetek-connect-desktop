@@ -1,3 +1,5 @@
+> **Drivetek Connect:** this fork rebuilds the client as Drivetek Connect, with its own installer identity and update channel. See [DRIVETEK.md](DRIVETEK.md).
+
 # [Pangolin](https://pangolin.net) Client for Windows and Linux
 
 This is the official Pangolin client with GUI for Windows and Linux devices. 

@@ -109,11 +109,11 @@ func ManualUpdate() (instructions, command string) {
 	case formatDeb, formatRPM, formatArch:
 		return "", ""
 	case formatAUR:
-		return "Pangolin was installed from the AUR. Update the pangolin-client-bin package with your AUR helper, for example:",
-			"yay -Syu pangolin-client-bin"
+		return "Drivetek Connect was installed from the AUR. Update the drivetek-connect-bin package with your AUR helper, for example:",
+			"yay -Syu drivetek-connect-bin"
 	default:
-		return "This copy of Pangolin wasn't installed from a package. Download the new version from:",
-			"https://github.com/fosrl/windows-linux/releases?q=linux-&expanded=true"
+		return "This copy of Drivetek Connect wasn't installed from a package. Download the new version from:",
+			"https://github.com/t1nk333r/drivetek-connect-desktop/releases/latest"
 	}
 }
 
@@ -316,10 +316,10 @@ func install(path string) error {
 	if packageFormat() == formatArch {
 		waitForPacmanLock()
 	}
-	unit := "pangolin-client-update-" + strconv.FormatInt(time.Now().Unix(), 10)
+	unit := "drivetek-connect-update-" + strconv.FormatInt(time.Now().Unix(), 10)
 	args := append([]string{
 		"--unit=" + unit, "--collect", "--wait", "--quiet",
-		"--description=Pangolin client update",
+		"--description=Drivetek Connect client update",
 		"--setenv=DEBIAN_FRONTEND=noninteractive",
 		// zypper otherwise gives up at once if another zypper holds its lock.
 		"--setenv=ZYPP_LOCK_TIMEOUT=" + strconv.Itoa(int(packageLockTimeout/time.Second)),
@@ -381,5 +381,5 @@ func installCommand(path string) ([]string, error) {
 		// LocalFileSigLevel; its hash was checked against the signed manifest.
 		return []string{"pacman", "-U", "--noconfirm", path}, nil
 	}
-	return nil, errors.New("this copy of Pangolin can't install updates itself")
+	return nil, errors.New("this copy of Drivetek Connect can't install updates itself")
 }

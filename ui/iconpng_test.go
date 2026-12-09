@@ -10,7 +10,7 @@ import (
 
 func TestICOToPNG(t *testing.T) {
 	for _, tc := range []struct{ size, want int }{{1, 16}, {40, 48}, {64, 64}, {1000, 256}} {
-		data, err := icoToPNG(icons.Orange, tc.size)
+		data, err := icoToPNG(icons.Teal, tc.size)
 		if err != nil {
 			t.Fatalf("size %d: %v", tc.size, err)
 		}

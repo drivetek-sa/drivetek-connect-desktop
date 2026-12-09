@@ -7,11 +7,11 @@ case "$1" in
     upgrade|failed-upgrade|1) exit 0 ;;
 esac
 if [ -d /run/systemd/system ]; then
-    systemctl disable --now pangolin-client.service >/dev/null 2>&1 || true
+    systemctl disable --now drivetek-connect.service >/dev/null 2>&1 || true
     # Tells postinstall.sh that a later install is a reinstall, not an upgrade.
-    mkdir -p -m 0700 /var/lib/pangolin-client && touch /var/lib/pangolin-client/.removed
+    mkdir -p -m 0700 /var/lib/drivetek-connect && touch /var/lib/drivetek-connect/.removed
 fi
 # With the service stopped, take the DNS block page CA out of the system trust
 # store and browser policies, and delete its key.
-/usr/bin/pangolin-client --uninstall-cleanup >/dev/null 2>&1 || true
+/usr/bin/drivetek-connect --uninstall-cleanup >/dev/null 2>&1 || true
 exit 0

@@ -21,8 +21,8 @@ var cliInstallDir = "/usr/local/bin"
 const cliBinaryName = "pangolin"
 
 // cliInstallAction is the polkit action in
-// packaging/linux/net.pangolin.client.policy.
-const cliInstallAction = "net.pangolin.client.install-cli"
+// packaging/linux/sa.drivetek.connect.policy.
+const cliInstallAction = "sa.drivetek.connect.install-cli"
 
 // IsCLIInstalled reports whether the pangolin CLI is on PATH.
 func IsCLIInstalled() bool {

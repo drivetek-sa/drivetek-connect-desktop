@@ -4,8 +4,8 @@ package icons
 import _ "embed"
 
 var (
-	//go:embed icon-orange.ico
-	Orange []byte
+	//go:embed icon-teal.ico
+	Teal []byte
 
 	//go:embed icon-gray.ico
 	Gray []byte

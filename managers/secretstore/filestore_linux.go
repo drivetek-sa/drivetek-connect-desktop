@@ -14,7 +14,7 @@ import (
 )
 
 // On Linux the daemon keeps each user's secrets in root-only files:
-// /var/lib/pangolin-client/credentials/<uid>/<user id>.secrets.json. There is
+// /var/lib/drivetek-connect/credentials/<uid>/<user id>.secrets.json. There is
 // no DPAPI equivalent for a system service, so as with NetworkManager's
 // system connections, the protection is that only root can read them.
 

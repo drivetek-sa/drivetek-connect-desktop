@@ -1,0 +1,123 @@
+# Drivetek Connect (Windows and Linux)
+
+A rebranded build of the [Pangolin client for Windows and Linux](https://github.com/fosrl/windows-linux)
+(AGPL-3.0, © Fossorial, Inc.) for Drivetek's self-hosted Pangolin at
+`pangolin.aloqaili.xyz`. The `drivetek` branch carries the rebrand on top of
+upstream; `main` follows upstream. The Android and Apple builds are the sibling
+forks `drivetek-connect-android` and `drivetek-connect-apple`.
+
+## What differs from upstream
+
+- Name "Drivetek Connect" in the tray, menus, windows, notifications, installer,
+  app menu entries and GNOME Shell extension. The Drivetek "D" is the tray icon
+  (teal when connected, grey otherwise, as upstream's orange and grey) and the
+  app icon (white D with the teal fold on navy). The "DRIVETEK." wordmark
+  replaces Pangolin's. Teal `#00B8A9` is the accent, with navy `#0A1F44` text
+  on it and a deeper teal for links on light backgrounds. About links to this
+  source.
+- It installs beside the stock client rather than over it:
+
+  | | Upstream | Drivetek Connect |
+  |---|---|---|
+  | Windows exe, MSI | `Pangolin.exe`, `pangolin-amd64-*.msi` | `DrivetekConnect.exe`, `drivetek-connect-amd64-*.msi` |
+  | MSI product | "Pangolin", Fossorial, its UpgradeCode | "Drivetek Connect", Drivetek, a new UpgradeCode and component GUIDs |
+  | Windows services | `PangolinManager`, `PangolinTunnel$…` | `DrivetekConnectManager`, `DrivetekConnectTunnel$…` |
+  | Windows data | `%ProgramData%\Pangolin`, `%LOCALAPPDATA%\Pangolin` | `…\DrivetekConnect` |
+  | Named pipes | `\\.\pipe\pangolin-*` | `\\.\pipe\drivetek-connect-*` |
+  | Linux binary, package, service | `pangolin-client` | `drivetek-connect` |
+  | Linux data | `/var/lib`, `/var/log`, `/run`, `~/.config` `…/pangolin-client` | `…/drivetek-connect` |
+  | polkit, D-Bus, GNOME extension | `net.pangolin.client`, `net.pangolin.Client`, `pangolin@pangolin.net` | `sa.drivetek.connect`, `sa.drivetek.Connect`, `drivetek-connect@drivetek.sa` |
+  | Tunnel interface | `Pangolin` | `Drivetek` |
+
+  `config.AppName` is the display name; the new `config.AppID`
+  (`DrivetekConnect`) names the Windows services and directories.
+- Its own update channel and signing key (below), not `static.pangolin.net`.
+
+Unchanged, so the server sees a stock client: the device-auth application name
+("Pangolin Windows Client" / "Pangolin Linux Client"), the tunnel agent, the
+HTTP user agent (`pangolin-windows-<version>`), the default server
+`app.pangolin.net` (sign in with "your own server"), the config file name
+`pangolin.json` and the DPAPI and keyring entry names. Links to Pangolin's
+documentation, terms and privacy policy, and the "Pangolin CLI", "Pangolin
+Cloud" and "Pangolin server" wording, also stay: they name Pangolin's products.
+
+**Trade-off:** the stock Pangolin CLI hard-codes the stock app's directories,
+binary, sockets and pipes, so its companion mode (signing in with the app's
+session) does not find Drivetek Connect. The CLI still works with its own
+sign-in. The AUR files (`packaging/linux/aur/`, `aur.yml`) are upstream's and
+unused.
+
+## Versions
+
+`X.Y.Z.N`: the upstream release the build is based on, plus a Drivetek build
+number (`0.19.0.1`, `0.19.0.2`, then `0.20.0.1` after rebasing on upstream
+0.20.0). The updater compares dot-separated integers, so either kind of bump
+updates installed copies. Windows Installer ignores the fourth field, so the
+MSI allows same-version upgrades. The deb, rpm and Arch packages use the
+version as is (`version_schema: none`).
+
+## Releasing and auto-update
+
+Push a tag; `.github/workflows/drivetek-release.yml` does the rest:
+
+```sh
+git tag dtc-0.19.0.1 && git push origin dtc-0.19.0.1
+```
+
+It vets and tests, builds the Linux packages (amd64 and arm64, in an Ubuntu
+22.04 container) and the Windows MSI, makes the update manifests (BLAKE2b-256 of
+each package and its release download URL), signs them, publishes the GitHub
+release, and commits the manifests to the `gh-pages` branch. GitHub Pages
+serves that branch at <https://t1nk333r.github.io/drivetek-connect-desktop/>:
+
+- `windows-client/latest.sig`, `linux-client/latest.sig`: what the apps check
+  (`updater/constants*.go`), daily by default or from "Check for Updates…";
+- `linux-client/version.json`, `get-linux.sh`: for
+  `curl -fsSL https://t1nk333r.github.io/drivetek-connect-desktop/get-linux.sh | sh`.
+
+The channel never moves backwards. A manual run (Actions → Drivetek release →
+Run workflow) with "publish to the update channel" off makes a prerelease for
+testing without updating anyone.
+
+Windows installs the MSI in the app; deb, rpm and Arch installs update in the
+app for administrators; tar.gz installs show the release link.
+
+### Keys and secrets
+
+- **Update signing key:** signify (Ed25519), made 9 Dec 2026.
+  `~/.config/drivetek-connect/update-signify.sec` on luna (mode 600, no
+  passphrase) and the repository secret `UPDATE_SIGNING_KEY`. The public key is
+  `releasePublicKeyBase64` in `updater/constants.go`:
+  `RWRhBJ/PlCahGpDn/2Q1CDBrfhaGqq+CyO+cYzsz5YWQ2viJHvWehI7N`. **Back the secret
+  key up** (Bitwarden): without it no installed copy accepts another update,
+  and a replacement key needs a manual reinstall everywhere.
+- **Windows code signing (optional):** `WINDOWS_SIGNING_PFX_B64` and
+  `WINDOWS_SIGNING_PFX_PASSWORD`. Without them the exe and MSI are unsigned and
+  SmartScreen warns on first install. Updates don't depend on it: upstream's
+  Authenticode check in the updater is commented out, and the signed manifest
+  carries each MSI's hash.
+
+## Building by hand
+
+Linux, on a machine with Go, Node.js, GTK 3 and WebKitGTK 4.1 (luna has them),
+plus [nfpm](https://nfpm.goreleaser.com) for packages:
+
+```sh
+make build-linux VERSION=0.19.0.1          # build/drivetek-connect
+make package-linux VERSION=0.19.0.1        # deb, rpm, pkg.tar.zst, tar.gz
+```
+
+Windows: `make build-windows VERSION=0.19.0.1` cross-compiles
+`build/DrivetekConnect.exe` anywhere; the MSI needs WiX on Windows
+(`scripts\build-msi.bat 0.19.0.1`), which is why CI builds it.
+
+## Rebasing on upstream
+
+```sh
+git fetch upstream && git switch main && git merge --ff-only upstream/main && git push origin main
+git switch drivetek && git rebase main
+```
+
+Conflicts are mostly string literals. New upstream user-visible "Pangolin"
+strings and new `pangolin-client` paths need the same treatment; check with
+`git grep -n 'pangolin-client\|"Pangolin'`. Then tag the next `dtc-` version.

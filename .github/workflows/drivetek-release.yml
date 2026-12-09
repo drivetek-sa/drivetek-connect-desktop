@@ -1,0 +1,477 @@
+name: Drivetek release
+
+# Builds and publishes a Drivetek Connect release for Windows and Linux, and
+# moves the auto-update channel to it.
+#
+# Push a tag named dtc-X.Y.Z.N: X.Y.Z is the upstream Pangolin client version
+# the release is built on and N counts Drivetek builds of it (dtc-0.19.0.1,
+# dtc-0.19.0.2, then dtc-0.20.0.1 after rebasing on upstream 0.20.0). The
+# updater compares dot-separated integers, so a higher N updates installed
+# copies of the same upstream version.
+#
+# The workflow:
+#   1. vets and tests the code;
+#   2. builds the Linux packages (deb, rpm, Arch, tar.gz; amd64 and arm64) and
+#      the Windows MSI (signed with Authenticode only if a certificate is set);
+#   3. makes the update manifests (BLAKE2b-256 of every package, pointing at
+#      the release assets) and signs them with the Drivetek signify key;
+#   4. publishes a GitHub release with the packages and manifests;
+#   5. publishes the manifests to the gh-pages branch, which GitHub Pages serves
+#      at https://t1nk333r.github.io/drivetek-connect-desktop/. The apps read
+#      windows-client/latest.sig and linux-client/latest.sig from there
+#      (updater/constants*.go), so this step is what makes them update.
+#
+# Run it by hand (workflow_dispatch) with publish_channel off to build a test
+# release: it is marked as a prerelease and the update channel is left alone.
+#
+# Secrets:
+# - UPDATE_SIGNING_KEY (required): the signify secret key, the contents of
+#   ~/.config/drivetek-connect/update-signify.sec on luna. Its public key is
+#   releasePublicKeyBase64 in updater/constants.go.
+# - WINDOWS_SIGNING_PFX_B64 and WINDOWS_SIGNING_PFX_PASSWORD (optional): a code
+#   signing certificate as base64 PFX. Without them the exe and MSI are
+#   unsigned: SmartScreen warns on first install, and updates still work
+#   because the updater checks the signed manifest, not Authenticode.
+
+on:
+  push:
+    tags:
+      - "dtc-[0-9]+.[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build (dtc-X.Y.Z.N)"
+        required: true
+        type: string
+      publish_channel:
+        description: "Publish to the update channel (off: prerelease only)"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drivetek-release
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  # Tag pushes always publish; a manual run publishes only when asked.
+  PUBLISH_CHANNEL: ${{ github.event_name == 'push' || inputs.publish_channel }}
+
+jobs:
+  check:
+    name: Check version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check the tag is a Drivetek release version
+        id: version
+        run: |
+          set -eu
+          if ! printf '%s' "$TAG" | grep -Eq '^dtc-[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Invalid tag: $TAG (expected dtc-X.Y.Z.N)" >&2; exit 1
+          fi
+          version="${TAG#dtc-}"
+          # Each part must fit the updater's uint16 and the MSI's limits
+          # (major, minor <= 255; build <= 65535).
+          IFS=. read -r a b c d <<< "$version"
+          if [ "$a" -gt 255 ] || [ "$b" -gt 255 ] || [ "$c" -gt 65535 ] || [ "$d" -gt 65535 ]; then
+            echo "Version part out of range: $version" >&2; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Vet and test
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install GTK and WebKitGTK
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - name: Linux vet and tests
+        run: |
+          go vet -tags gtk3 ./...
+          go test -tags gtk3 ./...
+
+      - name: Windows vet and build
+        env:
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          go vet -unsafeptr=false ./...
+          go build -tags production -o /dev/null .
+
+  # ---------------------------------------------------------------------------
+  # Linux: deb, rpm, Arch and tar.gz per architecture
+  # ---------------------------------------------------------------------------
+  linux-package:
+    name: Linux package (${{ matrix.arch }})
+    needs: [check, test]
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # Ubuntu 22.04's glibc (2.35) is the oldest the packages need, so they
+    # install on Ubuntu 22.04+, Debian 12+, Fedora and Arch.
+    container: ubuntu:22.04
+    env:
+      GOFLAGS: -buildvcs=false
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq build-essential pkg-config git ca-certificates libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Build packages
+        run: |
+          # nfpm needs a newer Go than go.mod pins; let just this install
+          # fetch the toolchain it asks for (setup-go sets GOTOOLCHAIN=local).
+          GOTOOLCHAIN=auto go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
+          make package-linux VERSION="$VERSION" LINUX_GOARCH=${{ matrix.arch }} NFPM="$(go env GOPATH)/bin/nfpm"
+          ls -la build
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: |
+            build/drivetek-connect-*.deb
+            build/drivetek-connect-*.rpm
+            build/drivetek-connect-*.pkg.tar.zst
+            build/drivetek-connect-*.tar.gz
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Windows: cross-compile the exe here, build the MSI on Windows
+  # ---------------------------------------------------------------------------
+  windows-build:
+    name: Windows build
+    needs: [check, test]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Build DrivetekConnect.exe
+        run: |
+          make build-windows VERSION="$VERSION"
+          ls -la build
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-exe
+          path: build/DrivetekConnect.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-msi:
+    name: Windows MSI
+    needs: [check, windows-build]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      EXE: build/DrivetekConnect.exe
+      WIX_VERSION: "5.0.2"
+      WINTUN_VERSION: "0.14.1"
+      WINTUN_SHA256: 07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51
+      WEBVIEW2_BOOTSTRAPPER_URL: https://go.microsoft.com/fwlink/p/?LinkId=2124703
+      TSA_URL: http://timestamp.digicert.com
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-exe
+          path: build
+
+      - name: Install WiX, fetch Wintun and the WebView2 bootstrapper
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "wintun.zip"
+          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-$env:WINTUN_VERSION.zip" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:WINTUN_SHA256) { throw "wintun checksum mismatch: $hash" }
+          $wt = Join-Path $env:RUNNER_TEMP "wintun"
+          Expand-Archive -Path $zip -DestinationPath $wt -Force
+          Copy-Item (Join-Path $wt "wintun/bin/amd64/wintun.dll") dll/wintun.dll
+
+          # Microsoft updates the Evergreen bootstrapper in place, so there is
+          # no fixed hash to pin; check its Microsoft signature instead.
+          $wv2 = "dll/MicrosoftEdgeWebview2Setup.exe"
+          Invoke-WebRequest -Uri $env:WEBVIEW2_BOOTSTRAPPER_URL -OutFile $wv2
+          $sig = Get-AuthenticodeSignature -FilePath $wv2
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            throw "WebView2 bootstrapper signature check failed: $($sig.Status) $($sig.SignerCertificate.Subject)"
+          }
+
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "failed to install wix" }
+          $tools = "$env:USERPROFILE\.dotnet\tools"
+          $tools | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & "$tools\wix.exe" extension add -g "WixToolset.Util.wixext/$env:WIX_VERSION"
+          if ($LASTEXITCODE -ne 0) { throw "failed to add WixToolset.Util.wixext" }
+
+      - name: Prepare code signing
+        env:
+          WINDOWS_SIGNING_PFX_B64: ${{ secrets.WINDOWS_SIGNING_PFX_B64 }}
+        run: |
+          if (-not $env:WINDOWS_SIGNING_PFX_B64) {
+            "::warning::WINDOWS_SIGNING_PFX_B64 is not set; the exe and MSI are unsigned"
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "signing.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX_B64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          "SIGNING_PFX=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SIGNTOOL=$($signtool.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Sign DrivetekConnect.exe
+        if: env.SIGNING_PFX != ''
+        env:
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+        run: |
+          & $env:SIGNTOOL sign /fd SHA256 /td SHA256 /tr $env:TSA_URL /d "Drivetek Connect" `
+            /f $env:SIGNING_PFX /p $env:WINDOWS_SIGNING_PFX_PASSWORD $env:EXE
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed for $env:EXE" }
+
+      - name: Build MSI
+        run: |
+          $msi = "build/drivetek-connect-amd64-$env:VERSION.msi"
+          wix build -arch x64 -ext WixToolset.Util.wixext -d "Version=$env:VERSION" -d BuildDir=build -d ProjectDir=. -o $msi pangolin.wxs
+          if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
+          "MSI=$msi" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Sign MSI
+        if: env.SIGNING_PFX != ''
+        env:
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+        run: |
+          & $env:SIGNTOOL sign /fd SHA256 /td SHA256 /tr $env:TSA_URL /d "Drivetek Connect" `
+            /f $env:SIGNING_PFX /p $env:WINDOWS_SIGNING_PFX_PASSWORD $env:MSI
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed for $env:MSI" }
+
+      - name: Remove the certificate
+        if: always()
+        run: if ($env:SIGNING_PFX) { Remove-Item -Force -ErrorAction SilentlyContinue $env:SIGNING_PFX }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-msi
+          path: build/drivetek-connect-amd64-*.msi
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Signed update manifests and the GitHub release
+  # ---------------------------------------------------------------------------
+  release:
+    name: Release
+    needs: [check, linux-package, windows-msi]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      # Where the manifests tell the apps to download each package.
+      DOWNLOAD_LOCATION_TEMPLATE: https://github.com/${{ github.repository }}/releases/download/dtc-%s/%s
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-*
+          merge-multiple: true
+          path: build
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-msi
+          path: build
+
+      - name: Make and sign the update manifests
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -eu
+          if [ -z "${UPDATE_SIGNING_KEY}" ]; then
+            echo "UPDATE_SIGNING_KEY is not set: installed apps would reject an unsigned manifest" >&2
+            exit 1
+          fi
+          sudo apt-get install -y -qq signify-openbsd
+          key="${RUNNER_TEMP}/release.sec"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "${UPDATE_SIGNING_KEY}" > "$key"
+          chmod 600 "$key"
+
+          scripts/generate-manifest.sh "build/drivetek-connect-amd64-${VERSION}.msi"
+          scripts/sign-manifest.sh "$key"
+          cp build/latest.sig build/windows-latest.sig
+
+          scripts/generate-linux-manifest.sh
+          scripts/sign-manifest.sh "$key" build/linux
+          cp build/linux/latest.sig build/linux-latest.sig
+
+          # Same check the apps make, against the public key they carry.
+          pub=$(sed -n 's/.*releasePublicKeyBase64 = "\(.*\)"/\1/p' updater/constants.go)
+          printf 'untrusted comment: Drivetek Connect desktop updates public key\n%s\n' "$pub" > "${RUNNER_TEMP}/release.pub"
+          for sig in build/windows-latest.sig build/linux-latest.sig; do
+            signify-openbsd -V -e -p "${RUNNER_TEMP}/release.pub" -x "$sig" -m /dev/null
+          done
+
+      - name: Make version.json for get-linux.sh
+        run: |
+          set -eu
+          {
+            printf '{\n  "latestVersion": "%s",\n  "sha256": {\n' "$VERSION"
+            first=1
+            for f in build/drivetek-connect-*.deb build/drivetek-connect-*.rpm build/drivetek-connect-*.pkg.tar.zst build/drivetek-connect-*.tar.gz; do
+              [ $first -eq 1 ] || printf ',\n'
+              first=0
+              printf '    "%s": "%s"' "$(basename "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"
+            done
+            printf '\n  }\n}\n'
+          } > build/version.json
+          python3 -m json.tool build/version.json
+
+      - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Drivetek Connect ${{ env.VERSION }}
+          prerelease: ${{ env.PUBLISH_CHANNEL != 'true' }}
+          make_latest: ${{ env.PUBLISH_CHANNEL == 'true' }}
+          fail_on_unmatched_files: true
+          body: |
+            Drivetek Connect ${{ env.VERSION }} for Windows and Linux. The first three parts of the version are the Pangolin client release it is built on; the last counts Drivetek builds of it.
+
+            - Windows 10+: `drivetek-connect-amd64-${{ env.VERSION }}.msi`
+            - Debian/Ubuntu: `.deb`; Fedora/openSUSE: `.rpm`; Arch: `.pkg.tar.zst`; others: `.tar.gz` with `install.sh`
+            - Or: `curl -fsSL https://t1nk333r.github.io/drivetek-connect-desktop/get-linux.sh | sh`
+
+            Installed copies update themselves from the signed manifests. Source: AGPL-3.0, this repository.
+          files: |
+            build/drivetek-connect-*.msi
+            build/drivetek-connect-*.deb
+            build/drivetek-connect-*.rpm
+            build/drivetek-connect-*.pkg.tar.zst
+            build/drivetek-connect-*.tar.gz
+            build/windows-latest.sig
+            build/linux-latest.sig
+            build/version.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-channel
+          path: |
+            build/windows-latest.sig
+            build/linux-latest.sig
+            build/version.json
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # The update channel: GitHub Pages from the gh-pages branch
+  # ---------------------------------------------------------------------------
+  publish-channel:
+    name: Publish update channel
+    needs: [check, release]
+    if: ${{ github.event_name == 'push' || inputs.publish_channel }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          path: src
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: gh-pages
+          path: site
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: update-channel
+          path: channel
+
+      - name: Update the channel
+        run: |
+          set -eu
+          cd site
+          # Never move the channel backwards: a re-run of an older tag must
+          # not downgrade what installed copies see.
+          if [ -f linux-client/version.json ]; then
+            current=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["latestVersion"])' linux-client/version.json)
+            newest=$(printf '%s\n%s\n' "$current" "$VERSION" | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -1)
+            if [ "$newest" != "$VERSION" ]; then
+              echo "::warning::The channel is at $current, newer than $VERSION; leaving it"
+              exit 0
+            fi
+          fi
+          mkdir -p windows-client linux-client
+          cp ../channel/windows-latest.sig windows-client/latest.sig
+          cp ../channel/linux-latest.sig linux-client/latest.sig
+          cp ../channel/version.json linux-client/version.json
+          cp ../src/get-linux.sh get-linux.sh
+          touch .nojekyll
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The channel is already at $VERSION"
+            exit 0
+          fi
+          git commit -m "Update channel: Drivetek Connect $VERSION"
+          git push origin HEAD:gh-pages

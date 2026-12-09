@@ -9,19 +9,19 @@ import (
 )
 
 // UserDataDir is the per-user directory for config, accounts and caches:
-// %LOCALAPPDATA%\Pangolin, or %APPDATA%\Pangolin as a fallback.
+// %LOCALAPPDATA%\DrivetekConnect, or %APPDATA%\DrivetekConnect as a fallback.
 func UserDataDir() string {
 	appData := os.Getenv("LOCALAPPDATA")
 	if appData == "" {
 		appData = os.Getenv("APPDATA")
 	}
-	return filepath.Join(appData, AppName)
+	return filepath.Join(appData, AppID)
 }
 
 // GetProgramDataDir returns the base ProgramData directory for the application
 // The installer should create this directory and place application files here
 func GetProgramDataDir() string {
-	return filepath.Join(os.Getenv("PROGRAMDATA"), AppName)
+	return filepath.Join(os.Getenv("PROGRAMDATA"), AppID)
 }
 
 // GetLogDir returns the directory path for log files
@@ -35,7 +35,7 @@ func DaemonLogDir() string {
 	return GetLogDir()
 }
 
-// systemConfigPath is the machine-wide config file, %ProgramData%\Pangolin\pangolin.json.
+// systemConfigPath is the machine-wide config file, %ProgramData%\DrivetekConnect\pangolin.json.
 func systemConfigPath() string {
 	return filepath.Join(GetProgramDataDir(), ConfigFileName)
 }

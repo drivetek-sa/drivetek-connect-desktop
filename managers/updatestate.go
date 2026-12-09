@@ -103,7 +103,7 @@ func stageUpdate(version string) error {
 	updateLock.Lock()
 	stagedUpdate = staged
 	updateLock.Unlock()
-	logger.Info("Update %s downloaded; it will be installed the next time Pangolin quits or launches", staged.Version())
+	logger.Info("Update %s downloaded; it will be installed the next time Drivetek Connect quits or launches", staged.Version())
 	return nil
 }
 

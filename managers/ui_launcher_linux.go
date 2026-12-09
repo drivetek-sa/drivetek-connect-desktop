@@ -13,12 +13,12 @@ import (
 )
 
 // ErrUIAlreadyRunning is returned by AttachUI when this user already has a UI.
-var ErrUIAlreadyRunning = errors.New("the Pangolin UI is already running")
+var ErrUIAlreadyRunning = errors.New("the Drivetek Connect UI is already running")
 
 // ErrUpdateInstalling is returned by AttachUI while the daemon installs an
 // update. The UI shows that it is updating, waits with WaitForUpdateInstall,
 // then starts again so the new version runs.
-var ErrUpdateInstalling = errors.New("Pangolin is installing an update")
+var ErrUpdateInstalling = errors.New("Drivetek Connect is installing an update")
 
 // currentSessionID identifies this UI to the daemon. Linux runs one UI per
 // user, so the UID plays the part of the Windows session ID.
@@ -103,7 +103,7 @@ func AttachUI() (reader, writer, events *os.File, err error) {
 func RequestUIAction(action UIAction) bool {
 	conn, err := dialDaemon()
 	if err != nil {
-		logger.Error("Failed to connect to the Pangolin daemon: %v", err)
+		logger.Error("Failed to connect to the Drivetek Connect daemon: %v", err)
 		return false
 	}
 	defer conn.Close()

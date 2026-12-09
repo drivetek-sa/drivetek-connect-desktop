@@ -67,7 +67,7 @@ func setupLogging() {
 	// Set the custom logger output
 	logInstance.SetOutput(file)
 
-	logger.Info("Pangolin logging initialized - log file: %s, log level: %s", logFile, logLevelStr)
+	logger.Info("Drivetek Connect logging initialized - log file: %s, log level: %s", logFile, logLevelStr)
 }
 
 // rotateLogFile handles daily log rotation

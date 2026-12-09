@@ -1,23 +1,23 @@
 [Unit]
-Description=Pangolin client background service
+Description=Drivetek Connect client background service
 Documentation=https://docs.pangolin.net
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/pangolin-client --daemon
+ExecStart=/usr/bin/drivetek-connect --daemon
 Restart=on-failure
 RestartSec=2
 # SIGTERM goes to the daemon only, which stops each tunnel cleanly so DNS and
 # routes are restored; anything left is killed when the timeout runs out.
 KillMode=mixed
 TimeoutStopSec=45
-RuntimeDirectory=pangolin-client
+RuntimeDirectory=drivetek-connect
 RuntimeDirectoryMode=0755
-StateDirectory=pangolin-client
+StateDirectory=drivetek-connect
 StateDirectoryMode=0700
-LogsDirectory=pangolin-client
+LogsDirectory=drivetek-connect
 LogsDirectoryMode=0755
 
 [Install]

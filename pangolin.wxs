@@ -1,70 +1,72 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  MSI installer for Pangolin (WiX v4+ schema).
+  MSI installer for Drivetek Connect, a rebuild of the Pangolin client (WiX v4+ schema).
   Built in CI by the windows-sign job in .github/workflows/cicd.yml, or locally
   with scripts\build-msi.bat:
-    wix build -arch x64 -ext WixToolset.Util.wixext -d Version=X.Y.Z -d BuildDir=build -d ProjectDir=. -o build/pangolin-amd64-X.Y.Z.msi pangolin.wxs
-  Version must be numeric (X.Y.Z); drop any -rc.N suffix.
+    wix build -arch x64 -ext WixToolset.Util.wixext -d Version=X.Y.Z.W -d BuildDir=build -d ProjectDir=. -o build/drivetek-connect-amd64-X.Y.Z.W.msi pangolin.wxs
+  Version must be numeric (X.Y.Z.W); drop any -rc.N suffix.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Pangolin" 
+  <Package Name="Drivetek Connect" 
            Language="1033" 
            Version="$(var.Version)" 
-           Manufacturer="Fossorial" 
-           UpgradeCode="165F13D3-9A2F-4AF7-9C68-474A8256B274"
+           Manufacturer="Drivetek" 
+           UpgradeCode="8B733A8B-B2F0-43FC-9056-F5658C016EAF"
            Compressed="yes">
     
-    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <!-- Windows Installer ignores the fourth version field, which carries the
+         Drivetek build number, so same-version upgrades have to be allowed. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <!-- Define the directory structure using StandardDirectory for WiX v4 -->
     <!-- Use ProgramFiles64Folder to ensure 64-bit Program Files directory -->
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="Pangolin">
-        <Component Id="PangolinExe" Guid="4FE37947-1773-42EB-8BDE-6B46CE0E8ECC">
+      <Directory Id="INSTALLFOLDER" Name="Drivetek Connect">
+        <Component Id="PangolinExe" Guid="D98AA27A-CB92-4258-B4EE-D5BEFAF9717A">
           <File Id="PangolinExe" 
-                Source="$(var.BuildDir)/Pangolin.exe" 
+                Source="$(var.BuildDir)/DrivetekConnect.exe" 
                 KeyPath="yes" />
           <ServiceInstall Id="PangolinManagerInstall"
-                          Name="PangolinManager"
-                          DisplayName="Pangolin Manager"
-                          Description="Pangolin Manager Service"
+                          Name="DrivetekConnectManager"
+                          DisplayName="Drivetek Connect Manager"
+                          Description="Drivetek Connect Manager Service"
                           Type="ownProcess"
                           Start="auto"
                           ErrorControl="normal"
                           Arguments="/managerservice"
                           Vital="yes" />
           <ServiceControl Id="PangolinManagerControl"
-                          Name="PangolinManager"
+                          Name="DrivetekConnectManager"
                           Start="install"
                           Stop="both"
                           Remove="uninstall"
                           Wait="yes" />
         </Component>
-        <Component Id="WintunDll" Guid="A8B9C0D1-E2F3-4A5B-8C9D-0E1F2A3B4C5D">
+        <Component Id="WintunDll" Guid="934007AE-E1FB-4EE9-ADAF-10AB617C94D2">
           <File Id="WintunDll" 
                 Source="$(var.ProjectDir)/dll/wintun.dll" 
                 KeyPath="yes" />
         </Component>
         <!-- Icons in the same directory as the executable -->
         <Directory Id="IconsFolder" Name="icons">
-          <Component Id="IconOrange" Guid="DBF8097D-9CBE-434A-AC8D-E1A3CF62022C">
-            <File Id="IconOrange" 
-                  Source="$(var.ProjectDir)/icons/icon-orange.ico" 
+          <Component Id="IconTeal" Guid="9275E60C-A4D6-4B0F-87EF-3DD6EF038820">
+            <File Id="IconTeal" 
+                  Source="$(var.ProjectDir)/icons/icon-teal.ico" 
                   KeyPath="yes" />
             <RemoveFolder Id="IconsFolder" On="uninstall" />
           </Component>
-          <Component Id="IconGray" Guid="BFA27572-3602-469B-A8B3-90B5C0AA833E">
+          <Component Id="IconGray" Guid="ABEE5875-16C4-45AC-BF21-AC9A02621D80">
             <File Id="IconGray" 
                   Source="$(var.ProjectDir)/icons/icon-gray.ico" 
                   KeyPath="yes" />
           </Component>
-          <Component Id="WordMarkBlack" Guid="C3D4E5F6-A7B8-5C6D-9E0F-1A2B3C4D5E6F">
+          <Component Id="WordMarkBlack" Guid="407D2D7D-A1EC-4984-95E8-C4C91B88D512">
             <File Id="WordMarkBlack" 
                   Source="$(var.ProjectDir)/icons/word_mark_black.png" 
                   KeyPath="yes" />
           </Component>
-          <Component Id="WordMarkWhite" Guid="D4E5F6A7-B8C9-6D7E-0F1A-2B3C4D5E6F7A">
+          <Component Id="WordMarkWhite" Guid="05E68434-3A72-40BE-95B3-BFE65EC8C65A">
             <File Id="WordMarkWhite" 
                   Source="$(var.ProjectDir)/icons/word_mark_white.png" 
                   KeyPath="yes" />
@@ -75,14 +77,14 @@
 
     <!-- Desktop shortcut -->
     <StandardDirectory Id="DesktopFolder">
-      <Component Id="DesktopShortcut" Guid="A1B2C3D4-E5F6-4A5B-8C9D-0E1F2A3B4C5D">
+      <Component Id="DesktopShortcut" Guid="0627FF62-9A1C-4F47-83C2-DAE2170E91B3">
         <Shortcut Id="DesktopShortcut"
-                  Name="Pangolin"
-                  Description="Pangolin Application"
-                  Target="[INSTALLFOLDER]Pangolin.exe"
+                  Name="Drivetek Connect"
+                  Description="Drivetek Connect"
+                  Target="[INSTALLFOLDER]DrivetekConnect.exe"
                   Icon="ProductIcon" />
         <RegistryValue Root="HKCU"
-                       Key="Software\Fossorial\Pangolin"
+                       Key="Software\Drivetek\Drivetek Connect"
                        Name="DesktopShortcut"
                        Type="integer"
                        Value="1"
@@ -92,16 +94,16 @@
 
     <!-- Start Menu shortcut -->
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="ProgramMenuDir" Name="Pangolin">
-        <Component Id="StartMenuShortcut" Guid="B2C3D4E5-F6A7-5B6C-9D0E-1F2A3B4C5D6E">
+      <Directory Id="ProgramMenuDir" Name="Drivetek Connect">
+        <Component Id="StartMenuShortcut" Guid="C9A799FE-5F23-4FDB-82D8-5AEB7EC4EFCE">
           <Shortcut Id="StartMenuShortcut"
-                    Name="Pangolin"
-                    Description="Pangolin Application"
-                    Target="[INSTALLFOLDER]Pangolin.exe"
+                    Name="Drivetek Connect"
+                    Description="Drivetek Connect"
+                    Target="[INSTALLFOLDER]DrivetekConnect.exe"
                     Icon="ProductIcon" />
           <RemoveFolder Id="ProgramMenuDir" On="uninstall" />
           <RegistryValue Root="HKCU"
-                         Key="Software\Fossorial\Pangolin"
+                         Key="Software\Drivetek\Drivetek Connect"
                          Name="StartMenuShortcut"
                          Type="integer"
                          Value="1"
@@ -111,10 +113,10 @@
     </StandardDirectory>
 
     <!-- Feature required by WiX - all components must be referenced by a feature -->
-    <Feature Id="ProductFeature" Title="Pangolin" Level="1">
+    <Feature Id="ProductFeature" Title="Drivetek Connect" Level="1">
       <ComponentRef Id="PangolinExe" />
       <ComponentRef Id="WintunDll" />
-      <ComponentRef Id="IconOrange" />
+      <ComponentRef Id="IconTeal" />
       <ComponentRef Id="IconGray" />
       <ComponentRef Id="WordMarkBlack" />
       <ComponentRef Id="WordMarkWhite" />
@@ -123,7 +125,7 @@
     </Feature>
 
     <!-- Icon for the installer -->
-    <Icon Id="ProductIcon" SourceFile="$(var.ProjectDir)/icons/icon-orange.ico" />
+    <Icon Id="ProductIcon" SourceFile="$(var.ProjectDir)/icons/icon-teal.ico" />
     <Property Id="ARPPRODUCTICON" Value="ProductIcon" />
 
     <!-- The UI renders in WebView2. Windows 11 and current Windows 10 ship the
@@ -152,9 +154,9 @@
                   Impersonate="no"
                   Return="ignore" />
 
-    <!-- Remove runtime-registered PangolinManager before MSI-owned ServiceInstall (upgrade from legacy MSI). -->
+    <!-- Remove runtime-registered DrivetekConnectManager before MSI-owned ServiceInstall (upgrade from legacy MSI). -->
     <SetProperty Id="CleanupOrphanedManagerService"
-                 Value="&quot;[%ComSpec]&quot; /c &quot;[System64Folder]sc.exe&quot; stop PangolinManager &amp; &quot;[System64Folder]sc.exe&quot; delete PangolinManager"
+                 Value="&quot;[%ComSpec]&quot; /c &quot;[System64Folder]sc.exe&quot; stop DrivetekConnectManager &amp; &quot;[System64Folder]sc.exe&quot; delete DrivetekConnectManager"
                  Sequence="execute"
                  Before="CleanupOrphanedManagerService" />
     <CustomAction Id="CleanupOrphanedManagerService"
@@ -165,9 +167,9 @@
                   Return="ignore" />
 
     <!-- On removal (not upgrade): take the DNS block page CA out of the machine
-         trust store and delete its key. Needs Pangolin.exe, so before RemoveFiles. -->
+         trust store and delete its key. Needs DrivetekConnect.exe, so before RemoveFiles. -->
     <SetProperty Id="UninstallCleanup"
-                 Value="&quot;[INSTALLFOLDER]Pangolin.exe&quot; /uninstallcleanup"
+                 Value="&quot;[INSTALLFOLDER]DrivetekConnect.exe&quot; /uninstallcleanup"
                  Sequence="execute"
                  Before="UninstallCleanup" />
     <CustomAction Id="UninstallCleanup"

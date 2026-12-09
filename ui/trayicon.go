@@ -43,7 +43,7 @@ var (
 func trayIconForState(state tunnel.State) []byte {
 	switch state {
 	case tunnel.StateRunning:
-		return icons.Orange
+		return icons.Teal
 	case tunnel.StateStopped:
 		return icons.Gray
 	case tunnel.StateStopping:

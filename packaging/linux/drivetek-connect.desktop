@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Drivetek Connect
+GenericName=VPN Client
+Comment=Connect to your Drivetek networks
+Exec=drivetek-connect
+Icon=drivetek-connect
+Terminal=false
+Categories=Network;
+Keywords=VPN;Drivetek;Pangolin;Tunnel;
+StartupNotify=false
+StartupWMClass=drivetek-connect

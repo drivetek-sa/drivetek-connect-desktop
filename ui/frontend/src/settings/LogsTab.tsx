@@ -159,7 +159,7 @@ export function LogsTab({ visible }: { visible: boolean }) {
                   }}
                   className={[
                     "absolute left-0 flex w-full font-mono text-[11.5px]",
-                    isSelected ? "bg-mac-accent text-white" : row.index % 2 ? "bg-mac-row-alt" : "",
+                    isSelected ? "bg-mac-accent text-mac-accent-text" : row.index % 2 ? "bg-mac-row-alt" : "",
                   ].join(" ")}
                   style={{ top: row.start, height: rowHeight, lineHeight: `${rowHeight}px` }}
                 >
@@ -270,7 +270,7 @@ function ContextMenu({
           }}
           className={[
             "flex h-[22px] items-center gap-6 rounded-[4px] px-2 text-[13px]",
-            it.enabled ? "cursor-default hover:bg-mac-accent hover:text-white" : "text-mac-tertiary",
+            it.enabled ? "cursor-default hover:bg-mac-accent hover:text-mac-accent-text" : "text-mac-tertiary",
           ].join(" ")}
         >
           <span className="flex-1">{it.label}</span>

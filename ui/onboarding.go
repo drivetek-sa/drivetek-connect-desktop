@@ -78,7 +78,7 @@ func skipOnboardingForUsedInstall() {
 	if !usedBefore {
 		return
 	}
-	logger.Info("Pangolin was used on this computer before; skipping setup")
+	logger.Info("Drivetek Connect was used on this computer before; skipping setup")
 	configManager.SetOnboardingSeenWelcome(true)
 	configManager.SetOnboardingAcknowledgedPrivacy(true)
 }
@@ -117,7 +117,7 @@ func showOnboardingWindow() {
 	if onboardingWindow == nil {
 		opts := application.WebviewWindowOptions{
 			Name:                "onboarding",
-			Title:               "Pangolin Setup",
+			Title:               "Drivetek Connect Setup",
 			URL:                 "/#/onboarding",
 			Width:               560,
 			Height:              520,

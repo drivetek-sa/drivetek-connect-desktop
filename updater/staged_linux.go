@@ -17,7 +17,7 @@ import (
 	"golang.org/x/crypto/blake2b"
 )
 
-// A downloaded update is kept in /var/lib/pangolin-client/updates so it
+// A downloaded update is kept in /var/lib/drivetek-connect/updates so it
 // survives reboots and can be installed the next time Pangolin quits or
 // launches, as on Windows. The signed manifest it came from is kept beside it,
 // and both are checked again before installing. The directory is root-only.

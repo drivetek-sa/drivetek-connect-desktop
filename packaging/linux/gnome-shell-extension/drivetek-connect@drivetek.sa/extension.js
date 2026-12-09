@@ -2,9 +2,9 @@
 //
 // GNOME has no tray of its own, and the AppIndicator extension only opens an
 // app's popup on a double click. This button talks to the running Pangolin
-// client over D-Bus (net.pangolin.Client): a left click opens Pangolin's
+// client over D-Bus (sa.drivetek.Connect): a left click opens Pangolin's
 // popup beside it, a right click offers Quit. While this extension runs, it
-// owns net.pangolin.Client.ShellExtension so the client hides its regular
+// owns sa.drivetek.Connect.ShellExtension so the client hides its regular
 // tray icon. It also tells the client about clicks on the desktop
 // background, which don't move keyboard focus and so wouldn't close the
 // popup otherwise.
@@ -19,14 +19,14 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-const CLIENT_NAME = 'net.pangolin.Client';
-const CLIENT_PATH = '/net/pangolin/Client';
-const EXTENSION_NAME = 'net.pangolin.Client.ShellExtension';
-const CLIENT_WM_CLASS = 'pangolin-client';
+const CLIENT_NAME = 'sa.drivetek.Connect';
+const CLIENT_PATH = '/sa/drivetek/Connect';
+const EXTENSION_NAME = 'sa.drivetek.Connect.ShellExtension';
+const CLIENT_WM_CLASS = 'drivetek-connect';
 
 const ClientProxy = Gio.DBusProxy.makeProxyWrapper(`
 <node>
-  <interface name="net.pangolin.Client1">
+  <interface name="sa.drivetek.Connect1">
     <method name="Activate">
       <arg type="i" direction="in" name="x"/>
       <arg type="i" direction="in" name="y"/>
@@ -72,7 +72,7 @@ export default class PangolinExtension extends Extension {
             if (cancellable.is_cancelled())
                 return;
             if (error) {
-                console.error(`Pangolin: could not reach the client: ${error}`);
+                console.error(`Drivetek Connect: could not reach the client: ${error}`);
                 return;
             }
             this._proxy = proxy;
@@ -96,11 +96,11 @@ export default class PangolinExtension extends Extension {
     }
 
     _createButton() {
-        const button = new PanelMenu.Button(0.0, 'Pangolin', false);
+        const button = new PanelMenu.Button(0.0, 'Drivetek Connect', false);
         this._icon = new St.Icon({style_class: 'system-status-icon'});
         button.add_child(this._icon);
 
-        const quit = new PopupMenu.PopupMenuItem('Quit Pangolin');
+        const quit = new PopupMenu.PopupMenuItem('Quit Drivetek Connect');
         quit.connect('activate', () => this._proxy?.QuitAsync().catch(logError));
         button.menu.addMenuItem(quit);
 
@@ -154,7 +154,7 @@ export default class PangolinExtension extends Extension {
         if (icon && icon.n_children() > 0)
             this._icon.gicon = Gio.BytesIcon.new(icon.get_data_as_bytes());
         const tooltip = this._proxy.get_cached_property('Tooltip')?.unpack() ?? '';
-        this._button.accessible_name = tooltip || 'Pangolin';
+        this._button.accessible_name = tooltip || 'Drivetek Connect';
         const visible = this._proxy.get_cached_property('PopupVisible')?.unpack() ?? false;
         this._watchClicks(visible);
     }
@@ -190,7 +190,7 @@ export default class PangolinExtension extends Extension {
         return global.get_window_actors().some(actor => {
             const win = actor.meta_window;
             // X11 reports the class as "Pangolin-client" and the instance as
-            // "pangolin-client".
+            // "drivetek-connect".
             const wmClass = (win?.get_wm_class_instance?.() || win?.get_wm_class() || '').toLowerCase();
             if (!win || win.minimized || wmClass !== CLIENT_WM_CLASS)
                 return false;
@@ -202,5 +202,5 @@ export default class PangolinExtension extends Extension {
 
 function logError(e) {
     if (!(e instanceof GLib.Error && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)))
-        console.error(`Pangolin: ${e}`);
+        console.error(`Drivetek Connect: ${e}`);
 }

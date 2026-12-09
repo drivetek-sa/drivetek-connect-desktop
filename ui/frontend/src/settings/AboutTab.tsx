@@ -29,6 +29,7 @@ export function AboutTab({ onShowLogs }: { onShowLogs: () => void }) {
       <Section header="Legal">
         <LinkRow href={urls.terms}>Terms of Service</LinkRow>
         <LinkRow href={urls.privacy}>Privacy Policy</LinkRow>
+        <LinkRow href={urls.source}>Source Code (AGPL-3.0)</LinkRow>
       </Section>
 
       <Section header="Troubleshooting">

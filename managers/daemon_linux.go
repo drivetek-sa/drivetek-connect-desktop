@@ -71,7 +71,7 @@ var (
 
 // Run runs the daemon until SIGTERM or SIGINT.
 func Run() error {
-	logger.Info("Pangolin daemon starting")
+	logger.Info("Drivetek Connect daemon starting")
 	if os.Geteuid() != 0 {
 		return errors.New("the daemon must run as root")
 	}
@@ -112,7 +112,7 @@ func Run() error {
 			go handleDaemonConn(conn)
 		}
 	}()
-	logger.Info("Pangolin daemon listening on %s", socketPath)
+	logger.Info("Drivetek Connect daemon listening on %s", socketPath)
 	// An update downloaded before the daemon last stopped is installed before
 	// any UI starts, as the Windows service does; UIs that start meanwhile wait.
 	loadStagedUpdate()
@@ -124,14 +124,14 @@ func Run() error {
 	go checkForUpdates()
 
 	sig := <-signals
-	logger.Info("Pangolin daemon stopping on %v", sig)
+	logger.Info("Drivetek Connect daemon stopping on %v", sig)
 	attachedUIsLock.Lock()
 	daemonStopping = true
 	attachedUIsLock.Unlock()
 	listener.Close()
 	IPCServerNotifyManagerStopping()
 	stopAllTunnelProcesses()
-	logger.Info("Pangolin daemon stopped")
+	logger.Info("Drivetek Connect daemon stopped")
 	return nil
 }
 
@@ -412,7 +412,7 @@ func launchUIForUser(uid uint32) error {
 		return err
 	}
 	out, err := exec.Command("systemd-run", "--user", "--machine="+u.Username+"@.host",
-		"--collect", "--quiet", "--unit=pangolin-client-ui-"+strconv.FormatInt(time.Now().Unix(), 10),
+		"--collect", "--quiet", "--unit=drivetek-connect-ui-"+strconv.FormatInt(time.Now().Unix(), 10),
 		exe).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, out)

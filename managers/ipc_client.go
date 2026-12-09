@@ -168,7 +168,7 @@ func InitializeIPCClient(reader, writer, events *os.File) {
 
 // errIPCNotConnected is returned when the UI has no connection to the manager,
 // for example when it was started on its own for development.
-var errIPCNotConnected = errors.New("not connected to the Pangolin manager service")
+var errIPCNotConnected = errors.New("not connected to the Drivetek Connect manager service")
 
 func rpcDecodeError() error {
 	var str string

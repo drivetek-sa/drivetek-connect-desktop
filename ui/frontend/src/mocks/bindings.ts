@@ -102,7 +102,7 @@ return {
       items: [hdr("Support"), it("more.howItWorks", "How Pangolin Works"), it("more.docs", "Documentation"), sep, hdr("© 2026 Fossorial, Inc."), it("more.terms", "Terms of Service"), it("more.privacy", "Privacy Policy"), sep, hdr("Version 0.9.0"), it("more.checkUpdates", "Check for Updates…"), it("more.installCLI", "Install Pangolin CLI…")],
     }),
     sep,
-    it("quit", "Quit Pangolin"),
+    it("quit", "Quit Drivetek Connect"),
     sep,
     lbl("Community Edition. Consider supporting."),
   ],
@@ -138,14 +138,14 @@ const settings: Settings = {
   primaryDns: "", secondaryDns: "", mtu: "1280", exitNodeTakesPrecedence: false,
   autoDownloadUpdates: false, showResources: !params.has("noResources"),
   autoDownloadUpdatesUnavailable: params.has("aur")
-    ? "Pangolin was installed from the AUR. Update the pangolin-client-bin package with your AUR helper, for example: yay -Syu pangolin-client-bin"
+    ? "Drivetek Connect was installed from the AUR. Update the drivetek-connect-bin package with your AUR helper, for example: yay -Syu drivetek-connect-bin"
     : "",
   disabled: params.has("disabled"),
   orgName: "Fossorial", orgMode: params.has("orgMode"), managed: params.has("managed") ? ["dnsTunnel", "mtu"] : [],
 };
 
 const status: StatusView = {
-  stateText: "Connected", color: "green", version: "1.9.0", agent: "Pangolin Windows", orgId: "fossorial", gateway: "Active",
+  stateText: "Connected", color: "green", version: "1.9.0", agent: "Drivetek Connect Windows", orgId: "fossorial", gateway: "Active",
   sites: [
     { id: -1, name: "Pangolin Server", endpoint: "203.0.113.10:51820", status: "Connected", color: "green", connection: "", lastSeen: new Date(Date.now() - 4000).toISOString(), gateway: false },
     { id: 3, name: "Home Lab", endpoint: "198.51.100.7:51820", status: "Connected", color: "green", connection: "Direct", lastSeen: new Date(Date.now() - 90000).toISOString(), gateway: true },
@@ -297,9 +297,9 @@ let update: UpdateInfo = {
   activity: "Downloading update", error: "The download could not be verified.",
   bytesDownloaded: 12_400_000, bytesTotal: 38_000_000,
   manual: params.has("manualUpdate")
-    ? "Pangolin was installed from the AUR. Update the pangolin-client-bin package with your AUR helper, for example:"
+    ? "Drivetek Connect was installed from the AUR. Update the drivetek-connect-bin package with your AUR helper, for example:"
     : "",
-  manualCommand: params.has("manualUpdate") ? "yay -Syu pangolin-client-bin" : "",
+  manualCommand: params.has("manualUpdate") ? "yay -Syu drivetek-connect-bin" : "",
 };
 const setUpdate = (u: Partial<UpdateInfo>) => {
   update = { ...update, ...u };

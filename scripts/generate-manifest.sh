@@ -10,7 +10,7 @@
 #     - Example: "https://github.com/owner/repo/releases/download/v%s/%s" (version + filename)
 #     - Example: "https://example.com/downloads/%s" (filename only)
 #     - Example: "/windows-client/%s" (relative path on update server)
-#     - If unset, uses default: https://github.com/fosrl/windows-linux/releases/download/windows-%s/%s
+#     - If unset, uses default: https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-%s/%s
 
 set -e
 
@@ -34,7 +34,7 @@ fi
 mkdir -p "${BUILD_DIR}"
 
 # Default download location template (can be overridden by environment variable)
-DEFAULT_DOWNLOAD_LOCATION_TEMPLATE="https://github.com/fosrl/windows-linux/releases/download/windows-%s/%s"
+DEFAULT_DOWNLOAD_LOCATION_TEMPLATE="https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-%s/%s"
 
 # Use environment variable if set, otherwise use default
 DOWNLOAD_LOCATION_TEMPLATE="${DOWNLOAD_LOCATION_TEMPLATE:-${DEFAULT_DOWNLOAD_LOCATION_TEMPLATE}}"
@@ -76,14 +76,14 @@ for MSI_FILE in ${MSI_FILES}; do
     FILENAME=$(basename "${MSI_FILE}")
     
     # Build download location from template
-    # Extract version from filename (e.g., "pangolin-amd64-1.0.31.msi" -> "1.0.31")
-    # This assumes the format: pangolin-<arch>-<version>.msi
-    VERSION=$(echo "${FILENAME}" | sed -E 's/^pangolin-[^-]+-(.+)\.msi$/\1/')
+    # Extract version from filename (e.g., "drivetek-connect-amd64-0.19.0.1.msi" -> "0.19.0.1")
+    # This assumes the format: drivetek-connect-<arch>-<version>.msi
+    VERSION=$(echo "${FILENAME}" | sed -E 's/^drivetek-connect-[^-]+-(.+)\.msi$/\1/')
     
     # Verify version extraction worked
     if [ "${VERSION}" = "${FILENAME}" ]; then
         echo "Error: Could not extract version from filename: ${FILENAME}"
-        echo "  Expected format: pangolin-<arch>-<version>.msi"
+        echo "  Expected format: drivetek-connect-<arch>-<version>.msi"
         exit 1
     fi
     

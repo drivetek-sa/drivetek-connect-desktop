@@ -37,9 +37,12 @@
   --color-mac-label: rgb(0 0 0 / 0.85);
   --color-mac-secondary: rgb(0 0 0 / 0.5);
   --color-mac-tertiary: rgb(0 0 0 / 0.26);
-  /* Pangolin orange. */
-  --color-mac-accent: #f36217;
-  --color-mac-accent-hover: #f5752f;
+  /* Drivetek teal, with navy text on it; accent-ink is the teal for text on
+     the light surfaces, where the brand teal is too faint to read. */
+  --color-mac-accent: #00b8a9;
+  --color-mac-accent-hover: #1cc4b6;
+  --color-mac-accent-text: #0a1f44;
+  --color-mac-accent-ink: #00776d;
   --color-mac-fill: rgb(0 0 0 / 0.06);
   --color-mac-control: #ffffff;
   --color-mac-control-border: rgb(0 0 0 / 0.14);
@@ -47,7 +50,7 @@
   --color-mac-sheet: #f6f6f6;
   --color-mac-onboarding: #fdfdfd;
   --color-mac-row-alt: rgb(0 0 0 / 0.03);
-  --color-mac-selection: rgb(243 98 23 / 0.18);
+  --color-mac-selection: rgb(0 184 169 / 0.2);
   --color-mac-danger: #ff3b30;
   --color-mac-warning: #ff9500;
   /* Tray popup, styled after the macOS menu bar panel. */
@@ -92,8 +95,9 @@
       --color-mac-label: rgb(255 255 255 / 0.86);
       --color-mac-secondary: rgb(255 255 255 / 0.55);
       --color-mac-tertiary: rgb(255 255 255 / 0.25);
-      --color-mac-accent: #f36217;
-      --color-mac-accent-hover: #f5752f;
+      --color-mac-accent: #00b8a9;
+      --color-mac-accent-hover: #1cc4b6;
+      --color-mac-accent-ink: #00b8a9;
       --color-mac-fill: rgb(255 255 255 / 0.08);
       --color-mac-control: rgb(255 255 255 / 0.1);
       --color-mac-control-border: rgb(255 255 255 / 0.12);
@@ -101,7 +105,7 @@
       --color-mac-sheet: #2c2c2e;
       --color-mac-onboarding: #161618;
       --color-mac-row-alt: rgb(255 255 255 / 0.03);
-      --color-mac-selection: rgb(243 98 23 / 0.3);
+      --color-mac-selection: rgb(0 184 169 / 0.3);
       --color-mac-danger: #ff453a;
       --color-mac-warning: #ff9f0a;
       --color-mac-menu: #2a2a2c;

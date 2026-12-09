@@ -1,12 +1,12 @@
 #!/sbin/openrc-run
 # OpenRC service for the Pangolin client daemon, the counterpart of
-# pangolin-client.service on systems without systemd (Gentoo, Alpine, Artix,
+# drivetek-connect.service on systems without systemd (Gentoo, Alpine, Artix,
 # ...). The tar.gz release's install.sh installs it as
-# /etc/init.d/pangolin-client and rewrites the binary path for its PREFIX.
+# /etc/init.d/drivetek-connect and rewrites the binary path for its PREFIX.
 
-description="Pangolin client background service"
+description="Drivetek Connect client background service"
 
-command=/usr/bin/pangolin-client
+command=/usr/bin/drivetek-connect
 command_args="--daemon"
 command_background=true
 pidfile="/run/${RC_SVCNAME}.pid"
@@ -23,7 +23,7 @@ depend() {
 # The directories systemd creates from RuntimeDirectory, StateDirectory and
 # LogsDirectory.
 start_pre() {
-	checkpath -d -m 0755 -o root:root /run/pangolin-client
-	checkpath -d -m 0700 -o root:root /var/lib/pangolin-client
-	checkpath -d -m 0755 -o root:root /var/log/pangolin-client
+	checkpath -d -m 0755 -o root:root /run/drivetek-connect
+	checkpath -d -m 0700 -o root:root /var/lib/drivetek-connect
+	checkpath -d -m 0755 -o root:root /var/log/drivetek-connect
 }

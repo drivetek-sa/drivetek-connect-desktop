@@ -15,16 +15,16 @@
 #            Doesn't touch the running system.
 #
 # Installing also leaves a copy of this script as
-# $PREFIX/lib/pangolin-client/uninstall.sh, which removes everything again.
-# Saved sign-ins and logs stay; delete /var/lib/pangolin-client and
-# /var/log/pangolin-client too to remove them.
+# $PREFIX/lib/drivetek-connect/uninstall.sh, which removes everything again.
+# Saved sign-ins and logs stay; delete /var/lib/drivetek-connect and
+# /var/log/drivetek-connect too to remove them.
 
 set -eu
 
 PREFIX=${PREFIX:-/usr/local}
 DESTDIR=${DESTDIR:-}
-NAME=pangolin-client
-EXTENSION_UUID=pangolin@pangolin.net
+NAME=drivetek-connect
+EXTENSION_UUID=drivetek-connect@drivetek.sa
 
 BIN=$PREFIX/bin/$NAME
 APPLICATIONS=$PREFIX/share/applications
@@ -32,7 +32,7 @@ ICON=$PREFIX/share/icons/hicolor/256x256/apps/$NAME.png
 EXTENSION_DIR=$PREFIX/share/gnome-shell/extensions/$EXTENSION_UUID
 LIB_DIR=$PREFIX/lib/$NAME
 AUTOSTART=/etc/xdg/autostart/$NAME-autostart.desktop
-POLKIT=/usr/share/polkit-1/actions/net.pangolin.client.policy
+POLKIT=/usr/share/polkit-1/actions/sa.drivetek.connect.policy
 SYSTEMD_UNIT=/etc/systemd/system/$NAME.service
 OPENRC_SCRIPT=/etc/init.d/$NAME
 
@@ -74,7 +74,7 @@ uninstall() {
     if [ -z "$DESTDIR" ] && [ -d /run/systemd/system ]; then
         systemctl daemon-reload >/dev/null 2>&1 || true
     fi
-    say "Pangolin was removed. Saved sign-ins and logs are still in /var/lib/$NAME and /var/log/$NAME."
+    say "Drivetek Connect was removed. Saved sign-ins and logs are still in /var/lib/$NAME and /var/log/$NAME."
 }
 
 install_files() {
@@ -91,7 +91,7 @@ install_files() {
     sed "$exec_sed" "$src/etc/xdg/autostart/$NAME-autostart.desktop" > "$DESTDIR$AUTOSTART"
     chmod 644 "$DESTDIR$APPLICATIONS/$NAME.desktop" "$DESTDIR$AUTOSTART"
     install -Dm644 "$src/share/icons/hicolor/256x256/apps/$NAME.png" "$DESTDIR$ICON"
-    install -Dm644 "$src/share/polkit-1/actions/net.pangolin.client.policy" "$DESTDIR$POLKIT"
+    install -Dm644 "$src/share/polkit-1/actions/sa.drivetek.connect.policy" "$DESTDIR$POLKIT"
     install -d "$DESTDIR$EXTENSION_DIR"
     install -m644 "$src/share/gnome-shell/extensions/$EXTENSION_UUID"/* "$DESTDIR$EXTENSION_DIR/"
 
@@ -163,7 +163,7 @@ main() {
     upgrade=0
     [ -e "$DESTDIR$BIN" ] && upgrade=1
     install_files "$init"
-    say "Installed Pangolin to $PREFIX (service: $init)."
+    say "Installed Drivetek Connect to $PREFIX (service: $init)."
     [ -n "$DESTDIR" ] && return
 
     # Not every desktop refreshes these caches by itself.
@@ -173,7 +173,7 @@ main() {
         update-desktop-database -q "$APPLICATIONS" 2>/dev/null || true
 
     start_service "$init" "$upgrade"
-    say "Open Pangolin from your applications menu. On GNOME, log out and back in, then run"
+    say "Open Drivetek Connect from your applications menu. On GNOME, log out and back in, then run"
     say "\"gnome-extensions enable $EXTENSION_UUID\" for the tray icon."
     say "To uninstall: sudo $LIB_DIR/uninstall.sh"
 }

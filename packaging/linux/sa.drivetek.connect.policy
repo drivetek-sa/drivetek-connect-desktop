@@ -7,8 +7,8 @@
 <policyconfig>
   <vendor>Fossorial, Inc.</vendor>
   <vendor_url>https://pangolin.net</vendor_url>
-  <icon_name>pangolin-client</icon_name>
-  <action id="net.pangolin.client.install-cli">
+  <icon_name>drivetek-connect</icon_name>
+  <action id="sa.drivetek.connect.install-cli">
     <description>Install the Pangolin CLI</description>
     <message>Authentication is required to install the Pangolin CLI</message>
     <defaults>

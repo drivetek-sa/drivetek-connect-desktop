@@ -17,7 +17,7 @@ import (
 )
 
 // On Linux each tunnel runs as a child process of the daemon,
-// "pangolin-client --tunnel <config>", in place of a Windows service.
+// "drivetek-connect --tunnel <config>", in place of a Windows service.
 
 const tunnelStopTimeout = 30 * time.Second
 

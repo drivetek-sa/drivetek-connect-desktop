@@ -14,35 +14,35 @@ import (
 	"github.com/fosrl/windows-linux/version"
 )
 
-const usage = `Usage: pangolin-client [--autostart]
-       pangolin-client --daemon
-       pangolin-client --tunnel <config.json>
+const usage = `Usage: drivetek-connect [--autostart]
+       drivetek-connect --daemon
+       drivetek-connect --tunnel <config.json>
 `
 
 // daemonUnavailableWarning is shown when the UI can't reach the daemon, with
 // the command to start the service under this system's init: systemd for the
 // packages, OpenRC or neither for the tar.gz's install.sh.
 func daemonUnavailableWarning() string {
-	start := "sudo systemctl enable --now pangolin-client"
+	start := "sudo systemctl enable --now drivetek-connect"
 	if _, err := os.Stat("/run/systemd/system"); err != nil {
-		if _, err := os.Stat("/etc/init.d/pangolin-client"); err == nil {
-			start = "sudo rc-update add pangolin-client default\nsudo rc-service pangolin-client start"
+		if _, err := os.Stat("/etc/init.d/drivetek-connect"); err == nil {
+			start = "sudo rc-update add drivetek-connect default\nsudo rc-service drivetek-connect start"
 		} else {
-			start = "sudo pangolin-client --daemon"
+			start = "sudo drivetek-connect --daemon"
 		}
 	}
-	return "The Pangolin background service isn't running, so Pangolin can't connect " +
+	return "The Drivetek Connect background service isn't running, so Drivetek Connect can't connect " +
 		"or remember your sign-in.\n\nStart it with:\n\n" + start
 }
 
 func main() {
 	setupLogging()
-	logger.Info("Pangolin version %s starting", version.Number)
+	logger.Info("Drivetek Connect version %s starting", version.Number)
 
 	args := os.Args[1:]
 	switch {
 	case len(args) == 1 && args[0] == "--daemon":
-		// Run by the pangolin-client systemd or OpenRC service.
+		// Run by the drivetek-connect systemd or OpenRC service.
 		if err := managers.Run(); err != nil {
 			logger.Fatal("Daemon failed: %v", err)
 		}
@@ -83,7 +83,7 @@ func main() {
 	reader, writer, events, err := managers.AttachUI()
 	switch {
 	case errors.Is(err, managers.ErrUIAlreadyRunning):
-		logger.Info("Pangolin is already running; asking it to show itself")
+		logger.Info("Drivetek Connect is already running; asking it to show itself")
 		managers.RequestUIAction(managers.UIActionShow)
 		return
 	case errors.Is(err, managers.ErrUpdateInstalling):
@@ -94,7 +94,7 @@ func main() {
 		}
 		return
 	case err != nil:
-		logger.Error("Failed to connect to the Pangolin daemon: %v", err)
+		logger.Error("Failed to connect to the Drivetek Connect daemon: %v", err)
 		warning = daemonUnavailableWarning()
 		// Without the daemon this UI can't save sign-ins, and it never gets
 		// the IPC connection later. Restart it once the daemon is back. The
@@ -105,7 +105,7 @@ func main() {
 		}
 	default:
 		managers.InitializeIPCClient(reader, writer, events)
-		logger.Info("Connected to the Pangolin daemon")
+		logger.Info("Connected to the Drivetek Connect daemon")
 	}
 
 	if err := runUI(warning); err != nil {
@@ -136,7 +136,7 @@ const reconnectedEnv = "PANGOLIN_UI_RECONNECTED"
 func restartWhenDaemonReturns() {
 	managers.WaitForDaemon(nil)
 	os.Setenv(reconnectedEnv, "1")
-	restartSelf("The Pangolin daemon is back")
+	restartSelf("The Drivetek Connect daemon is back")
 }
 
 // restartSelf replaces this process with a fresh copy of the program.

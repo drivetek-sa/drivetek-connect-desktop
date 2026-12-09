@@ -18,7 +18,9 @@ export const urls = {
   howItWorks: "https://docs.pangolin.net/about/how-pangolin-works",
   terms: "https://pangolin.net/tos",
   privacy: "https://pangolin.net/privacy",
-  configureClient: "https://docs.pangolin.net/manage/clients/platforms"
+  configureClient: "https://docs.pangolin.net/manage/clients/platforms",
+  // Drivetek Connect is an AGPL-3.0 rebuild of the Pangolin client; this is its source.
+  source: "https://github.com/t1nk333r/drivetek-connect-desktop"
 };
 
 /** True in the Linux build (WebKitGTK), false on Windows (WebView2). */

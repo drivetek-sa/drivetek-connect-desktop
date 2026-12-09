@@ -22,11 +22,11 @@ import (
 // icon.
 
 const (
-	shellBusName          = "net.pangolin.Client"
-	shellPath             = dbus.ObjectPath("/net/pangolin/Client")
-	shellIface            = "net.pangolin.Client1"
-	shellExtensionBusName = "net.pangolin.Client.ShellExtension"
-	shellExtensionUUID    = "pangolin@pangolin.net"
+	shellBusName          = "sa.drivetek.Connect"
+	shellPath             = dbus.ObjectPath("/sa/drivetek/Connect")
+	shellIface            = "sa.drivetek.Connect1"
+	shellExtensionBusName = "sa.drivetek.Connect.ShellExtension"
+	shellExtensionUUID    = "drivetek-connect@drivetek.sa"
 
 	gnomeExtensionsName  = "org.gnome.Shell.Extensions"
 	gnomeExtensionsPath  = dbus.ObjectPath("/org/gnome/Shell/Extensions")
@@ -155,7 +155,7 @@ func enableShellExtension(conn *dbus.Conn) {
 	}
 	if v, err := shell.GetProperty(gnomeExtensionsIface + ".UserExtensionsEnabled"); err == nil {
 		if on, ok := v.Value().(bool); ok && !on {
-			logger.Info("GNOME extensions are turned off; not enabling the Pangolin extension")
+			logger.Info("GNOME extensions are turned off; not enabling the Drivetek Connect extension")
 			return
 		}
 	}
@@ -163,12 +163,12 @@ func enableShellExtension(conn *dbus.Conn) {
 	var info map[string]dbus.Variant
 	if err := shell.Call(gnomeExtensionsIface+".GetExtensionInfo", 0, shellExtensionUUID).Store(&info); err != nil || len(info) == 0 {
 		// GNOME Shell finds extensions when it starts.
-		logger.Info("GNOME Shell has not loaded the Pangolin extension; it can be enabled after logging out and back in")
+		logger.Info("GNOME Shell has not loaded the Drivetek Connect extension; it can be enabled after logging out and back in")
 		return
 	}
 	// ExtensionState: ERROR = 3, OUT_OF_DATE = 4 (an unsupported GNOME version).
 	if state, ok := info["state"].Value().(float64); ok && (state == 3 || state == 4) {
-		logger.Info("The Pangolin GNOME extension cannot run here (state %v)", state)
+		logger.Info("The Drivetek Connect GNOME extension cannot run here (state %v)", state)
 		return
 	}
 	if canChange, ok := info["canChange"].Value().(bool); ok && !canChange {
@@ -183,10 +183,10 @@ func enableShellExtension(conn *dbus.Conn) {
 
 	var ok bool
 	if err := shell.Call(gnomeExtensionsIface+".EnableExtension", 0, shellExtensionUUID).Store(&ok); err != nil || !ok {
-		logger.Error("Failed to enable the Pangolin GNOME extension: %v", err)
+		logger.Error("Failed to enable the Drivetek Connect GNOME extension: %v", err)
 		return
 	}
-	logger.Info("Enabled the Pangolin GNOME extension")
+	logger.Info("Enabled the Drivetek Connect GNOME extension")
 	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err == nil {
 		_ = os.WriteFile(marker, nil, 0o600)
 	}
@@ -205,7 +205,7 @@ func setShellExtensionActive(active bool) {
 	shellExtOn = active
 	shellMu.Unlock()
 	if changed {
-		logger.Info("Pangolin GNOME extension active: %v", active)
+		logger.Info("Drivetek Connect GNOME extension active: %v", active)
 	}
 	trayGeomMu.Lock()
 	item := trayItem

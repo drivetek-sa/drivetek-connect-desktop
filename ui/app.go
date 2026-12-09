@@ -100,8 +100,8 @@ func Run(d Deps) error {
 func appOptions(assets fs.FS, services []application.Service) application.Options {
 	opts := application.Options{
 		Name:        config.AppName,
-		Description: "Pangolin client",
-		Icon:        icons.Orange,
+		Description: "Drivetek Connect client",
+		Icon:        icons.Teal,
 		Services:    services,
 		Assets: application.AssetOptions{
 			Handler:        application.BundledAssetFileServer(assets),

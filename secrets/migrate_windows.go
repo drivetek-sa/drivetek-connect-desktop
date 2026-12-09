@@ -27,7 +27,7 @@ func migrationFlagPath() (string, error) {
 	if appData == "" {
 		return "", fmt.Errorf("LOCALAPPDATA is not set")
 	}
-	return filepath.Join(appData, config.AppName, migrationFlagName), nil
+	return filepath.Join(appData, config.AppID, migrationFlagName), nil
 }
 
 func migrationCompleted() bool {
@@ -55,7 +55,7 @@ func accountsFilePath() string {
 	if appData == "" {
 		appData = os.Getenv("APPDATA")
 	}
-	return filepath.Join(appData, config.AppName, config.AccountsFileName)
+	return filepath.Join(appData, config.AppID, config.AccountsFileName)
 }
 
 func migrateFromCredentialManager() error {

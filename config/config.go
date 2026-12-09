@@ -13,7 +13,10 @@ import (
 )
 
 const (
-	AppName                             = "Pangolin"
+	// AppName is the name people see; AppID names the Windows services and the
+	// ProgramData and AppData directories, so this copy installs beside Pangolin.
+	AppName                             = "Drivetek Connect"
+	AppID                               = "DrivetekConnect"
 	DefaultHostname                     = "https://app.pangolin.net"
 	ConfigFileName                      = "pangolin.json"
 	LogLevel                            = "info"
@@ -589,7 +592,7 @@ func userDataDirIn(localAppData string) string {
 	if localAppData == "" {
 		return ""
 	}
-	return filepath.Join(localAppData, AppName)
+	return filepath.Join(localAppData, AppID)
 }
 
 // loadMergedConfig loads the machine config overlaid with the per-user config

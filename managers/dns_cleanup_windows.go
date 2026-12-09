@@ -90,7 +90,7 @@ func anyTunnelServiceActive() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	prefix := config.AppName + "Tunnel$"
+	prefix := config.AppID + "Tunnel$"
 	for _, name := range names {
 		if !strings.HasPrefix(name, prefix) {
 			continue

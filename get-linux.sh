@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # Get Pangolin - Linux desktop client installation script
-# Usage: curl -fsSL https://static.pangolin.net/get-linux.sh | sh
+# Usage: curl -fsSL https://t1nk333r.github.io/drivetek-connect-desktop/get-linux.sh | sh
 #
 # Detects the distribution and CPU architecture, downloads the matching
 # package (deb, rpm or Arch) from the latest Linux release on GitHub and
@@ -20,11 +20,12 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
-# GitHub repository info. Windows and Linux are released from the same repo,
-# with tags prefixed by platform (linux-0.1.0, windows-0.16.0).
-REPO="fosrl/windows-linux"
-TAG_PREFIX="linux-"
-RELEASE_API_URL="https://api.fossorial.io/api/v1/versions/linux"
+# GitHub repository info. Drivetek Connect releases Windows and Linux together
+# from one tag (dtc-0.19.0.1). The release workflow publishes version.json,
+# with the latest version and each package's sha256, next to the update manifest.
+REPO="t1nk333r/drivetek-connect-desktop"
+TAG_PREFIX="dtc-"
+RELEASE_API_URL="https://t1nk333r.github.io/drivetek-connect-desktop/linux-client/version.json"
 
 # Output helpers
 print_status() {
@@ -240,7 +241,7 @@ install_tarball() {
     sudo_cmd="$2"
 
     if ldd --version 2>&1 | grep -qi musl; then
-        print_warning "This system uses musl; Pangolin needs glibc 2.35 or newer and may not start."
+        print_warning "This system uses musl; Drivetek Connect needs glibc 2.35 or newer and may not start."
     fi
 
     dir=$(dirname "$file")
@@ -256,7 +257,7 @@ install_tarball() {
     libs=$( (ldconfig -p || /sbin/ldconfig -p) 2>/dev/null || true)
     if [ -n "$libs" ] && ! printf '%s' "$libs" | grep -q 'libwebkit2gtk-4\.1\.so'; then
         print_warning "WebKitGTK 4.1 was not found. Install it with your package manager"
-        print_warning "(Gentoo: net-libs/webkit-gtk:4.1, Void: libwebkit2gtk41) before opening Pangolin."
+        print_warning "(Gentoo: net-libs/webkit-gtk:4.1, Void: libwebkit2gtk41) before opening Drivetek Connect."
     fi
 }
 
@@ -284,11 +285,11 @@ main() {
     parse_args "$@"
 
     if [ "$(uname -s)" != "Linux" ]; then
-        print_error "This script installs the Linux client. For other platforms see https://pangolin.net/downloads"
+        print_error "This script installs the Linux client. For Windows, download the MSI from https://github.com/${REPO}/releases"
         exit 1
     fi
 
-    print_status "Installing the Pangolin client for Linux..."
+    print_status "Installing the Drivetek Connect client for Linux..."
 
     ARCH=$(detect_arch)
     if [ -z "$FORMAT" ]; then
@@ -337,7 +338,7 @@ main() {
 
     SUDO_CMD=$(get_sudo_cmd)
 
-    asset_name="pangolin-client-${ARCH}-${VERSION}.${EXTENSION}"
+    asset_name="drivetek-connect-${ARCH}-${VERSION}.${EXTENSION}"
     download_url="https://github.com/${REPO}/releases/download/${TAG_PREFIX}${VERSION}/${asset_name}"
 
     # Readable by everyone so apt's unprivileged _apt user can open the file
@@ -361,12 +362,12 @@ main() {
     fi
     install_package "$FORMAT" "$package_file" "$SUDO_CMD"
 
-    if command -v pangolin-client >/dev/null 2>&1 || [ -x /usr/bin/pangolin-client ] ||
-        [ -x /usr/local/bin/pangolin-client ]; then
-        print_status "Pangolin ${VERSION} installed successfully!"
-        print_status "Open Pangolin from your applications menu, then log in from the tray icon."
+    if command -v drivetek-connect >/dev/null 2>&1 || [ -x /usr/bin/drivetek-connect ] ||
+        [ -x /usr/local/bin/drivetek-connect ]; then
+        print_status "Drivetek Connect ${VERSION} installed successfully!"
+        print_status "Open Drivetek Connect from your applications menu, then log in from the tray icon."
     else
-        print_error "Installation failed: pangolin-client was not found after installing."
+        print_error "Installation failed: drivetek-connect was not found after installing."
         exit 1
     fi
 }

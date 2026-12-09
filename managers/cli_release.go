@@ -20,7 +20,7 @@ import (
 const (
 	cliReleaseAPIURL      = "https://api.fossorial.io/api/v1/versions/cli"
 	cliReleaseDownloadURL = "https://github.com/fosrl/cli/releases/download"
-	cliInstallerUserAgent = "pangolin-client-cli-installer"
+	cliInstallerUserAgent = "drivetek-connect-cli-installer"
 )
 
 // cliVersionPattern matches the release versions get-cli.sh accepts, so a

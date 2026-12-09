@@ -44,7 +44,7 @@ export function Button({
             ? "h-[30px] min-w-[80px] rounded-[7px] px-4 text-[13px]"
             : "h-[26px] min-w-[68px] px-3 text-[13px]",
         variant === "prominent"
-          ? "bg-mac-accent text-white enabled:hover:bg-mac-accent-hover"
+          ? "bg-mac-accent text-mac-accent-text enabled:hover:bg-mac-accent-hover"
           : "border border-mac-control-border bg-mac-control enabled:hover:brightness-[0.97] enabled:active:brightness-[0.93]",
         className,
       )}
@@ -119,7 +119,7 @@ export function Picker({ className, children, ...props }: SelectHTMLAttributes<H
       >
         {children}
       </select>
-      <span className="pointer-events-none absolute top-1/2 right-1 flex h-[16px] w-[16px] -translate-y-1/2 items-center justify-center rounded-[4px] bg-mac-accent text-white">
+      <span className="pointer-events-none absolute top-1/2 right-1 flex h-[16px] w-[16px] -translate-y-1/2 items-center justify-center rounded-[4px] bg-mac-accent text-mac-accent-text">
         <svg viewBox="0 0 10 10" className="size-[9px]" fill="none" stroke="currentColor" strokeWidth="1.5">
           <path d="M3 4 5 2 7 4M3 6l2 2 2-2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
@@ -211,7 +211,7 @@ export function LinkRow({ href, children }: { href: string; children: ReactNode 
         e.preventDefault();
         openExternal(href);
       }}
-      className="flex min-h-[38px] items-center gap-4 px-2.5 py-2 text-mac-accent"
+      className="flex min-h-[38px] items-center gap-4 px-2.5 py-2 text-mac-accent-ink"
     >
       <span className="flex-1">{children}</span>
       <ArrowUpForward />
@@ -228,7 +228,7 @@ export function ExternalLink({ href, children, className }: { href: string; chil
         e.preventDefault();
         openExternal(href);
       }}
-      className={cx("text-mac-accent hover:underline", className)}
+      className={cx("text-mac-accent-ink hover:underline", className)}
     >
       {children}
     </a>

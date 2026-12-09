@@ -50,5 +50,5 @@ func webviewUserDataPath() string {
 	if base == "" {
 		return ""
 	}
-	return filepath.Join(base, config.AppName, "WebView2")
+	return filepath.Join(base, config.AppID, "WebView2")
 }

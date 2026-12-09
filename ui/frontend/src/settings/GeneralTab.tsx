@@ -22,7 +22,7 @@ export function GeneralTab({
       {disabled && <AdministratorNotice />}
 
       <Section header="Startup">
-        <Row title="Start at Login" description={`Starts Pangolin when you sign in${isLinux ? "" : " to Windows"}.`}>
+        <Row title="Start at Login" description={`Starts Drivetek Connect when you sign in${isLinux ? "" : " to Windows"}.`}>
           <Switch
             label="Start at Login"
             checked={settings.openAtLogin}
@@ -33,7 +33,7 @@ export function GeneralTab({
         </Row>
         <Row
           title="Connect at Start"
-          description="Connects the tunnel whenever Pangolin starts. Also opens Pangolin at sign-in."
+          description="Connects the tunnel whenever Drivetek Connect starts. Also opens Drivetek Connect at sign-in."
         >
           <Switch
             label="Connect at Start"
@@ -46,7 +46,7 @@ export function GeneralTab({
       </Section>
 
       <Section header="Menu">
-        <Row title="Show Resources" description="Lists the private resources you can access in the Pangolin menu.">
+        <Row title="Show Resources" description="Lists the private resources you can access in the Drivetek Connect menu.">
           <Switch
             label="Show Resources"
             checked={settings.showResources}
@@ -61,7 +61,7 @@ export function GeneralTab({
           title="Automatically Download and Install Updates"
           description={
             settings.autoDownloadUpdatesUnavailable ||
-            "Downloads updates in the background and installs them the next time Pangolin quits or starts."
+            "Downloads updates in the background and installs them the next time Drivetek Connect quits or starts."
           }
         >
           <Switch

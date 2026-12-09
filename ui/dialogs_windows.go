@@ -47,10 +47,10 @@ func dialogHookCallback(code, wParam, lParam uintptr) uintptr {
 func setDialogIcon(hwnd w32.HWND) {
 	dialogIconsOnce.Do(func() {
 		var err error
-		if dialogIconSmall, err = w32.CreateSmallHIconFromImage(icons.Orange); err != nil {
+		if dialogIconSmall, err = w32.CreateSmallHIconFromImage(icons.Teal); err != nil {
 			logger.Error("Failed to create dialog icon: %v", err)
 		}
-		if dialogIconBig, err = w32.CreateLargeHIconFromImage(icons.Orange); err != nil {
+		if dialogIconBig, err = w32.CreateLargeHIconFromImage(icons.Teal); err != nil {
 			logger.Error("Failed to create dialog icon: %v", err)
 		}
 	})

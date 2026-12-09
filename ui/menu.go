@@ -281,12 +281,12 @@ func buildMenuState(in menuInputs) MenuState {
 	var items []MenuItem
 
 	if in.HasUpdate {
-		items = append(items, item(menuIDUpdate, "Pangolin Update Available…", true), separator())
+		items = append(items, item(menuIDUpdate, "Drivetek Connect Update Available…", true), separator())
 	}
 
 	if in.Onboarding {
 		// Until setup is finished it is the only thing offered, as on macOS.
-		items = append(items, item(menuIDOpenSetup, "Open Pangolin Setup…", true))
+		items = append(items, item(menuIDOpenSetup, "Open Drivetek Connect Setup…", true))
 	} else {
 		showAuth := in.Authenticated && (!in.LoggedOut || in.SessionExpired) && !in.Initializing
 		if showAuth && in.ActiveAccountID != "" {
@@ -320,7 +320,7 @@ func buildMenuState(in menuInputs) MenuState {
 	items = append(items, item(menuIDSettings, "Settings…", true))
 	items = append(items, moreSubmenu(in))
 	items = append(items, separator())
-	items = append(items, item(menuIDQuit, "Quit Pangolin", true))
+	items = append(items, item(menuIDQuit, "Quit Drivetek Connect", true))
 
 	if wm := watermarkText(in); wm != "" {
 		items = append(items, separator(), label(wm, ""))

@@ -99,10 +99,10 @@ export function SettingsWindow() {
             onClick={() => setTab(i)}
             className={cx(
               "flex h-[28px] items-center gap-2 rounded-[6px] px-2 text-left",
-              i === tab ? "bg-mac-accent text-white" : "hover:bg-mac-fill",
+              i === tab ? "bg-mac-accent text-mac-accent-text" : "hover:bg-mac-fill",
             )}
           >
-            <span className={cx("flex size-[18px] items-center justify-center", i !== tab && "text-mac-accent")}>
+            <span className={cx("flex size-[18px] items-center justify-center", i !== tab && "text-mac-accent-ink")}>
               {s.icon}
             </span>
             {s.name}

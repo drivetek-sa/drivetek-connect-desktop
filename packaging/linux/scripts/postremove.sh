@@ -2,6 +2,6 @@
 # deb "purge" also removes saved secrets, state and logs.
 [ -d /run/systemd/system ] && systemctl daemon-reload >/dev/null 2>&1
 if [ "$1" = purge ]; then
-    rm -rf /var/lib/pangolin-client /var/log/pangolin-client /etc/pangolin-client
+    rm -rf /var/lib/drivetek-connect /var/log/drivetek-connect /etc/drivetek-connect
 fi
 exit 0

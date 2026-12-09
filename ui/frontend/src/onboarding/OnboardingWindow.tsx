@@ -143,7 +143,7 @@ function Link({ href, children }: { href: string; children: ReactNode }) {
         e.preventDefault();
         openExternal(href);
       }}
-      className="text-mac-accent hover:underline"
+      className="text-mac-accent-ink hover:underline"
     >
       {children}
     </a>
@@ -156,18 +156,18 @@ function WelcomePage() {
       <div className="min-h-6 flex-1" />
       <picture className="mb-6">
         <source srcSet={logoDark} media="(prefers-color-scheme: dark)" />
-        <img src={logoLight} alt="Pangolin" className="h-[60px]" />
+        <img src={logoLight} alt="Drivetek Connect" className="h-[60px]" />
       </picture>
       <div className="mb-2">
-        <Title>Welcome to Pangolin</Title>
+        <Title>Welcome to Drivetek Connect</Title>
       </div>
       <Body>
-        Pangolin securely connects your devices to your private networks, so you can safely access internal apps and
+        Drivetek Connect securely connects your devices to your private networks, so you can safely access internal apps and
         resources from anywhere.
       </Body>
       <div className="flex-1" />
       <div className="flex gap-1 pt-2 text-[10px]">
-        <span className="text-mac-secondary">New to Pangolin?</span>
+        <span className="text-mac-secondary">New to Drivetek Connect?</span>
         <Link href={urls.howItWorks}>Learn more.</Link>
       </div>
       <div className="h-4 shrink-0" />
@@ -219,8 +219,8 @@ function AllSetPage() {
         <img src={trayIcon} alt="" className="h-[44px]" />
         <div className="text-center text-[13px] font-bold">
           {isLinux
-            ? "Look for the Pangolin icon in your panel or top bar to log in."
-            : "Look for the Pangolin icon in the system tray to log in."}
+            ? "Look for the Drivetek Connect icon in your panel or top bar to log in."
+            : "Look for the Drivetek Connect icon in the system tray to log in."}
         </div>
       </div>
       <div className="flex-1" />
@@ -241,7 +241,7 @@ function CheckCircle({ size }: { size: number }) {
 /** `shield.lefthalf.filled` at 44pt in the accent color. */
 function ShieldIcon() {
   return (
-    <svg viewBox="0 0 40 46" className="mb-6 h-[46px] w-[40px] text-mac-accent" aria-hidden>
+    <svg viewBox="0 0 40 46" className="mb-6 h-[46px] w-[40px] text-mac-accent-ink" aria-hidden>
       <path
         d="M20 2.5 4 8.3v12.5c0 10.2 6.6 18.7 16 22.7 9.4-4 16-12.5 16-22.7V8.3L20 2.5Z"
         fill="none"
