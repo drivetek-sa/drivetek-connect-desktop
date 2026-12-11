@@ -47,6 +47,18 @@ session) does not find Drivetek Connect. The CLI still works with its own
 sign-in. The AUR files (`packaging/linux/aur/`, `aur.yml`) are upstream's and
 unused.
 
+## Omarchy bar widget
+
+`omarchy-plugin/` is a haseen/Omarchy bar widget (`t1nk33r.drivetek-connect`,
+MIT) for this client and for the stock one. It reads the tunnel from OLM's
+`GET /status` on `olm.sock`, and connects, disconnects or opens the window
+by sending the daemon a UI action on `manager.sock`. It holds no session or
+credentials. The fork adds two UI actions for it, `UIActionConnect` (3) and
+`UIActionDisconnect` (4) in `managers/uiaction.go`. Both go through
+`toggleConnection`, the tray switch's path. The stock client has neither
+action, so the widget only offers "Open" there. See
+[omarchy-plugin/README.md](omarchy-plugin/README.md).
+
 ## Versions
 
 `X.Y.Z.N`: the upstream release the build is based on, plus a Drivetek build

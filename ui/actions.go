@@ -138,6 +138,23 @@ func toggleConnection() {
 	publish()
 }
 
+// setConnection turns the tunnel on or off for a request from outside the UI
+// (the Omarchy bar widget, through the daemon). It goes through
+// toggleConnection, so onboarding, always-on and error reporting behave as for
+// the tray switch, and it does nothing when the tunnel is already in the
+// requested state or still stopping.
+func setConnection(on bool) {
+	if tunnelManager == nil {
+		toggleConnection() // reports the missing tunnel manager
+		return
+	}
+	state := tunnelManager.State()
+	if state == tunnel.StateStopping || on == (state != tunnel.StateStopped) {
+		return
+	}
+	toggleConnection()
+}
+
 func openStatusTabOnConnect() {
 	if configManager == nil || !configManager.GetOpenStatusTabOnConnect() {
 		return

@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "id": "t1nk33r.drivetek-connect",
+  "name": "Drivetek Connect",
+  "version": "1.0.0",
+  "author": "t1nk33r",
+  "license": "MIT",
+  "description": "Drivetek Connect (or stock Pangolin client) status in the bar: tunnel address, sites with latency and path, routes and DNS, read from the running client's local OLM socket; connect, disconnect and open the app through its daemon.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Drivetek Connect",
+    "description": "Tunnel state, sites and routes from the running Drivetek Connect or Pangolin desktop client; connect, disconnect and open its window.",
+    "category": "Network",
+    "aliases": [
+      "drivetek",
+      "pangolin",
+      "vpn",
+      "tunnel"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshIntervalSec": 10,
+      "client": "auto",
+      "brandColor": true
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 5,
+        "max": 600,
+        "step": 5,
+        "defaultValue": 10
+      },
+      {
+        "key": "client",
+        "type": "string",
+        "label": "Client",
+        "description": "auto, drivetek-connect or pangolin-client. auto prefers a live tunnel, then Drivetek Connect.",
+        "defaultValue": "auto"
+      },
+      {
+        "key": "brandColor",
+        "type": "boolean",
+        "label": "Teal fold when connected",
+        "description": "Colour the D's folded corner Drivetek teal while connected. Off: the whole mark follows the bar colour.",
+        "defaultValue": true
+      }
+    ]
+  }
+}

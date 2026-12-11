@@ -35,6 +35,10 @@ func registerIPCCallbacks() {
 			go showUpdateWindow()
 		case managers.UIActionShow:
 			go showSettingsWindow(settingsTabStatus, nil)
+		case managers.UIActionConnect:
+			go setConnection(true)
+		case managers.UIActionDisconnect:
+			go setConnection(false)
 		}
 	})
 
