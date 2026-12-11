@@ -50,7 +50,7 @@
         "key": "brandColor",
         "type": "boolean",
         "label": "Teal fold when connected",
-        "description": "Colour the D's folded corner Drivetek teal while connected. Off: the whole mark follows the bar colour.",
+        "description": "Color the D's folded corner Drivetek teal while connected. Off: the whole mark follows the bar color.",
         "defaultValue": true
       }
     ]

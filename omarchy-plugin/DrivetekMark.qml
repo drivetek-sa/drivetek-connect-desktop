@@ -4,17 +4,17 @@ import qs.Commons
 import qs.Commons as Commons
 
 // The Drivetek "fold D" (drivetek-connect-desktop ui/frontend/src/assets/
-// app_icon.svg), as two filled paths so it takes any colour: the D in
+// app_icon.svg), as two filled paths so it takes any color: the D in
 // `color`, the folded corner in `foldColor`. Bounds equal ink: the paths span
 // x 52..~208, y 42..210 of the SVG's 180-unit box, so the mark is scaled by
-// its height and centred on its width.
+// its height and centered on its width.
 Item {
   id: root
 
   property color color: Commons.Color.foreground
   property color foldColor: root.color
   property real iconSize: Style.font.icon
-  // Share of the item's height the ink fills, centred. 1 for the panel hero;
+  // Share of the item's height the ink fills, centered. 1 for the panel hero;
   // the bar sets 0.75 so the solid D inks 12 px of the 16 px canvas, level
   // with the font glyphs beside it (measured on luna: gear 12, bell 12,
   // monitor 11).

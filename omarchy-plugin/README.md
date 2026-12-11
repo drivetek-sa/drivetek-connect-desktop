@@ -57,4 +57,4 @@ sockets. Offline; touches no real client.
 - `Model.js`: OLM status to view model; pure, tested.
 - `Panel.qml`, `DrivetekMark.qml`: the widget and the D mark.
 
-MIT licence (this directory only; the client around it is AGPL-3.0).
+MIT license (this directory only; the client around it is AGPL-3.0).
