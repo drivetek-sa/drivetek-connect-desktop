@@ -190,7 +190,8 @@ func focusTrayWindow() {
 }
 
 // trayClickPoint returns the last tray click in CSS pixels. Without one it
-// falls back to the pointer, then to the bottom-right of the primary screen.
+// falls back to the pointer, as Hyprland reports it or else as X does, then to
+// the bottom-right of the primary screen.
 func trayClickPoint() (application.Point, bool) {
 	zoom, scale := contentScale(uiScale())
 	trayGeomMu.Lock()
@@ -199,6 +200,11 @@ func trayClickPoint() (application.Point, bool) {
 	click, ok := trayClick, trayClickSet
 	trayGeomMu.Unlock()
 
+	if !ok {
+		if x, y, hok := hyprlandPointer(); hok {
+			click, ok = application.Point{X: x, Y: y}, true
+		}
+	}
 	if !ok {
 		if x, y, pok := pointerPosition(); pok && (x != 0 || y != 0) {
 			s := gtkScale()

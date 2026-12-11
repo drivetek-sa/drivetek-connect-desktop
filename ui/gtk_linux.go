@@ -82,6 +82,14 @@ static int pangolinMonitor(int i, GdkRectangle *geo, GdkRectangle *work, int *pr
 	return 1;
 }
 
+// The monitor's model: under X11 and XWayland, the RandR output name (DP-1),
+// which XWayland takes from the compositor. Owned by GDK.
+static const char *pangolinMonitorModel(int i) {
+	GdkDisplay *d = gdk_display_get_default();
+	GdkMonitor *m = d ? gdk_display_get_monitor(d, i) : NULL;
+	return m ? gdk_monitor_get_model(m) : NULL;
+}
+
 static void pangolinPreferDark(int dark) {
 	GtkSettings *s = gtk_settings_get_default();
 	if (s) g_object_set(s, "gtk-application-prefer-dark-theme", dark ? TRUE : FALSE, NULL);
@@ -157,8 +165,10 @@ func pointerPosition() (int, int, bool) {
 	return int(x), int(y), ok != 0
 }
 
-// monitor is one monitor's geometry and work area in GTK units.
+// monitor is one monitor's geometry and work area in GTK units. Name is the
+// output name (DP-1) where GDK knows it.
 type monitor struct {
+	Name     string
 	Bounds   application.Rect
 	WorkArea application.Rect
 	Primary  bool
@@ -182,6 +192,9 @@ func monitors() []monitor {
 				Bounds:   application.Rect{X: int(geo.x), Y: int(geo.y), Width: int(geo.width), Height: int(geo.height)},
 				WorkArea: application.Rect{X: int(work.x), Y: int(work.y), Width: int(work.width), Height: int(work.height)},
 				Primary:  primary != 0,
+			}
+			if model := C.pangolinMonitorModel(C.int(i)); model != nil {
+				m.Name = C.GoString(model)
 			}
 			if m.Primary {
 				list = append([]monitor{m}, list...)

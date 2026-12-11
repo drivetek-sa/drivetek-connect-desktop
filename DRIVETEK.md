@@ -32,6 +32,11 @@ forks `drivetek-connect-android` and `drivetek-connect-apple`.
   `config.AppName` is the display name; the new `config.AppID`
   (`DrivetekConnect`) names the Windows services and directories.
 - Its own update channel and signing key (below), not `static.pangolin.net`.
+- On Hyprland the tray menu opens at the pointer. Quickshell-based bars
+  (haseen, Omarchy) send a tray click without a position, and upstream then
+  uses the X pointer, which under XWayland is wherever the pointer last
+  crossed an X window. `ui/hyprland_linux.go` asks Hyprland for the pointer and
+  maps it onto the X screen by output name, held off the bar's reserved edge.
 
 Unchanged, so the server sees a stock client: the device-auth application name
 ("Pangolin Windows Client" / "Pangolin Linux Client"), the tunnel agent, the
