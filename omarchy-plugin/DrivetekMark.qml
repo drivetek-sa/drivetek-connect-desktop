@@ -14,12 +14,17 @@ Item {
   property color color: Commons.Color.foreground
   property color foldColor: root.color
   property real iconSize: Style.font.icon
+  // Share of the item's height the ink fills, centred. 1 for the panel hero;
+  // the bar sets 0.75 so the solid D inks 12 px of the 16 px canvas, level
+  // with the font glyphs beside it (measured on luna: gear 12, bell 12,
+  // monitor 11).
+  property real inkFraction: 1.0
 
   readonly property real inkX: 52
   readonly property real inkY: 42
   readonly property real inkW: 156
   readonly property real inkH: 168
-  readonly property real markScale: root.height / root.inkH
+  readonly property real markScale: root.height * root.inkFraction / root.inkH
 
   implicitHeight: Math.round(root.iconSize * 0.875)
   implicitWidth: Math.round(root.implicitHeight * root.inkW / root.inkH)
@@ -32,7 +37,7 @@ Item {
       Scale { xScale: root.markScale; yScale: root.markScale },
       Translate {
         x: (root.width - root.inkW * root.markScale) / 2 - root.inkX * root.markScale
-        y: -root.inkY * root.markScale
+        y: (root.height - root.inkH * root.markScale) / 2 - root.inkY * root.markScale
       }
     ]
 

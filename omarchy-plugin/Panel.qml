@@ -244,6 +244,7 @@ Panel {
     iconComponent: Component {
       DrivetekMark {
         iconSize: Style.bar.iconCanvas
+        inkFraction: 0.75
         color: root.alarming ? root.urgent : button.foreground
         foldColor: root.view.state === "connected" && root.brandColor && root.pending === "" ? root.brandTeal : color
         opacity: root.pending !== "" || root.view.state === "connecting" ? 0.6 : 1.0
