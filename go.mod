@@ -43,6 +43,10 @@ require (
 	software.sslmate.com/src/go-pkcs12 v0.8.0 // indirect
 )
 
+// Drivetek: olm v1.11.2 with a local fix (sites on a local endpoint kept a stale lastSeen).
+// See third_party/olm/DRIVETEK-PATCH.md; refresh the copy when bumping olm above.
+replace github.com/fosrl/olm => ./third_party/olm
+
 // Uncomment when developing dependencies.
 //replace github.com/fosrl/olm => ../olm
 

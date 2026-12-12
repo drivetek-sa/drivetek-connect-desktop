@@ -37,6 +37,11 @@ forks `drivetek-connect-android` and `drivetek-connect-apple`.
   uses the X pointer, which under XWayland is wherever the pointer last
   crossed an X window. `ui/hyprland_linux.go` asks Hyprland for the pointer and
   maps it onto the X screen by output name, held off the bar's reserved edge.
+- The tunnel library olm is a patched copy, `third_party/olm` (v1.11.2 plus one
+  fix, see its `DRIVETEK-PATCH.md`), used through a `replace` in `go.mod`.
+  Upstream never refreshes a site's `lastSeen` and RTT while the client reaches
+  it on a local (LAN) endpoint, so the status showed it frozen at the moment it
+  went local.
 
 Unchanged, so the server sees a stock client: the device-auth application name
 ("Pangolin Windows Client" / "Pangolin Linux Client"), the tunnel agent, the
@@ -192,4 +197,6 @@ git switch drivetek && git rebase main
 
 Conflicts are mostly string literals. New upstream user-visible "Pangolin"
 strings and new `pangolin-client` paths need the same treatment; check with
-`git grep -n 'pangolin-client\|"Pangolin'`. Then tag the next `dtc-` version.
+`git grep -n 'pangolin-client\|"Pangolin'`. If upstream bumped olm in `go.mod`,
+refresh `third_party/olm` as its `DRIVETEK-PATCH.md` says (or drop it once
+upstream has the fix). Then tag the next `dtc-` version.

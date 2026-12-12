@@ -59,6 +59,10 @@ leave changes staged or uncommitted unless asked.
   should collect at least the same information.
 - **Don't upload to the S3 update bucket without explicit go-ahead.**
 - **GitHub issue comments**: short, no tropes from `/home/owen/tropes.md`.
+- **olm fixes go in a patched copy, `third_party/olm`**, not an olm fork
+  (Drivetek owner, 2026-12-13): no extra repository, at the cost of
+  refreshing the copy by hand on each olm bump. First fix: `lastSeen` for
+  sites on a local endpoint (see `third_party/olm/DRIVETEK-PATCH.md`).
 
 ## Open issues and threads
 
