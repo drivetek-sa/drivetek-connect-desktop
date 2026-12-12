@@ -36,10 +36,33 @@ and `omarchy plugin enable t1nk33r.drivetek-connect`.
 
 Needs `python3` (standard library only) and a running client daemon.
 
+## Exit nodes
+
+Like the tray's Exit Node menu: *None* or one of the organization's exit nodes
+(Pangolin's gateway-mode site resources), applied at once while connected and
+saved for the next connect. The widget can't see the tray's state, so the
+client's UI writes the exit-node part of it to
+`$XDG_RUNTIME_DIR/drivetek-connect/exit-nodes.json` (mode 600) whenever it
+changes. Selecting is a UI action: 5 none, 6 reload the list (sent when the
+panel opens), 65536 + the resource ID to select one. Needs Drivetek Connect
+0.19.0.4 or later; older builds and the stock client write no state, so the
+section stays hidden.
+
+## Drop
+
+A Taildrop stand-in over Pangolin: `pgdrop` (homelab repo, `pangolin/drop/`)
+keeps an inbox per device on a private resource and a background receiver that
+collects this device's inbox into `~/Downloads`. `bin/dtc-drop` wraps it. The
+section lists the other devices, each with a send button (the desktop file
+chooser, then a notification), files they haven't collected yet, the last five
+arrivals here (click to open) and a button for the download folder. Hidden when
+`pgdrop` is neither on `PATH` nor in `~/.local/bin`.
+
 ## Use
 
 - Left click: the panel. Right click: open the client's window.
-- IPC: `qs ipc -p <shell> call t1nk33r.drivetek-connect.control <state|refresh|connect|disconnect|show>`.
+- IPC: `qs ipc -p <shell> call t1nk33r.drivetek-connect.control <state|refresh|connect|disconnect|show>`,
+  `exitNode <id|none>`, `send <inbox>`.
 
 Settings: `refreshIntervalSec` (5–600, default 10; 2 s while an action is
 waiting), `client` (`auto`, `drivetek-connect`, `pangolin-client`) and
@@ -49,12 +72,13 @@ waiting), `client` (`auto`, `drivetek-connect`, `pangolin-client`) and
 
 `tests/run.sh`: `Model.js` under node, or under Qt's JS engine (the one the
 shell uses) when node is absent, and `bin/dtc-ctl` against fake OLM and daemon
-sockets. Offline; touches no real client.
+sockets and a fake exit-node state file. Offline; touches no real client.
 
 ## Files
 
 - `bin/dtc-ctl`: the only thing that talks to the sockets.
-- `Model.js`: OLM status to view model; pure, tested.
+- `bin/dtc-drop`: the Drop section's bridge to `pgdrop`.
+- `Model.js`: OLM status and pgdrop status to view model; pure, tested.
 - `Panel.qml`, `DrivetekMark.qml`: the widget and the D mark.
 
 MIT license (this directory only; the client around it is AGPL-3.0).

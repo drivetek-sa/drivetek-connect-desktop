@@ -290,7 +290,9 @@ func publish() {
 	if app == nil {
 		return
 	}
-	app.Event.Emit(eventMenuState, currentMenuState())
+	in := collectMenuInputs()
+	app.Event.Emit(eventMenuState, buildMenuState(in))
+	writeWidgetState(in)
 	// Keep Settings > Accounts in step with the tray.
 	if settingsWindowVisible.Load() {
 		app.Event.Emit(eventAccountsState, currentAccountsView())

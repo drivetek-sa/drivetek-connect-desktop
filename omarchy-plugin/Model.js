@@ -18,6 +18,15 @@
 //   the site is reached: "local" (LAN endpoint), "relay", or "direct".
 //   Strings from the server (site and org names, error text) are returned as
 //   is; Panel.qml renders them as plain text.
+//   exit: the exit-node state Drivetek Connect's UI writes for this widget
+//   (dtc-ctl's "exitNodes"): known is false without it (the stock client, or
+//   an older build); nodes are the org's usable exit nodes, active the one in
+//   use or 0 for none, changeable false while the tray's own menu is disabled.
+//
+// parseDrop(text) -> the Drop section, from `bin/dtc-drop status` (pgdrop):
+//   installed, device (this machine's inbox), inboxes [{name, waiting, me}],
+//   waitingHere, received (newest first, at most 5) [{name, path, time (s)}],
+//   dir (where arrivals go), error.
 
 var CLIENT_NAMES = {
   "drivetek-connect": "Drivetek Connect",
@@ -76,11 +85,31 @@ function sortSites(a, b) {
   return an < bn ? -1 : (an > bn ? 1 : a.id - b.id)
 }
 
+function exitView(x) {
+  var out = { known: false, running: false, changeable: false, locked: false, active: 0, nodes: [] }
+  if (!x || typeof x !== "object" || Array.isArray(x)) return out
+  out.known = true
+  out.running = x.running === true
+  out.changeable = x.changeable === true
+  out.locked = x.locked === true
+  var nodes = Array.isArray(x.nodes) ? x.nodes : []
+  for (var i = 0; i < nodes.length; i++) {
+    var n = nodes[i]
+    if (!n || typeof n !== "object") continue
+    var id = num(n.id)
+    if (id <= 0 || id !== Math.floor(id)) continue
+    out.nodes.push({ id: id, name: str(n.name) !== "" ? str(n.name) : "exit node " + id })
+  }
+  var active = num(x.active)
+  for (var j = 0; j < out.nodes.length; j++) if (out.nodes[j].id === active) out.active = active
+  return out
+}
+
 function empty(state) {
   return {
     state: state, client: "", clientName: "", daemon: false, canControl: false,
     version: "", org: "", address: "", addresses: [], dns: [], mtu: 0, routes: [],
-    sites: [], sitesUp: 0, sitesTotal: 0, error: "", errorCode: ""
+    sites: [], sitesUp: 0, sitesTotal: 0, error: "", errorCode: "", exit: exitView(null)
   }
 }
 
@@ -100,6 +129,7 @@ function parse(text) {
   v.clientName = CLIENT_NAMES[client] || client
   v.daemon = data.daemon === true
   v.canControl = client === "drivetek-connect"
+  if (v.canControl) v.exit = exitView(data.exitNodes)
 
   if (client === "") { v.state = "no_client"; return v }
   if (!tunnel) {
@@ -170,9 +200,51 @@ function formatRtt(ms) {
   return (ms >= 10 ? Math.round(ms) : ms) + " ms"
 }
 
+var INBOX_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
+var DROP_RECEIVED_SHOWN = 5
+
+function parseDrop(text) {
+  var out = { installed: false, device: "", inboxes: [], waitingHere: 0, received: [], dir: "", error: "" }
+  var data
+  try {
+    data = JSON.parse(String(text === undefined || text === null ? "" : text))
+  } catch (e) {
+    out.error = "pgdrop status could not be read"
+    return out
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    out.error = "pgdrop status could not be read"
+    return out
+  }
+  if (data.installed === false) return out
+  out.installed = true
+  out.device = str(data.device)
+  out.dir = str(data.dir)
+  out.error = str(data.error)
+  var inboxes = Array.isArray(data.inboxes) ? data.inboxes : []
+  for (var i = 0; i < inboxes.length; i++) {
+    var b = inboxes[i]
+    if (!b || typeof b !== "object" || !INBOX_NAME.test(str(b.name))) continue
+    var w = Math.max(0, Math.floor(num(b.waiting)))
+    var me = b.me === true || str(b.name) === out.device
+    out.inboxes.push({ name: str(b.name), waiting: w, me: me })
+    if (me) out.waitingHere = w
+  }
+  var received = Array.isArray(data.received) ? data.received : []
+  for (var r = 0; r < received.length && out.received.length < DROP_RECEIVED_SHOWN; r++) {
+    var e = received[r]
+    if (!e || typeof e !== "object" || str(e.name) === "" || str(e.path).charAt(0) !== "/") continue
+    out.received.push({ name: str(e.name), path: str(e.path), time: num(e.time) })
+  }
+  return out
+}
+
 // Whole units only: "just now", "5 min ago", "3 h ago", "2 d ago".
 function ago(iso, nowMs) {
-  var t = Date.parse(str(iso))
+  return agoMs(Date.parse(str(iso)), nowMs)
+}
+
+function agoMs(t, nowMs) {
   if (!isFinite(t) || t <= 0) return ""
   var s = Math.max(0, Math.floor((nowMs - t) / 1000))
   if (s < 60) return "just now"
@@ -182,5 +254,5 @@ function ago(iso, nowMs) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { parse: parse, maskToPrefix: maskToPrefix, formatRtt: formatRtt, ago: ago }
+  module.exports = { parse: parse, parseDrop: parseDrop, maskToPrefix: maskToPrefix, formatRtt: formatRtt, ago: ago, agoMs: agoMs }
 }

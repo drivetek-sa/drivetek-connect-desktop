@@ -14,6 +14,8 @@ go.work
 build/
 /dist/
 bin/
+# The bar widget's helpers are source, not build output.
+!omarchy-plugin/bin/
 
 # Frontend build output (embedded into the exe); the placeholder keeps go:embed happy
 ui/frontend/node_modules/
