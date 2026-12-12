@@ -1,8 +1,8 @@
 untrusted comment: verify with release.pub
-RWRhBJ/PlCahGjX5gDOnVtCd94GhWL9qf0Vb82PjcO4VoxJLs9j9QI9f8jw6Ychia4oCwwDAOd0Lj/NEjSEaBeAw8Ap4QR5+Mgc=
-54f0afc9cee166599e469ea6a6ca2e77eabf5759610659d9d9f6ea5cf68ebb76  drivetek-connect-amd64-0.19.0.3.deb  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-0.19.0.3/drivetek-connect-amd64-0.19.0.3.deb
-7fe66d48bd5268e57aad6c1f88e287b4edf105287d6375f0c59ae86d02b34bbb  drivetek-connect-arm64-0.19.0.3.deb  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-0.19.0.3/drivetek-connect-arm64-0.19.0.3.deb
-c6040b7c8646c9cbda0189c644cad09b9ab29acf2b3b1b0021ffad7ef2d1ff2b  drivetek-connect-amd64-0.19.0.3.rpm  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-0.19.0.3/drivetek-connect-amd64-0.19.0.3.rpm
-74c6c49a1bbac7143d490b237a7d94ba4339b25fec76736c7d6ef4549674ce51  drivetek-connect-arm64-0.19.0.3.rpm  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-0.19.0.3/drivetek-connect-arm64-0.19.0.3.rpm
-17735449424239b30dfcd56aca760964571a081ce5df8bd9541fa3b02202a806  drivetek-connect-amd64-0.19.0.3.pkg.tar.zst  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-0.19.0.3/drivetek-connect-amd64-0.19.0.3.pkg.tar.zst
-2ee3f4bd3632321df2fa65b45277262e9aee5a332473cfd8151e3899ae2509ea  drivetek-connect-arm64-0.19.0.3.pkg.tar.zst  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-0.19.0.3/drivetek-connect-arm64-0.19.0.3.pkg.tar.zst
+RWRhBJ/PlCahGnPYS728LgfAhStwD0e45Tq/iykAf0UANke4Zpvtfv0IJQr+0CcaBsmOgEsAJgHeWVHRZWQWjLByOrvu/kkkygI=
+a1a22aca52d6e4e34ace30ae94406e1b2e4619b5672f604e073fe03dc4c94300  drivetek-connect-amd64-0.19.0.4.deb  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-0.19.0.4/drivetek-connect-amd64-0.19.0.4.deb
+6d8c2b97049a5e171a72252130af8a25fae03f8599d48422e9f6f16276296c01  drivetek-connect-arm64-0.19.0.4.deb  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-0.19.0.4/drivetek-connect-arm64-0.19.0.4.deb
+d7918dd7aa8fbd14e328760dcb94b6968ce45ccf30e2c3d604d1030ab61a32e4  drivetek-connect-amd64-0.19.0.4.rpm  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-0.19.0.4/drivetek-connect-amd64-0.19.0.4.rpm
+4ff8bd79d7a963e8e0b574d290733c9b231673b71b675a89d4321f4ead013b56  drivetek-connect-arm64-0.19.0.4.rpm  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-0.19.0.4/drivetek-connect-arm64-0.19.0.4.rpm
+a44c2c1cada44b7e34f0827fd5eeb8fefd27082c14a8edf7d9b881def42cfb55  drivetek-connect-amd64-0.19.0.4.pkg.tar.zst  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-0.19.0.4/drivetek-connect-amd64-0.19.0.4.pkg.tar.zst
+16e865505b5576752f6578633ae6d7a483597bc72dc7ff5e694af7327d545166  drivetek-connect-arm64-0.19.0.4.pkg.tar.zst  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-0.19.0.4/drivetek-connect-arm64-0.19.0.4.pkg.tar.zst
