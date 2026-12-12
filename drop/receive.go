@@ -50,6 +50,11 @@ type Arrival struct {
 // server. A file that fails stays on the server for the next round; its error
 // is returned along with what did arrive.
 func (c *Client) Collect(ctx context.Context, inbox, dir string, now time.Time) ([]Arrival, error) {
+	return c.collect(ctx, inbox, dir, now, nil)
+}
+
+// collect is Collect limited to the files only accepts (all when nil).
+func (c *Client) collect(ctx context.Context, inbox, dir string, now time.Time, only func(Entry) bool) ([]Arrival, error) {
 	files, err := c.Files(ctx, inbox)
 	if err != nil || len(files) == 0 {
 		return nil, err
@@ -62,7 +67,7 @@ func (c *Client) Collect(ctx context.Context, inbox, dir string, now time.Time) 
 	var got []Arrival
 	var errs []error
 	for _, e := range files {
-		if !Ready(e, inbox, busy, nowMs) {
+		if (only != nil && !only(e)) || !Ready(e, inbox, busy, nowMs) {
 			continue
 		}
 		path, err := c.collectOne(ctx, inbox, e.Name, dir)
