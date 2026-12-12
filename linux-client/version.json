@@ -1,13 +1,13 @@
 {
-  "latestVersion": "0.19.0.4",
+  "latestVersion": "0.19.2.1",
   "sha256": {
-    "drivetek-connect-amd64-0.19.0.4.deb": "8b772ee861acfeabf5d1ab90adc3d4a500bb5e64dd2dae95d0f2005c505ab444",
-    "drivetek-connect-arm64-0.19.0.4.deb": "3cfa1667af80b13541973664826f067c1dfc5bcbb389679271c398566a796efe",
-    "drivetek-connect-amd64-0.19.0.4.rpm": "19fdb9dbae68ab7141a1a63fd0b8aedec5e155b7cdc8ca5d2960d55d948c938d",
-    "drivetek-connect-arm64-0.19.0.4.rpm": "439b280ff1e2960af871fa38b96f6b542a8585506d86291387ebcddf547adb2b",
-    "drivetek-connect-amd64-0.19.0.4.pkg.tar.zst": "6c969b222728b3efb31071014eea855d7e20fbd14c6e8a48fb06345956209c1f",
-    "drivetek-connect-arm64-0.19.0.4.pkg.tar.zst": "c821cc44c00350490cd05cef7cd02d92f42b4855696b409ee64a8b6e59e63993",
-    "drivetek-connect-amd64-0.19.0.4.tar.gz": "7b108530b2fa61c8bde48604cfb522ff28c4ad301b13ab1efe44d0b103b987f9",
-    "drivetek-connect-arm64-0.19.0.4.tar.gz": "0398663db13e3ee8805a017d8298b768c77673e74e2a428ab79fbb1ffbbe6c0b"
+    "drivetek-connect-amd64-0.19.2.1.deb": "53c6cb195699ec70963615c2c46de02f3154624c127ad7350f404d2031941a91",
+    "drivetek-connect-arm64-0.19.2.1.deb": "cf005c44ee58acd6e039f90a1f0bf856bd402eda6e0c7414bb3dca5af8f336c2",
+    "drivetek-connect-amd64-0.19.2.1.rpm": "b10e9bb106b1be6b223069abc2c3d0b9f0b7306e27e07abce0e723685deeb0fe",
+    "drivetek-connect-arm64-0.19.2.1.rpm": "8e4b258bb25d3bd8637cb45cfb109b333e87eb3600f6ade9d4962c82a15ebc1c",
+    "drivetek-connect-amd64-0.19.2.1.pkg.tar.zst": "74296a878dc71e59d15a42755e04a34695a7daba3f4108409becaeb291067815",
+    "drivetek-connect-arm64-0.19.2.1.pkg.tar.zst": "741dd437b6721903adadeb3862fba3db9e20ecc4bb06ee825433313539c73b0c",
+    "drivetek-connect-amd64-0.19.2.1.tar.gz": "dab820ef8dda5f858fea575ad9524e6d4f77950908ae06a64280f1f8af6ec280",
+    "drivetek-connect-arm64-0.19.2.1.tar.gz": "89329ae434980c99fbf29ef0918bd8502e78566816892857f40e3af705112a0a"
   }
 }
