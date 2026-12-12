@@ -14,6 +14,8 @@ package drop
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +27,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -51,6 +54,35 @@ type Client struct {
 	// since sends and downloads may take long. Short requests get their own
 	// deadline from requestTimeout.
 	HTTP *http.Client
+
+	// The server's clock as of its last response (its Date header) and when
+	// that response arrived here, for ServerNow.
+	clockMu    sync.Mutex
+	serverDate time.Time
+	serverSeen time.Time
+}
+
+// ServerNow estimates the server's current time from the Date header of its
+// last response, so readiness doesn't depend on this computer's clock. Before
+// any response, or without the header, it is the local time.
+func (c *Client) ServerNow() time.Time {
+	c.clockMu.Lock()
+	defer c.clockMu.Unlock()
+	if c.serverDate.IsZero() {
+		return time.Now()
+	}
+	// Date has whole seconds; assume the middle of that second.
+	return c.serverDate.Add(500*time.Millisecond + time.Since(c.serverSeen))
+}
+
+func (c *Client) noteDate(resp *http.Response) {
+	d, err := http.ParseTime(resp.Header.Get("Date"))
+	if err != nil {
+		return
+	}
+	c.clockMu.Lock()
+	c.serverDate, c.serverSeen = d, time.Now()
+	c.clockMu.Unlock()
 }
 
 // requestTimeout bounds every request that doesn't move a file's contents.
@@ -119,6 +151,7 @@ func (c *Client) do(ctx context.Context, method, u string, body io.Reader, size 
 		cancel()
 		return nil, nil, err
 	}
+	c.noteDate(resp)
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
@@ -238,8 +271,10 @@ func FreeName(name string, taken func(string) (bool, error)) (string, error) {
 }
 
 // Send puts the file at path into an inbox without overwriting anything there,
-// and returns the name it got. The upload goes to a hidden .part file that is
-// renamed into place once complete, so a receiver never sees half a file.
+// and returns the name it got. The upload goes to a hidden .part file of its
+// own that is renamed into place once complete, so a receiver never sees half
+// a file and two sends of one name can't mix. The server hides names starting
+// with a dot, so those are sent without it (".env" arrives as "env").
 func (c *Client) Send(ctx context.Context, inbox, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -253,11 +288,13 @@ func (c *Client) Send(ctx context.Context, inbox, path string) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("%s is not a file", path)
 	}
-	name, err := FreeName(filepath.Base(path), func(n string) (bool, error) { return c.Exists(ctx, inbox, n) })
-	if err != nil {
-		return "", err
+	remote := strings.TrimLeft(filepath.Base(path), ".")
+	if remote == "" {
+		remote = "file"
 	}
-	part := "." + name + ".part"
+	tag := make([]byte, 6)
+	_, _ = rand.Read(tag)
+	part := "." + remote + "." + hex.EncodeToString(tag) + ".part"
 	resp, cancel, err := c.do(ctx, http.MethodPut, c.URL(inbox, part), f, info.Size(), nil, false)
 	if err != nil {
 		return "", err
@@ -265,17 +302,36 @@ func (c *Client) Send(ctx context.Context, inbox, path string) (string, error) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	resp.Body.Close()
 	cancel()
-	header := http.Header{"Destination": {c.URL(inbox, name)}}
-	if err := c.simple(ctx, "MOVE", c.URL(inbox, part), header); err != nil {
-		_ = c.simple(ctx, http.MethodDelete, c.URL(inbox, part), nil)
-		return "", err
+
+	// Pick the name only now, just before the move, so two sends of one name
+	// clash only if both move within the same moment. Overwrite: F asks the
+	// server to refuse a taken name (412, then the next free name is tried);
+	// dufs 0.47 ignores it and overwrites, so that moment remains.
+	for attempt := 0; attempt < 5; attempt++ {
+		name, err := FreeName(remote, func(n string) (bool, error) { return c.Exists(ctx, inbox, n) })
+		if err != nil {
+			break
+		}
+		header := http.Header{"Destination": {c.URL(inbox, name)}, "Overwrite": {"F"}}
+		err = c.simple(ctx, "MOVE", c.URL(inbox, part), header)
+		var se *StatusError
+		if errors.As(err, &se) && se.Code == http.StatusPreconditionFailed {
+			continue
+		}
+		if err != nil {
+			_ = c.simple(ctx, http.MethodDelete, c.URL(inbox, part), nil)
+			return "", err
+		}
+		return name, nil
 	}
-	return name, nil
+	_ = c.simple(ctx, http.MethodDelete, c.URL(inbox, part), nil)
+	return "", fmt.Errorf("no free name for %s in %s", remote, inbox)
 }
 
 // Hash returns the server's SHA-256 of a file, as lowercase hex.
 func (c *Client) Hash(ctx context.Context, inbox, name string) (string, error) {
-	resp, cancel, err := c.do(ctx, http.MethodGet, c.URL(inbox, name)+"?hash", nil, 0, nil, true)
+	// Not a short request: the server reads the whole file first.
+	resp, cancel, err := c.do(ctx, http.MethodGet, c.URL(inbox, name)+"?hash", nil, 0, nil, false)
 	if err != nil {
 		return "", err
 	}

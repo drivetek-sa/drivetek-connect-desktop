@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // fakeDufs is the part of dufs the protocol uses: folder listings, HEAD, PUT,
@@ -29,7 +31,13 @@ type fakeDufs struct {
 	busy  string // the upload list's body; "" answers 404
 	// corrupt makes downloads differ from the hash.
 	corrupt bool
-	log     []string
+	// failMove answers this many MOVEs with 412, as if another send had
+	// taken the name; failDelete answers DELETE with 403.
+	failMove   int
+	failDelete bool
+	// skew is how far the server's clock (its Date header) is from ours.
+	skew time.Duration
+	log  []string
 }
 
 func newFakeDufs(inboxes ...string) *fakeDufs {
@@ -50,6 +58,9 @@ func (f *fakeDufs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	p := strings.Trim(r.URL.Path, "/") // already unescaped
 	f.log = append(f.log, r.Method+" "+p)
+	if f.skew != 0 {
+		w.Header().Set("Date", time.Now().Add(f.skew).UTC().Format(http.TimeFormat))
+	}
 	switch {
 	case r.Method == http.MethodGet && p == ".status/busy":
 		if f.busy == "" {
@@ -115,6 +126,11 @@ func (f *fakeDufs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.put(p, data, time.Now().UnixMilli())
 		w.WriteHeader(http.StatusCreated)
 	case r.Method == "MOVE":
+		if f.failMove > 0 {
+			f.failMove--
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
 		u, err := url.Parse(r.Header.Get("Destination"))
 		data, ok := f.files[p]
 		if err != nil || !ok {
@@ -122,6 +138,10 @@ func (f *fakeDufs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		to := strings.Trim(u.Path, "/")
+		if _, taken := f.files[to]; taken && r.Header.Get("Overwrite") == "F" {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
 		delete(f.files, p)
 		f.put(to, data, f.mtime[p])
 		w.WriteHeader(http.StatusNoContent)
@@ -132,6 +152,8 @@ func (f *fakeDufs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.dirs[p] = true
 		w.WriteHeader(http.StatusCreated)
+	case r.Method == http.MethodDelete && f.failDelete:
+		w.WriteHeader(http.StatusForbidden)
 	case r.Method == http.MethodDelete:
 		if _, ok := f.files[p]; !ok {
 			w.WriteHeader(http.StatusNotFound)
@@ -199,7 +221,7 @@ func TestSendNeverOverwrites(t *testing.T) {
 	}
 	var sawPart bool
 	for _, l := range f.log {
-		if l == "PUT s24/.photo (3).jpg.part" {
+		if strings.HasPrefix(l, "PUT s24/.photo.jpg.") && strings.HasSuffix(l, ".part") {
 			sawPart = true
 		}
 	}
@@ -272,7 +294,7 @@ func TestCollect(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := c.Collect(context.Background(), "luna", dir, now)
+	got, err := c.Collect(context.Background(), "luna", dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +335,7 @@ func TestCollectHashMismatchLeavesFile(t *testing.T) {
 	c := serve(t, f)
 	dir := t.TempDir()
 
-	got, err := c.Collect(context.Background(), "luna", dir, now)
+	got, err := c.Collect(context.Background(), "luna", dir, nil)
 	if len(got) != 0 || err == nil {
 		t.Fatalf("got %v, err %v", got, err)
 	}
@@ -329,10 +351,10 @@ func TestCollectWithoutBusyListWaits(t *testing.T) {
 	now := time.Now()
 	f := newFakeDufs("luna")
 	f.put("luna/fresh.bin", []byte("1"), now.UnixMilli()-5000)
-	f.put("luna/old.bin", []byte("2"), now.UnixMilli()-SettleMs-1)
+	f.put("luna/old.bin", []byte("2"), now.UnixMilli()-SettleMs-2000)
 	c := serve(t, f)
 
-	got, err := c.Collect(context.Background(), "luna", t.TempDir(), now)
+	got, err := c.Collect(context.Background(), "luna", t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,6 +376,9 @@ func TestSafeFileName(t *testing.T) {
 		"..\\evil":     "_evil",
 		"a/b:c*d?.txt": "a_b_c_d_.txt",
 		"...":          "file",
+		"CON.txt":      "_CON.txt",
+		"aux":          "_aux",
+		"console.txt":  "console.txt",
 		"trailing. . ": "trailing",
 	} {
 		if got := SafeFileName(in); got != want {
@@ -393,5 +418,89 @@ func TestHistoryKeepsNewest(t *testing.T) {
 	}
 	if info, _ := os.Stat(p); info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", info.Mode())
+	}
+}
+
+func TestSendDotfileAndRace(t *testing.T) {
+	f := newFakeDufs("s24")
+	c := serve(t, f)
+	src := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(src, []byte("A=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The server hides dot names, so it goes without the dot; the first MOVE
+	// finds the name taken by a concurrent send and is retried.
+	f.failMove = 1
+	name, err := c.Send(context.Background(), "s24", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "env" || string(f.files["s24/env"]) != "A=1" {
+		t.Fatalf("sent as %q: %v", name, f.files)
+	}
+	for k := range f.files {
+		if strings.HasSuffix(k, ".part") {
+			t.Fatalf("left %s behind", k)
+		}
+	}
+
+	// A destination that appears between the check and the move isn't overwritten.
+	f.put("s24/env (2)", []byte("other"), 1)
+	if name, err = c.Send(context.Background(), "s24", src); err != nil || name != "env (3)" {
+		t.Fatalf("second send: %q, %v", name, err)
+	}
+	if string(f.files["s24/env (2)"]) != "other" {
+		t.Fatal("overwrote another send")
+	}
+}
+
+func TestCollectUndeletedIsReportedAndSkippable(t *testing.T) {
+	now := time.Now()
+	f := newFakeDufs("luna")
+	f.busy = fmt.Sprintf("%d\n", now.UnixMilli())
+	f.put("luna/a.txt", []byte("data"), now.UnixMilli()-5000)
+	f.failDelete = true
+	c := serve(t, f)
+	dir := t.TempDir()
+
+	got, err := c.Collect(context.Background(), "luna", dir, nil)
+	if !errors.Is(err, ErrNotDeleted) || len(got) != 1 || !got[0].Undeleted {
+		t.Fatalf("got %+v, err %v", got, err)
+	}
+	if data, _ := os.ReadFile(got[0].Path); string(data) != "data" {
+		t.Fatal("not saved")
+	}
+	skip := map[string]bool{got[0].Entry.Key(): true}
+	again, err := c.Collect(context.Background(), "luna", dir, func(e Entry) bool { return skip[e.Key()] })
+	if err != nil || len(again) != 0 {
+		t.Fatalf("collected again: %+v, %v", again, err)
+	}
+}
+
+func TestReadyUsesTheServerClock(t *testing.T) {
+	// This computer's clock is a minute ahead. The server lists the file as
+	// still being written; by the local clock the list would look stale and
+	// the file settled.
+	f := newFakeDufs("luna")
+	f.skew = -time.Minute
+	serverNow := time.Now().Add(f.skew)
+	f.busy = fmt.Sprintf("%d\nluna/big.iso\n", serverNow.UnixMilli())
+	f.put("luna/big.iso", []byte("partial"), serverNow.UnixMilli()-1000)
+	c := serve(t, f)
+
+	got, err := c.Collect(context.Background(), "luna", t.TempDir(), nil)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("collected a file still being written: %+v, %v", got, err)
+	}
+	if d := time.Since(c.ServerNow()); d < 50*time.Second || d > 70*time.Second {
+		t.Fatalf("server clock estimate off by %v", d)
+	}
+}
+
+func TestTruncateName(t *testing.T) {
+	long := strings.Repeat("é", 150) + ".jpeg"
+	got := truncateName(long, 200)
+	if len(got) > 200 || !strings.HasSuffix(got, ".jpeg") || !utf8.ValidString(got) {
+		t.Fatalf("%q (%d bytes)", got, len(got))
 	}
 }

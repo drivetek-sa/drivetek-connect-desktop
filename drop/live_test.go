@@ -50,11 +50,11 @@ func TestLiveRoundTrip(t *testing.T) {
 	// Whatever happens, leave nothing on the server.
 	defer func() { _ = c.Delete(context.Background(), inbox, sent) }()
 
-	ours := func(e Entry) bool { return e.Name == sent }
+	others := func(e Entry) bool { return e.Name != sent }
 	dir := t.TempDir()
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
-		got, err := c.collect(ctx, inbox, dir, time.Now(), ours)
+		got, err := c.Collect(ctx, inbox, dir, others)
 		if err != nil {
 			t.Fatal(err)
 		}

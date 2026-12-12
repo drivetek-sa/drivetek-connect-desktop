@@ -23,12 +23,17 @@ const (
 	// busyMarginMs: a file last written this close to the list's time may
 	// still be closing.
 	busyMarginMs = 500
+	// StallTimeout ends a download that receives nothing for this long.
+	StallTimeout = 2 * time.Minute
+	// hashTimeout bounds ?hash: the server reads the whole file first.
+	hashTimeout = 15 * time.Minute
 )
 
 // Ready reports whether a file listed in inbox is completely uploaded. The
 // server rewrites its upload list every second; a file it doesn't list as
 // open, last written before the list's time, is complete. Without a fresh
 // list, a file counts as complete once nobody has written to it for SettleMs.
+// nowMs is the server's time (Client.ServerNow), as mtimes are.
 func Ready(e Entry, inbox string, busy *Busy, nowMs int64) bool {
 	if busy != nil && nowMs-busy.TimeMs < BusyStaleMs {
 		return !busy.Open[inbox+"/"+e.Name] && e.Mtime < busy.TimeMs-busyMarginMs
@@ -42,19 +47,23 @@ type Arrival struct {
 	Path string `json:"path"`
 	// Time is when it arrived, in seconds since the epoch.
 	Time int64 `json:"time"`
+	// Undeleted is set when the file was saved but the server copy could not
+	// be deleted; Entry identifies it, so the caller can skip it next time
+	// instead of downloading it again.
+	Undeleted bool  `json:"-"`
+	Entry     Entry `json:"-"`
 }
+
+// Key identifies a listed file by name, size and last write, for skip lists.
+func (e Entry) Key() string { return fmt.Sprintf("%s|%d|%d", e.Name, e.Size, e.Mtime) }
 
 // Collect moves the complete files waiting in inbox into dir: each is
 // downloaded to a hidden temporary file, checked against the server's SHA-256,
-// renamed to a free name in dir (never overwriting) and then deleted from the
-// server. A file that fails stays on the server for the next round; its error
-// is returned along with what did arrive.
-func (c *Client) Collect(ctx context.Context, inbox, dir string, now time.Time) ([]Arrival, error) {
-	return c.collect(ctx, inbox, dir, now, nil)
-}
-
-// collect is Collect limited to the files only accepts (all when nil).
-func (c *Client) collect(ctx context.Context, inbox, dir string, now time.Time, only func(Entry) bool) ([]Arrival, error) {
+// synced to disk, linked to a free name in dir (never overwriting) and then
+// deleted from the server. A file that fails stays on the server for the next
+// round; its error is returned along with what did arrive. skip, when not nil,
+// leaves out files it returns true for.
+func (c *Client) Collect(ctx context.Context, inbox, dir string, skip func(Entry) bool) ([]Arrival, error) {
 	files, err := c.Files(ctx, inbox)
 	if err != nil || len(files) == 0 {
 		return nil, err
@@ -63,19 +72,21 @@ func (c *Client) collect(ctx context.Context, inbox, dir string, now time.Time, 
 	if berr != nil {
 		busy = nil
 	}
-	nowMs := now.UnixMilli()
+	nowMs := c.ServerNow().UnixMilli()
 	var got []Arrival
 	var errs []error
 	for _, e := range files {
-		if (only != nil && !only(e)) || !Ready(e, inbox, busy, nowMs) {
+		if (skip != nil && skip(e)) || !Ready(e, inbox, busy, nowMs) {
 			continue
 		}
 		path, err := c.collectOne(ctx, inbox, e.Name, dir)
+		if path != "" {
+			got = append(got, Arrival{Name: filepath.Base(path), Path: path, Time: time.Now().Unix(),
+				Undeleted: err != nil, Entry: e})
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", e.Name, err))
-			continue
 		}
-		got = append(got, Arrival{Name: filepath.Base(path), Path: path, Time: now.Unix()})
 	}
 	return got, errors.Join(errs...)
 }
@@ -83,8 +94,15 @@ func (c *Client) collect(ctx context.Context, inbox, dir string, now time.Time, 
 // ErrHashMismatch is a download whose contents differ from the server's hash.
 var ErrHashMismatch = errors.New("download does not match the server's SHA-256; left on the server")
 
+// ErrNotDeleted wraps the error of a server delete after the file was saved.
+var ErrNotDeleted = errors.New("saved, but the server copy could not be deleted")
+
+// collectOne saves one file and returns where. A non-empty path with an
+// error means it was saved but not deleted from the server.
 func (c *Client) collectOne(ctx context.Context, inbox, name, dir string) (string, error) {
-	want, err := c.Hash(ctx, inbox, name)
+	hctx, hcancel := context.WithTimeout(ctx, hashTimeout)
+	want, err := c.Hash(hctx, inbox, name)
+	hcancel()
 	if err != nil {
 		return "", err
 	}
@@ -92,7 +110,7 @@ func (c *Client) collectOne(ctx context.Context, inbox, name, dir string) (strin
 		return "", err
 	}
 	safe := SafeFileName(name)
-	tmp, err := os.CreateTemp(dir, "."+safe+".*.drop")
+	tmp, err := os.CreateTemp(dir, "."+truncateName(safe, 100)+".*.drop")
 	if err != nil {
 		return "", err
 	}
@@ -105,15 +123,23 @@ func (c *Client) collectOne(ctx context.Context, inbox, name, dir string) (strin
 		}
 	}()
 
-	resp, cancel, err := c.do(ctx, http.MethodGet, c.URL(inbox, name), nil, 0, nil, false)
+	dctx, dcancel := context.WithCancel(ctx)
+	defer dcancel()
+	resp, cancel, err := c.do(dctx, http.MethodGet, c.URL(inbox, name), nil, 0, nil, false)
 	if err != nil {
 		return "", err
 	}
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(tmp, h), resp.Body)
+	_, err = io.Copy(io.MultiWriter(tmp, h), stallReader(resp.Body, StallTimeout, dcancel))
 	resp.Body.Close()
 	cancel()
 	if err != nil {
+		if dctx.Err() != nil && ctx.Err() == nil {
+			err = fmt.Errorf("download stalled for %v", StallTimeout)
+		}
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
 		return "", err
 	}
 	if err := tmp.Close(); err != nil {
@@ -127,12 +153,41 @@ func (c *Client) collectOne(ctx context.Context, inbox, name, dir string) (strin
 		return "", err
 	}
 	keep = true
+	syncDir(dir)
+	// Only now, with the file safely on disk, the server copy goes.
 	if err := c.Delete(ctx, inbox, name); err != nil && !IsNotFound(err) {
-		// The file is saved; another receiver may have deleted it first, and a
-		// copy left behind is collected again, so this is not worth failing on.
-		return target, nil
+		// A 404: another receiver took it first.
+		return target, fmt.Errorf("%w: %v", ErrNotDeleted, err)
 	}
 	return target, nil
+}
+
+// stallReader cancels the request when nothing arrives for d.
+func stallReader(r io.Reader, d time.Duration, cancel context.CancelFunc) io.Reader {
+	t := time.AfterFunc(d, cancel)
+	return readerFunc(func(p []byte) (int, error) {
+		n, err := r.Read(p)
+		if n > 0 {
+			t.Reset(d)
+		}
+		if err != nil {
+			t.Stop()
+		}
+		return n, err
+	})
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// syncDir flushes a folder's entries, so a new name survives a crash. Not
+// every system can (Windows can't open folders this way); that is ignored.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
 }
 
 // renameFree moves tmp to the first free name in dir. os.Link fails when the
@@ -162,8 +217,16 @@ func renameFree(tmp, dir, name string) (string, error) {
 	return target, nil
 }
 
+// windowsReserved are names Windows refuses for a file, with any extension.
+var windowsReserved = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true,
+	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true, "COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true, "LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+}
+
 // SafeFileName makes a name received from the server safe to create in a
-// folder: no path separators, no leading dots, nothing Windows refuses.
+// folder on any system: no path separators, no leading dots, nothing Windows
+// refuses, and short enough to leave room for " (N)".
 func SafeFileName(name string) string {
 	name = strings.Map(func(r rune) rune {
 		switch {
@@ -177,5 +240,32 @@ func SafeFileName(name string) string {
 	if name == "" {
 		return "file"
 	}
-	return name
+	stem := name
+	if i := strings.IndexByte(stem, '.'); i >= 0 {
+		stem = stem[:i]
+	}
+	if windowsReserved[strings.ToUpper(strings.TrimSpace(stem))] {
+		name = "_" + name
+	}
+	return truncateName(name, 200)
 }
+
+// truncateName shortens name to at most max bytes, keeping its extension and
+// whole UTF-8 characters.
+func truncateName(name string, max int) string {
+	if len(name) <= max {
+		return name
+	}
+	ext := filepath.Ext(name)
+	if len(ext) > max/2 {
+		ext = ""
+	}
+	stem := name[:len(name)-len(ext)]
+	cut := max - len(ext)
+	for cut > 0 && cut < len(stem) && !isRuneStart(stem[cut]) {
+		cut--
+	}
+	return stem[:cut] + ext
+}
+
+func isRuneStart(b byte) bool { return b&0xC0 != 0x80 }

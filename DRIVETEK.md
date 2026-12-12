@@ -77,14 +77,20 @@ package, so the app, the `pgdrop` command and the phone shortcuts interoperate.
 
 - **Send:** the tray's Drop section, "Send File To" → a device → the file
   picker (titled with the device, so you see where it goes) → a notification.
-  A send never overwrites: a clash becomes `name (2).ext`, and the upload goes
-  to a hidden `.name.part` that is renamed into place when complete.
+  A clash becomes `name (2).ext`. The upload goes to a hidden
+  `.name.<random>.part` that is moved into place when complete, and the free
+  name is picked just before that move. (dufs ignores WebDAV's
+  `Overwrite: F`, so two sends of one name in the same instant could still
+  collide.) The server hides dot names, so `.env` arrives as `env`.
 - **Receive:** while connected and Drop is on, the app checks this device's
   inbox every 3 s. A file is collected once the server's upload list
   (`/.status/busy`) shows it complete (without a fresh list: after 30 s
-  unchanged), downloaded to a hidden temporary file, checked against the
-  server's SHA-256, saved under a free name in Downloads (`~/Drop` when
-  Downloads can't be written) and deleted from the server. One notification
+  unchanged, both by the server's clock), downloaded to a hidden temporary
+  file, checked against the server's SHA-256, synced to disk, saved under a
+  free name in Downloads (`~/Drop` when Downloads can't be written) and only
+  then deleted from the server. A download that stalls for 2 minutes is
+  retried; one that was saved but couldn't be deleted is not downloaded
+  again until the app restarts. One notification
   per batch; the last 20 arrivals are kept in
   `~/.local/state/drivetek-connect/drop-received.json` (Windows: the app data
   folder).

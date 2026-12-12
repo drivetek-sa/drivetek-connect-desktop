@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,8 +48,8 @@ func TestWriteDropStateShape(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	dropStateLast, dropDir = nil, ""
 	writeDropState()
-	if dropDir != filepath.Join(home, "Downloads") {
-		t.Fatalf("received files would go to %q", dropDir)
+	if dropDir != "" {
+		t.Fatal("writing drop.json probed the folder while Drop is unavailable")
 	}
 	path := filepath.Join(widgetStateDir(), dropStateFile)
 	info, err := os.Stat(path)
@@ -60,9 +62,43 @@ func TestWriteDropStateShape(t *testing.T) {
 	data, _ := os.ReadFile(path)
 	// Off and unavailable without an org, with lists as [] not null, so the
 	// widget reads it like `pgdrop status`.
-	for _, want := range []string{`"available":false`, `"inboxes":[]`, `"received":[]`, `"device":"`} {
+	for _, want := range []string{`"available":false`, `"inboxes":[]`, `"received":[]`, `"device":"`,
+		`"dir":"` + filepath.Join(home, "Downloads") + `"`} {
 		if !strings.Contains(string(data), want) {
 			t.Fatalf("drop.json lacks %s: %s", want, data)
 		}
+	}
+}
+
+// A server that lost this device's inbox gets it created again.
+func TestDropServeRecreatesMissingInbox(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".state"))
+	dropDir, dropReadyInbox, dropError = "", "", ""
+	me := dropMyInbox()
+
+	var mkcols int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "MKCOL":
+			mkcols++
+			w.WriteHeader(http.StatusCreated)
+		case r.URL.Path == "/"+me+"/" && r.URL.RawQuery == "json":
+			http.NotFound(w, r) // the inbox vanished again
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dropServe(srv.URL)
+	if mkcols != 1 || dropReadyInbox != "" || dropError == "" {
+		t.Fatalf("first round: %d MKCOL, ready %q, error %q", mkcols, dropReadyInbox, dropError)
+	}
+	dropServe(srv.URL)
+	if mkcols != 2 {
+		t.Fatalf("inbox not created again: %d MKCOL", mkcols)
 	}
 }

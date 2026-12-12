@@ -92,16 +92,21 @@ var (
 	// dropLastCollectErr is the last per-file collect error logged, so a file
 	// that keeps failing is logged once rather than every poll.
 	dropLastCollectErr string
+	// dropSkip holds files (drop.Entry.Key) that were saved but couldn't be
+	// deleted from the server, so they aren't downloaded again every poll.
+	dropSkip = map[string]bool{}
 
 	dropKick = make(chan struct{}, 1)
 
 	// dropHTTP has no total timeout (sends and downloads may be large); the
 	// drop client bounds short requests itself.
 	dropHTTP = &http.Client{Transport: &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 10 * time.Second,
+		// ?hash answers only after the server has read the whole file; short
+		// requests have their own deadline in the drop client.
+		ResponseHeaderTimeout: 15 * time.Minute,
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   2,
 	}}
@@ -228,6 +233,7 @@ func dropRoundOnce() {
 		(scope != dropScope || time.Since(dropDiscovered) > dropRediscoverAfter)
 	if scope != dropScope || !enabled {
 		dropBase, dropInboxes, dropError, dropReadyInbox = "", nil, "", ""
+		dropSkip = map[string]bool{}
 		dropScope = scope
 		dropRound = 0
 		dropDiscovered = time.Time{} // look again once on and in an org
@@ -247,6 +253,7 @@ func dropRoundOnce() {
 				if base != dropBase {
 					logger.Info("Drop: server %q", base)
 					dropInboxes, dropReadyInbox = nil, ""
+					dropSkip = map[string]bool{}
 				}
 				dropBase = base
 			}
@@ -276,8 +283,9 @@ func dropRoundOnce() {
 func dropServe(base string) {
 	me := dropMyInbox()
 	c := &drop.Client{Base: base, HTTP: dropHTTP}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
+	// No total deadline: a large download may take long. Short requests have
+	// their own, and a stalled download ends after drop.StallTimeout.
+	ctx := context.Background()
 
 	dropMu.Lock()
 	ready := dropReadyInbox == base+"|"+me
@@ -308,23 +316,47 @@ func dropServe(base string) {
 	}
 
 	dir := dropDestDir()
-	got, err := c.Collect(ctx, me, dir, time.Now())
+	skip := func(e drop.Entry) bool {
+		dropMu.Lock()
+		defer dropMu.Unlock()
+		return dropSkip[e.Key()]
+	}
+	got, err := c.Collect(ctx, me, dir, skip)
 	if len(got) > 0 {
+		dropMu.Lock()
+		for _, a := range got {
+			if a.Undeleted {
+				dropSkip[a.Entry.Key()] = true
+			}
+		}
+		dropMu.Unlock()
 		dropReceived(got, dir)
 	}
-	if err != nil {
-		var se *drop.StatusError
-		if errors.As(err, &se) || errors.Is(err, drop.ErrHashMismatch) || os.IsPermission(err) {
-			dropMu.Lock()
-			repeat := dropLastCollectErr == err.Error()
-			dropLastCollectErr = err.Error()
-			dropMu.Unlock()
-			if !repeat {
-				logger.Error("Drop: collecting %s: %v", me, err)
-			}
-		} else {
-			fail(err)
-			return
+	var urlErr *url.Error
+	var statusErr *drop.StatusError
+	switch {
+	case err == nil:
+	case errors.As(err, &statusErr) && statusErr.Code == http.StatusNotFound && statusErr.URL == c.URL(me)+"/?json":
+		// The inbox itself is gone (the server was rebuilt or cleaned):
+		// create it again next round.
+		dropMu.Lock()
+		dropReadyInbox = ""
+		dropMu.Unlock()
+		fail(fmt.Errorf("inbox %s is missing", me))
+		return
+	case errors.As(err, &urlErr):
+		// The server can't be reached.
+		fail(err)
+		return
+	default:
+		// A file failed (hash mismatch, a full or read-only disk, a delete
+		// the server refused); the others are fine. Log each problem once.
+		dropMu.Lock()
+		repeat := dropLastCollectErr == err.Error()
+		dropLastCollectErr = err.Error()
+		dropMu.Unlock()
+		if !repeat {
+			logger.Error("Drop: collecting %s: %v", me, err)
 		}
 	}
 
@@ -423,6 +455,18 @@ func dropDestDir() string {
 	return dir
 }
 
+// dropShownDir is where received files go, for display: the folder last
+// checked, else Downloads, without probing it.
+func dropShownDir() string {
+	dropDirMu.Lock()
+	dir := dropDir
+	dropDirMu.Unlock()
+	if dir == "" {
+		dir = downloadsDir()
+	}
+	return dir
+}
+
 // dropRefreshSoon refreshes the inbox list and collects at once, e.g. when the
 // tray popup opens or the tunnel comes up.
 func dropRefreshSoon() {
@@ -454,6 +498,7 @@ func dropStatusText() string {
 	if !dropEnabled() {
 		return "Sends and receives files between your devices through your organization's Drop server."
 	}
+	shown := dropShownDir()
 	dropMu.Lock()
 	base, scope := dropBase, dropScope
 	dropMu.Unlock()
@@ -463,9 +508,9 @@ func dropStatusText() string {
 	case base == "":
 		return "This organization has no Drop server (a private resource named \"drop\")."
 	case !dropTunnelRunning():
-		return "Ready once connected. Received files go to " + dropDestDir() + "."
+		return "Ready once connected. Received files go to " + shown + "."
 	}
-	return "Received files go to " + dropDestDir() + "."
+	return "Received files go to " + shown + "."
 }
 
 // dropMenuInputs fills the Drop part of the tray menu's inputs.
@@ -557,6 +602,10 @@ func sendDropFiles(inbox string) {
 	if len(paths) == 0 {
 		return
 	}
+	if dropActiveBase() != base {
+		notify("Not Sent to "+inbox, "The organization or connection changed while you were choosing files.")
+		return
+	}
 
 	dropMu.Lock()
 	dropSending++
@@ -603,7 +652,7 @@ func writeDropState() {
 	s := dropWidgetState{
 		Enabled:  dropEnabled(),
 		Device:   dropMyInbox(),
-		Dir:      dropDestDir(),
+		Dir:      dropShownDir(),
 		Inboxes:  []dropInbox{},
 		Received: []drop.Arrival{},
 	}
