@@ -1,0 +1,397 @@
+package drop
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeDufs is the part of dufs the protocol uses: folder listings, HEAD, PUT,
+// MOVE, MKCOL, DELETE, ?hash and the /.status/busy upload list.
+type fakeDufs struct {
+	mu    sync.Mutex
+	dirs  map[string]bool
+	files map[string][]byte // "inbox/name"
+	mtime map[string]int64
+	busy  string // the upload list's body; "" answers 404
+	// corrupt makes downloads differ from the hash.
+	corrupt bool
+	log     []string
+}
+
+func newFakeDufs(inboxes ...string) *fakeDufs {
+	f := &fakeDufs{dirs: map[string]bool{}, files: map[string][]byte{}, mtime: map[string]int64{}}
+	for _, i := range inboxes {
+		f.dirs[i] = true
+	}
+	return f
+}
+
+func (f *fakeDufs) put(key string, data []byte, mtime int64) {
+	f.files[key] = data
+	f.mtime[key] = mtime
+}
+
+func (f *fakeDufs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := strings.Trim(r.URL.Path, "/") // already unescaped
+	f.log = append(f.log, r.Method+" "+p)
+	switch {
+	case r.Method == http.MethodGet && p == ".status/busy":
+		if f.busy == "" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, f.busy)
+	case r.Method == http.MethodGet && r.URL.Query().Has("json"):
+		if p != "" && !f.dirs[p] {
+			http.NotFound(w, r)
+			return
+		}
+		var out struct {
+			Paths []Entry `json:"paths"`
+		}
+		if p == "" {
+			for d := range f.dirs {
+				out.Paths = append(out.Paths, Entry{Name: d, PathType: "Dir"})
+			}
+		}
+		for k, data := range f.files {
+			if path.Dir(k) == p {
+				out.Paths = append(out.Paths, Entry{Name: path.Base(k), PathType: "File", Mtime: f.mtime[k], Size: int64(len(data))})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	case r.Method == http.MethodGet && r.URL.Query().Has("hash"):
+		data, ok := f.files[p]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		sum := sha256.Sum256(data)
+		fmt.Fprint(w, hex.EncodeToString(sum[:]))
+	case r.Method == http.MethodGet:
+		data, ok := f.files[p]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if f.corrupt {
+			data = append([]byte("x"), data...)
+		}
+		_, _ = w.Write(data)
+	case r.Method == http.MethodHead:
+		if _, ok := f.files[p]; !ok && !f.dirs[p] {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	case r.Method == http.MethodPut:
+		if !f.dirs[path.Dir(p)] {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		data := make([]byte, 0, r.ContentLength)
+		buf := make([]byte, 4096)
+		for {
+			n, err := r.Body.Read(buf)
+			data = append(data, buf[:n]...)
+			if err != nil {
+				break
+			}
+		}
+		f.put(p, data, time.Now().UnixMilli())
+		w.WriteHeader(http.StatusCreated)
+	case r.Method == "MOVE":
+		u, err := url.Parse(r.Header.Get("Destination"))
+		data, ok := f.files[p]
+		if err != nil || !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		to := strings.Trim(u.Path, "/")
+		delete(f.files, p)
+		f.put(to, data, f.mtime[p])
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == "MKCOL":
+		if f.dirs[p] {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		f.dirs[p] = true
+		w.WriteHeader(http.StatusCreated)
+	case r.Method == http.MethodDelete:
+		if _, ok := f.files[p]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		delete(f.files, p)
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func serve(t *testing.T, f *fakeDufs) *Client {
+	t.Helper()
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	return NewClient(srv.URL + "/")
+}
+
+func TestInboxesAndMakeInbox(t *testing.T) {
+	f := newFakeDufs("s24", "iphone")
+	f.dirs[".setup"] = true
+	c := serve(t, f)
+	ctx := context.Background()
+
+	if err := c.MakeInbox(ctx, "luna"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.MakeInbox(ctx, "luna"); err != nil {
+		t.Fatalf("existing inbox: %v", err)
+	}
+	got, err := c.Inboxes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"iphone", "luna", "s24"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("inboxes %v, want %v", got, want)
+	}
+}
+
+func TestSendNeverOverwrites(t *testing.T) {
+	f := newFakeDufs("s24")
+	f.put("s24/photo.jpg", []byte("old"), 1)
+	f.put("s24/photo (2).jpg", []byte("old2"), 1)
+	c := serve(t, f)
+
+	src := filepath.Join(t.TempDir(), "photo.jpg")
+	if err := os.WriteFile(src, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name, err := c.Send(context.Background(), "s24", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "photo (3).jpg" {
+		t.Fatalf("sent as %q", name)
+	}
+	if string(f.files["s24/photo.jpg"]) != "old" || string(f.files["s24/photo (3).jpg"]) != "new" {
+		t.Fatalf("files %v", f.files)
+	}
+	for k := range f.files {
+		if strings.HasSuffix(k, ".part") {
+			t.Fatalf("left %s behind", k)
+		}
+	}
+	var sawPart bool
+	for _, l := range f.log {
+		if l == "PUT s24/.photo (3).jpg.part" {
+			sawPart = true
+		}
+	}
+	if !sawPart {
+		t.Fatalf("upload did not go through a .part file: %v", f.log)
+	}
+}
+
+func TestFreeName(t *testing.T) {
+	taken := map[string]bool{"a.tar.gz": true, "a.tar (2).gz": true, ".bashrc": true}
+	check := func(n string) (bool, error) { return taken[n], nil }
+	for in, want := range map[string]string{
+		"a.tar.gz": "a.tar (3).gz",
+		".bashrc":  ".bashrc (2)",
+		"new.txt":  "new.txt",
+	} {
+		if got, _ := FreeName(in, check); got != want {
+			t.Errorf("FreeName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestReady(t *testing.T) {
+	now := int64(1_000_000)
+	busy := &Busy{TimeMs: now - 1000, Open: map[string]bool{"luna/open.bin": true}}
+	cases := []struct {
+		name string
+		e    Entry
+		busy *Busy
+		want bool
+	}{
+		{"closed and older than the list", Entry{Name: "a", Mtime: now - 5000}, busy, true},
+		{"still open", Entry{Name: "open.bin", Mtime: now - 5000}, busy, false},
+		{"written just before the list", Entry{Name: "a", Mtime: now - 1200}, busy, false},
+		{"no list, recent", Entry{Name: "a", Mtime: now - 5000}, nil, false},
+		{"no list, settled", Entry{Name: "a", Mtime: now - SettleMs}, nil, true},
+		{"stale list, recent", Entry{Name: "a", Mtime: now - 5000}, &Busy{TimeMs: now - BusyStaleMs - 1, Open: map[string]bool{}}, false},
+	}
+	for _, c := range cases {
+		if got := Ready(c.e, "luna", c.busy, now); got != c.want {
+			t.Errorf("%s: Ready = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestParseBusy(t *testing.T) {
+	b, err := ParseBusy("1700000000123\nluna/a.bin\n\ns24/b c.jpg\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.TimeMs != 1700000000123 || !b.Open["luna/a.bin"] || !b.Open["s24/b c.jpg"] || len(b.Open) != 2 {
+		t.Fatalf("%+v", b)
+	}
+	if _, err := ParseBusy("not a time\n"); err == nil {
+		t.Fatal("bad time accepted")
+	}
+}
+
+func TestCollect(t *testing.T) {
+	now := time.Now()
+	f := newFakeDufs("luna", "s24")
+	f.busy = fmt.Sprintf("%d\nluna/uploading.bin\n", now.UnixMilli())
+	f.put("luna/notes.txt", []byte("hello"), now.UnixMilli()-5000)
+	f.put("luna/uploading.bin", []byte("half"), now.UnixMilli()-5000)
+	f.put("luna/.hidden.part", []byte("x"), now.UnixMilli()-5000)
+	f.put("s24/other.txt", []byte("not mine"), now.UnixMilli()-5000)
+	c := serve(t, f)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := c.Collect(context.Background(), "luna", dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "notes (2).txt" {
+		t.Fatalf("arrivals %+v", got)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "notes (2).txt")); string(data) != "hello" {
+		t.Fatalf("saved %q", data)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "notes.txt")); string(data) != "existing" {
+		t.Fatal("overwrote an existing file")
+	}
+	if _, ok := f.files["luna/notes.txt"]; ok {
+		t.Fatal("server copy not deleted")
+	}
+	for _, k := range []string{"luna/uploading.bin", "luna/.hidden.part", "s24/other.txt"} {
+		if _, ok := f.files[k]; !ok {
+			t.Fatalf("%s was taken", k)
+		}
+	}
+	entries, _ := os.ReadDir(dir)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	if strings.Join(names, ",") != "notes (2).txt,notes.txt" {
+		t.Fatalf("folder holds %v", names)
+	}
+}
+
+func TestCollectHashMismatchLeavesFile(t *testing.T) {
+	now := time.Now()
+	f := newFakeDufs("luna")
+	f.busy = fmt.Sprintf("%d\n", now.UnixMilli())
+	f.put("luna/a.bin", []byte("data"), now.UnixMilli()-5000)
+	f.corrupt = true
+	c := serve(t, f)
+	dir := t.TempDir()
+
+	got, err := c.Collect(context.Background(), "luna", dir, now)
+	if len(got) != 0 || err == nil {
+		t.Fatalf("got %v, err %v", got, err)
+	}
+	if _, ok := f.files["luna/a.bin"]; !ok {
+		t.Fatal("deleted from the server after a bad download")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("left %d files in the folder", len(entries))
+	}
+}
+
+func TestCollectWithoutBusyListWaits(t *testing.T) {
+	now := time.Now()
+	f := newFakeDufs("luna")
+	f.put("luna/fresh.bin", []byte("1"), now.UnixMilli()-5000)
+	f.put("luna/old.bin", []byte("2"), now.UnixMilli()-SettleMs-1)
+	c := serve(t, f)
+
+	got, err := c.Collect(context.Background(), "luna", t.TempDir(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "old.bin" {
+		t.Fatalf("arrivals %+v", got)
+	}
+}
+
+func TestURLEscapesSegments(t *testing.T) {
+	c := NewClient("https://drop.example.com")
+	if got := c.URL("luna", "a b?c#d/e.txt"); got != "https://drop.example.com/luna/a%20b%3Fc%23d%2Fe.txt" {
+		t.Fatal(got)
+	}
+}
+
+func TestSafeFileName(t *testing.T) {
+	for in, want := range map[string]string{
+		"photo.jpg":    "photo.jpg",
+		"..\\evil":     "_evil",
+		"a/b:c*d?.txt": "a_b_c_d_.txt",
+		"...":          "file",
+		"trailing. . ": "trailing",
+	} {
+		if got := SafeFileName(in); got != want {
+			t.Errorf("SafeFileName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestInboxNames(t *testing.T) {
+	for in, want := range map[string]string{
+		"Luna":            "luna",
+		"luna.local":      "luna",
+		"DESKTOP-AB12 CD": "desktop-ab12-cd",
+		"Owen's MacBook":  "owens-macbook",
+		"":                "device",
+		"..":              "device",
+	} {
+		if got := DefaultInbox(in); got != want {
+			t.Errorf("DefaultInbox(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := InboxName(".hidden"); got != "hidden" {
+		t.Errorf("InboxName(.hidden) = %q", got)
+	}
+}
+
+func TestHistoryKeepsNewest(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state", "received.json")
+	for i := 0; i < HistoryKeep+5; i++ {
+		if _, err := AppendHistory(p, []Arrival{{Name: fmt.Sprint(i), Time: int64(i)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := LoadHistory(p)
+	if len(h) != HistoryKeep || h[0].Name != "5" || h[len(h)-1].Name != fmt.Sprint(HistoryKeep+4) {
+		t.Fatalf("history %+v", h)
+	}
+	if info, _ := os.Stat(p); info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", info.Mode())
+	}
+}
