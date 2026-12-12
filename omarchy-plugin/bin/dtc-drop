@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# dtc-drop: the widget's Drop section, a bridge to pgdrop, the Taildrop
+# stand-in over Pangolin (one inbox per device on a private resource; see the
+# homelab repo, pangolin/drop/). pgdrop is found on PATH or in ~/.local/bin.
+#
+#   dtc-drop status          pgdrop status (one JSON object), or
+#                            {"installed": false} without pgdrop
+#   dtc-drop send <inbox>    choose files, send them to <inbox>, and announce
+#                            the outcome as a notification
+#
+# Exit 0, 1 failed (announced), 2 usage. The file chooser and notifications
+# are haseen's (omarchy-file-select, haseen-notification-send), with zenity and
+# notify-send as fallbacks.
+set -uo pipefail
+
+PGDROP=$(command -v pgdrop 2>/dev/null || true)
+if [[ -z $PGDROP && -x $HOME/.local/bin/pgdrop ]]; then PGDROP=$HOME/.local/bin/pgdrop; fi
+
+notify() {
+  if command -v haseen-notification-send >/dev/null; then
+    haseen-notification-send "$@" || true
+  elif command -v notify-send >/dev/null; then
+    notify-send -a pgdrop "$@" || true
+  fi
+}
+
+choose() { # title -> chosen paths, one per line; exit 1 canceled, 2 no chooser
+  if command -v omarchy-file-select >/dev/null; then
+    omarchy-file-select --title "$1" --multiple
+  elif command -v zenity >/dev/null; then
+    zenity --file-selection --multiple --separator=$'\n' --title "$1"
+  else
+    return 2
+  fi
+}
+
+case ${1:-} in
+status)
+  [[ $# -eq 1 ]] || exit 2
+  if [[ -z $PGDROP ]]; then
+    echo '{"installed": false}'
+    exit 0
+  fi
+  exec python3 -I "$PGDROP" status
+  ;;
+send)
+  [[ $# -eq 2 && $2 =~ ^[A-Za-z0-9._-]+$ && $2 != .* ]] || exit 2
+  inbox=$2
+  if [[ -z $PGDROP ]]; then
+    notify -u critical "Could not send to $inbox" "pgdrop is not installed"
+    exit 1
+  fi
+  status=0
+  picked=$(choose "Send to $inbox") || status=$?
+  if ((status > 1)); then
+    notify -u critical "Could not send to $inbox" "The file chooser did not open"
+    exit 1
+  fi
+  [[ -n $picked ]] || exit 0
+  readarray -t files <<<"$picked"
+  if ((${#files[@]} == 1)); then what=$(basename -- "${files[0]}"); else what="${#files[@]} files"; fi
+  if error=$(python3 -I "$PGDROP" send "$inbox" "${files[@]}" 2>&1 >/dev/null); then
+    notify "Sent to $inbox" "$what"
+  else
+    notify -u critical "Could not send to $inbox" "${error:-pgdrop send failed}"
+    exit 1
+  fi
+  ;;
+*)
+  echo "usage: dtc-drop status | dtc-drop send <inbox>" >&2
+  exit 2
+  ;;
+esac

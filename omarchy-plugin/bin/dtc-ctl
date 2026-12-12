@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Bridge between the bar widget and a running Drivetek Connect (or stock
+Pangolin) client. Standard library only; run as `python3 -I dtc-ctl ...`.
+
+  dtc-ctl status [auto|drivetek-connect|pangolin-client]
+      Prints one JSON object:
+        {"client": "<name>" | "", "daemon": bool, "tunnel": <OLM /status> | null,
+         "error": "<why tunnel is null>" | "", "exitNodes": <object> | null}
+      `tunnel` is the body of OLM's GET /status on /run/<client>/olm.sock,
+      passed through untouched (Model.js does the interpreting). A missing or
+      refusing olm.sock is a stopped tunnel, not an error. `exitNodes` is the
+      exit-node state the client's UI writes for this widget to
+      $XDG_RUNTIME_DIR/<client>/exit-nodes.json (Drivetek Connect 0.19.0.4 and
+      later), or null. Exit 0 unless the arguments are wrong.
+
+  dtc-ctl action <show|connect|disconnect|exit-none|exit-refresh|exit:<id>> <client>
+      Asks the client's UI to act, through the daemon's manager.sock: the byte
+      'A' and a little-endian uint32 UI action. The daemon delivers it to the
+      UI process of the calling user (SO_PEERCRED), so nothing here is
+      privileged. exit:<id> routes all traffic through the exit node (gateway
+      site resource) <id>, exit-none stops that, exit-refresh reloads the list.
+      Exit 0 delivered, 3 no UI running for this user, 4 daemon unreachable,
+      5 action not supported by this client, 2 usage.
+
+Both clients share the protocol (Drivetek Connect is a rebrand of
+fosrl/windows-linux); only the runtime directory differs. connect and
+disconnect (3 and 4) and the exit-node actions (5 none, 6 refresh, 65536 + id
+select) are UI actions the Drivetek fork adds; the stock client only knows
+1 (open update) and 2 (show), so they are refused for it here rather than
+silently ignored there.
+"""
+
+import json
+import os
+import socket
+import struct
+import sys
+
+CLIENTS = ("drivetek-connect", "pangolin-client")
+RUN_DIR = os.environ.get("DTC_RUN_DIR", "/run")  # tests point this at a fixture tree
+TIMEOUT = 3.0
+MAX_BODY = 1 << 20  # an OLM status is a few KB; refuse anything absurd
+
+UI_ACTIONS = {"show": 2, "connect": 3, "disconnect": 4, "exit-none": 5, "exit-refresh": 6}
+EXIT_NODE_BASE = 1 << 16  # + gateway site resource ID: select that exit node
+STOCK_ACTIONS = {"show"}
+MAX_STATE = 1 << 16
+
+EXIT_USAGE, EXIT_NO_UI, EXIT_NO_DAEMON, EXIT_UNSUPPORTED = 2, 3, 4, 5
+
+
+def sock_path(client, name):
+    return os.path.join(RUN_DIR, client, name)
+
+
+def connect(path):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(TIMEOUT)
+    try:
+        s.connect(path)
+    except OSError:
+        s.close()
+        raise
+    return s
+
+
+def olm_status(client):
+    """(status dict or None, error string)."""
+    path = sock_path(client, "olm.sock")
+    if not os.path.exists(path):
+        return None, ""
+    try:
+        s = connect(path)
+    except OSError:
+        # A socket file left behind by a tunnel that has exited.
+        return None, ""
+    try:
+        s.sendall(b"GET /status HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\n\r\n")
+        chunks, size = [], 0
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > MAX_BODY:
+                return None, "status response too large"
+            chunks.append(chunk)
+    except OSError as e:
+        return None, "status read failed: %s" % e.strerror if e.strerror else str(e)
+    finally:
+        s.close()
+    raw = b"".join(chunks)
+    head, sep, body = raw.partition(b"\r\n\r\n")
+    if not sep:
+        return None, "malformed status response"
+    status_line = head.split(b"\r\n", 1)[0].decode("latin-1")
+    parts = status_line.split(" ", 2)
+    if len(parts) < 2 or parts[1] != "200":
+        return None, "status returned %s" % (parts[1] if len(parts) > 1 else "nothing")
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None, "status is not JSON"
+    if not isinstance(data, dict):
+        return None, "status is not a JSON object"
+    return data, ""
+
+
+def ui_action_code(action):
+    """The uint32 for an action name, or None."""
+    if action in UI_ACTIONS:
+        return UI_ACTIONS[action]
+    if action.startswith("exit:") and action[5:].isdigit() and action[5:].isascii():
+        rid = int(action[5:])
+        if 0 < rid < (1 << 32) - EXIT_NODE_BASE:
+            return EXIT_NODE_BASE + rid
+    return None
+
+
+def exit_nodes(client):
+    """The exit-node state the client's UI writes for this widget, or None."""
+    rt = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not client or not rt:
+        return None
+    try:
+        with open(os.path.join(rt, client, "exit-nodes.json"), "rb") as f:
+            data = json.loads(f.read(MAX_STATE).decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def daemon_up(client):
+    path = sock_path(client, "manager.sock")
+    if not os.path.exists(path):
+        return False
+    try:
+        connect(path).close()
+    except OSError:
+        return False
+    return True
+
+
+def cmd_status(want):
+    candidates = CLIENTS if want == "auto" else (want,)
+    chosen = None
+    # A live tunnel wins; then a running daemon; Drivetek Connect first on ties.
+    for client in candidates:
+        tunnel, err = olm_status(client)
+        if tunnel is not None:
+            chosen = (client, daemon_up(client), tunnel, "")
+            break
+    if chosen is None:
+        for client in candidates:
+            if daemon_up(client):
+                tunnel, err = olm_status(client)
+                chosen = (client, True, tunnel, err)
+                break
+    if chosen is None and want != "auto":
+        tunnel, err = olm_status(want)
+        chosen = (want, False, tunnel, err)
+    if chosen is None:
+        chosen = ("", False, None, "")
+    client, daemon, tunnel, err = chosen
+    json.dump({"client": client, "daemon": daemon, "tunnel": tunnel, "error": err,
+               "exitNodes": exit_nodes(client)}, sys.stdout)
+    sys.stdout.write("\n")
+    return 0
+
+
+def cmd_action(action, client):
+    code = ui_action_code(action)
+    if client not in CLIENTS or code is None:
+        return usage()
+    if client != "drivetek-connect" and action not in STOCK_ACTIONS:
+        print("%s cannot %s from outside its window" % (client, action), file=sys.stderr)
+        return EXIT_UNSUPPORTED
+    try:
+        s = connect(sock_path(client, "manager.sock"))
+    except OSError as e:
+        print("daemon unreachable: %s" % (e.strerror or e), file=sys.stderr)
+        return EXIT_NO_DAEMON
+    try:
+        s.sendall(b"A" + struct.pack("<I", code))
+        reply = s.recv(1)
+    except OSError as e:
+        print("daemon did not answer: %s" % (e.strerror or e), file=sys.stderr)
+        return EXIT_NO_DAEMON
+    finally:
+        s.close()
+    if reply == b"\x00":
+        return 0
+    if reply == b"\x01":
+        print("%s is not running for this user" % client, file=sys.stderr)
+        return EXIT_NO_UI
+    print("daemon gave no reply", file=sys.stderr)
+    return EXIT_NO_DAEMON
+
+
+def usage():
+    print("usage: dtc-ctl status [auto|drivetek-connect|pangolin-client]\n"
+          "       dtc-ctl action <show|connect|disconnect|exit-none|exit-refresh|exit:<id>>"
+          " <drivetek-connect|pangolin-client>",
+          file=sys.stderr)
+    return EXIT_USAGE
+
+
+def main(argv):
+    if len(argv) >= 1 and argv[0] == "status" and len(argv) <= 2:
+        want = argv[1] if len(argv) == 2 else "auto"
+        if want != "auto" and want not in CLIENTS:
+            return usage()
+        return cmd_status(want)
+    if len(argv) == 3 and argv[0] == "action":
+        return cmd_action(argv[1], argv[2])
+    return usage()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -14,4 +14,23 @@ const (
 	// (omarchy-plugin/). Each does nothing when the tunnel is already there.
 	UIActionConnect
 	UIActionDisconnect
+	// UIActionExitNodeNone stops routing all traffic through an exit node, and
+	// UIActionRefreshExitNodes reloads the org's exit nodes, for the bar widget.
+	// Both act exactly as the tray's Exit Node menu does.
+	UIActionExitNodeNone
+	UIActionRefreshExitNodes
 )
+
+// UIActionExitNodeBase plus a gateway site resource ID selects that exit node,
+// as picking it in the tray's Exit Node menu does. The daemon passes any
+// uint32 through, so this needs no daemon change.
+const UIActionExitNodeBase UIAction = 1 << 16
+
+// ExitNodeID returns the gateway site resource ID a select-exit-node action
+// carries, and false for any other action.
+func (a UIAction) ExitNodeID() (int, bool) {
+	if a <= UIActionExitNodeBase {
+		return 0, false
+	}
+	return int(a - UIActionExitNodeBase), true
+}

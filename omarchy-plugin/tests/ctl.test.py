@@ -91,6 +91,12 @@ class Tree:
         self.servers.append(s)
         return s
 
+    def exit_state(self, client, raw):
+        d = os.path.join(self.root, "xdg", client)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "exit-nodes.json"), "wb") as f:
+            f.write(raw)
+
     def stale(self, client, name):
         # A socket file nobody listens on, as a crashed tunnel leaves behind.
         os.makedirs(os.path.join(self.root, client), exist_ok=True)
@@ -99,7 +105,7 @@ class Tree:
         s.close()
 
     def run(self, *args):
-        env = dict(os.environ, DTC_RUN_DIR=self.root)
+        env = dict(os.environ, DTC_RUN_DIR=self.root, XDG_RUNTIME_DIR=os.path.join(self.root, "xdg"))
         p = subprocess.run([sys.executable, "-I", CTL, *args], env=env, capture_output=True, text=True, timeout=20)
         return p.returncode, p.stdout, p.stderr
 
@@ -135,7 +141,7 @@ def case(name):
 
 @case("nothing installed")
 def _(t):
-    assert t.status() == {"client": "", "daemon": False, "tunnel": None, "error": ""}
+    assert t.status() == {"client": "", "daemon": False, "tunnel": None, "error": "", "exitNodes": None}
 
 
 @case("stock client connected")
@@ -151,14 +157,14 @@ def _(t):
 @case("daemon up, tunnel stopped")
 def _(t):
     t.serve("pangolin-client", "manager.sock", manager(b"\x00"))
-    assert t.status() == {"client": "pangolin-client", "daemon": True, "tunnel": None, "error": ""}
+    assert t.status() == {"client": "pangolin-client", "daemon": True, "tunnel": None, "error": "", "exitNodes": None}
 
 
 @case("stale olm.sock is a stopped tunnel")
 def _(t):
     t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
     t.stale("drivetek-connect", "olm.sock")
-    assert t.status() == {"client": "drivetek-connect", "daemon": True, "tunnel": None, "error": ""}
+    assert t.status() == {"client": "drivetek-connect", "daemon": True, "tunnel": None, "error": "", "exitNodes": None}
 
 
 @case("live tunnel beats an idle Drivetek daemon")
@@ -180,7 +186,7 @@ def _(t):
 def _(t):
     t.serve("pangolin-client", "manager.sock", manager(b"\x00"))
     t.serve("pangolin-client", "olm.sock", olm())
-    assert t.status("drivetek-connect") == {"client": "drivetek-connect", "daemon": False, "tunnel": None, "error": ""}
+    assert t.status("drivetek-connect") == {"client": "drivetek-connect", "daemon": False, "tunnel": None, "error": "", "exitNodes": None}
 
 
 @case("tunnel up, daemon gone")
@@ -264,10 +270,49 @@ def _(t):
     assert m.requests == [(b"A", 2)], m.requests
 
 
+EXIT_STATE = {"org": "t1nk33r", "running": True, "changeable": True, "locked": False, "active": 11,
+              "nodes": [{"id": 11, "name": "mullvad-exit"}]}
+
+
+@case("exit-node state from the UI's runtime file")
+def _(t):
+    t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
+    t.exit_state("drivetek-connect", json.dumps(EXIT_STATE).encode())
+    assert t.status()["exitNodes"] == EXIT_STATE
+
+
+@case("unreadable exit-node state is null")
+def _(t):
+    t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
+    for raw in (b"{", b"[1]", b"\xff\xfe"):
+        t.exit_state("drivetek-connect", raw)
+        assert t.status()["exitNodes"] is None, raw
+
+
+@case("exit-node actions: none 5, refresh 6, select 65536 + id")
+def _(t):
+    m = t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
+    for a in ("exit-none", "exit-refresh", "exit:11"):
+        code, _, err = t.run("action", a, "drivetek-connect")
+        assert code == 0, (a, code, err)
+    assert m.requests == [(b"A", 5), (b"A", 6), (b"A", 65536 + 11)], m.requests
+
+
+@case("stock client refuses exit-node actions")
+def _(t):
+    m = t.serve("pangolin-client", "manager.sock", manager(b"\x00"))
+    for a in ("exit-none", "exit-refresh", "exit:11"):
+        assert t.run("action", a, "pangolin-client")[0] == 5, a
+    assert m.requests == [], m.requests
+
+
 @case("usage errors")
 def _(t):
     for args in [(), ("status", "nope"), ("status", "auto", "x"), ("action", "connect"),
-                 ("action", "reboot", "drivetek-connect"), ("action", "show", "../etc"), ("frob",)]:
+                 ("action", "reboot", "drivetek-connect"), ("action", "show", "../etc"), ("frob",),
+                 ("action", "exit:", "drivetek-connect"), ("action", "exit:0", "drivetek-connect"),
+                 ("action", "exit:-1", "drivetek-connect"), ("action", "exit:1x", "drivetek-connect"),
+                 ("action", "exit:\u0661", "drivetek-connect"), ("action", "exit:99999999999", "drivetek-connect")]:
         code, _, err = t.run(*args)
         assert code == 2 and err.startswith("usage:"), (args, code, err)
 

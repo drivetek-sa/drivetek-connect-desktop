@@ -22,6 +22,17 @@ import "Model.js" as Model
 //
 // <client> is drivetek-connect or pangolin-client (the stock app this is a
 // rebrand of); they share the protocol.
+//
+//   exit   Exit nodes, as the tray's Exit Node menu: dtc-ctl status also reads
+//          the state Drivetek Connect's UI writes to
+//          $XDG_RUNTIME_DIR/drivetek-connect/exit-nodes.json, and selecting
+//          one is a UI action (exit:<id>, exit-none). Opening the panel asks
+//          the UI to reload the list (exit-refresh). Hidden for the stock
+//          client and for builds older than 0.19.0.4, which write no state.
+//   drop   The Drop section: bin/dtc-drop wraps pgdrop, the Taildrop
+//          stand-in over Pangolin (homelab repo, pangolin/drop/): an inbox per
+//          device, a send button for each other device (file chooser, then a
+//          notification) and the latest arrivals. Hidden without pgdrop.
 Panel {
   id: root
   moduleName: "t1nk33r.drivetek-connect"
@@ -41,6 +52,15 @@ Panel {
     return c === "drivetek-connect" || c === "pangolin-client" ? c : "auto"
   }
   readonly property bool brandColor: setting("brandColor", true) !== false
+  readonly property string dropTool: decodeURIComponent(Qt.resolvedUrl("bin/dtc-drop").toString().replace(/^file:\/\//, ""))
+  property var drop: Model.parseDrop("{\"installed\":false}")
+  readonly property var dropTargets: root.drop.inboxes.filter(function(b) { return !b.me })
+  readonly property bool showExitNodes: root.view.canControl && root.view.exit.known && root.view.exit.nodes.length > 0
+  readonly property string exitNodeName: {
+    var nodes = root.view.exit.nodes
+    for (var i = 0; i < nodes.length; i++) if (nodes[i].id === root.view.exit.active) return nodes[i].name
+    return ""
+  }
 
   property var view: Model.parse("{\"client\":\"\"}")
   property bool checking: true
@@ -81,6 +101,7 @@ Panel {
   readonly property string tooltip: {
     var lines = [root.name + " · " + root.stateText]
     if (root.tunnelUp && root.view.address !== "") lines.push(root.view.address + (root.view.org !== "" ? "  ·  " + root.view.org : ""))
+    if (root.exitNodeName !== "") lines.push("Exit node " + root.exitNodeName)
     if (root.view.error !== "") lines.push(root.view.error)
     if (root.notice !== "") lines.push(root.notice)
     lines.push("Click: details · Right-click: open " + root.name)
@@ -90,7 +111,7 @@ Panel {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  onOpenedChanged: if (opened) root.refresh()
+  onOpenedChanged: if (opened) { root.refresh(); root.refreshDrop(); root.refreshExitNodes() }
   onClientSettingChanged: { root.checking = true; root.refresh() }
 
   function firstLine(text) {
@@ -127,9 +148,11 @@ Panel {
     }
   }
 
+  function isExitAction(action) { return action.indexOf("exit") === 0 }
+
   function act(action) {
     if (actionProc.running || root.view.client === "") return
-    if ((action === "connect" || action === "disconnect") && !root.view.canControl) return
+    if ((action === "connect" || action === "disconnect" || root.isExitAction(action)) && !root.view.canControl) return
     root.say("", false)
     actionProc.action = action
     actionProc.client = root.view.client
@@ -152,6 +175,7 @@ Panel {
         root.pendingSince = Date.now()
         root.refresh()
       }
+      if (root.isExitAction(action)) root.followExitNodes()
       return
     }
     if (code === 3 && !wasRetry) {
@@ -166,6 +190,75 @@ Panel {
     if (code === 3) root.say(name + " did not start.", true)
     else if (code === 4) root.say(name + "'s background service is not running.", true)
     else root.say(root.firstLine(err) || (action + " failed (" + code + ")"), true)
+  }
+
+  // Asks the UI to reload the org's exit nodes; quiet, since it only freshens
+  // a list that is already shown.
+  function refreshExitNodes() {
+    if (!root.view.canControl || !root.view.daemon || quietProc.running) return
+    quietProc.command = ["python3", "-I", root.ctl, "action", "exit-refresh", root.view.client]
+    quietProc.running = true
+    root.followExitNodes()
+  }
+
+  // The UI writes the new state once the server or olm has answered.
+  function followExitNodes() {
+    exitFollow.left = 3
+    exitFollow.restart()
+  }
+
+  function refreshDrop() {
+    if (dropProc.running) return
+    dropProc.gotOutput = false
+    dropProc.command = [root.dropTool, "status"]
+    dropProc.running = true
+  }
+
+  // The file chooser takes over from here, so get the panel out of the way.
+  function sendTo(inbox) {
+    if (!inbox) return
+    Quickshell.execDetached([root.dropTool, "send", inbox])
+    root.close()
+  }
+
+  function openPath(path) {
+    if (path) Quickshell.execDetached(["xdg-open", path])
+  }
+
+  Process { id: quietProc }
+
+  Timer {
+    id: exitFollow
+    property int left: 0
+    interval: 1200
+    repeat: true
+    onTriggered: {
+      root.refresh()
+      if (--left <= 0) stop()
+    }
+  }
+
+  Process {
+    id: dropProc
+    property bool gotOutput: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        dropProc.gotOutput = true
+        root.drop = Model.parseDrop(text)
+      }
+    }
+    onRunningChanged: {
+      if (running) return
+      Qt.callLater(function() { if (!dropProc.gotOutput) root.drop = Model.parseDrop("{\"installed\":false}") })
+    }
+  }
+
+  Timer {
+    interval: 4000
+    running: root.opened && root.drop.installed
+    repeat: true
+    onTriggered: root.refreshDrop()
   }
 
   Process {
@@ -233,6 +326,8 @@ Panel {
     function connect(): string { root.act("connect"); return "ok" }
     function disconnect(): string { root.act("disconnect"); return "ok" }
     function show(): string { root.act("show"); return "ok" }
+    function exitNode(id: string): string { root.act(id === "none" ? "exit-none" : "exit:" + id); return "ok" }
+    function send(inbox: string): string { root.sendTo(inbox); return "ok" }
   }
 
   BarIconButton {
@@ -262,7 +357,7 @@ Panel {
     owner: root
     bar: root.bar
     open: root.opened
-    contentWidth: panel.fittedContentWidth(Style.space(320))
+    contentWidth: panel.fittedContentWidth(Style.space(360))
     contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(560))
 
     Flickable {
@@ -365,6 +460,100 @@ Panel {
 
         PanelSectionHeader {
           width: parent.width
+          visible: root.showExitNodes
+          text: "Exit node"
+          fontFamily: root.fontFamily
+        }
+
+        Column {
+          width: parent.width
+          spacing: Style.space(2)
+          visible: root.showExitNodes
+
+          ChoiceRow {
+            width: parent.width
+            label: "None"
+            checked: root.view.exit.active === 0
+            onChosen: root.act("exit-none")
+          }
+          Repeater {
+            model: root.showExitNodes ? root.view.exit.nodes : []
+            delegate: ChoiceRow {
+              required property var modelData
+              width: column.width
+              label: modelData.name
+              checked: root.view.exit.active === modelData.id
+              onChosen: root.act("exit:" + modelData.id)
+            }
+          }
+        }
+
+        PlainLine {
+          visible: root.showExitNodes && (root.view.exit.locked || !root.view.exit.running)
+          text: root.view.exit.locked ? "Set by your organization." : "Used from the next connect."
+          color: root.dim
+        }
+
+        PanelSectionHeader {
+          width: parent.width
+          visible: root.drop.installed
+          text: "Drop · " + root.drop.device + (root.drop.waitingHere > 0 ? " · " + root.drop.waitingHere + " arriving" : "")
+          fontFamily: root.fontFamily
+        }
+
+        PlainLine {
+          visible: root.drop.installed && root.drop.error !== ""
+          text: root.drop.error
+          color: root.urgent
+        }
+
+        Column {
+          width: parent.width
+          spacing: Style.space(2)
+          visible: root.drop.installed
+
+          Repeater {
+            model: root.drop.installed ? root.dropTargets : []
+            delegate: DropTargetRow {
+              required property var modelData
+              width: column.width
+              inbox: modelData
+            }
+          }
+        }
+
+        Column {
+          width: parent.width
+          spacing: Style.space(2)
+          visible: root.drop.installed && root.drop.received.length > 0
+
+          Text {
+            textFormat: Text.PlainText
+            text: "Received"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+          Repeater {
+            model: root.drop.installed ? root.drop.received : []
+            delegate: ReceivedRow {
+              required property var modelData
+              width: column.width
+              item: modelData
+            }
+          }
+        }
+
+        Button {
+          width: parent.width
+          bordered: true
+          visible: root.drop.installed && root.drop.dir !== ""
+          text: "Open " + root.drop.dir.replace(/\/+$/, "").split("/").pop()
+          onClicked: { root.openPath(root.drop.dir); root.close() }
+        }
+
+        PanelSectionHeader {
+          width: parent.width
           visible: root.tunnelUp && root.view.sitesTotal > 0
           text: "Sites · " + root.view.sitesUp + "/" + root.view.sitesTotal
           fontFamily: root.fontFamily
@@ -434,6 +623,162 @@ Panel {
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall
       elide: Text.ElideMiddle
+    }
+  }
+
+  // A radio row for the exit node list. Names come from the server: plain text.
+  component ChoiceRow: Item {
+    id: choice
+    property string label: ""
+    property bool checked: false
+    signal chosen()
+    readonly property bool canChoose: root.view.exit.changeable && !choice.checked && !actionProc.running
+    readonly property color mark: root.brandColor ? root.brandTeal : root.foreground
+    implicitHeight: Math.max(choiceText.implicitHeight, Style.space(22))
+
+    Rectangle {
+      anchors.fill: parent
+      radius: Style.cornerRadius
+      color: root.foreground
+      opacity: choiceMouse.containsMouse && choice.canChoose ? 0.08 : 0
+    }
+    Rectangle {
+      id: ring
+      anchors.left: parent.left
+      anchors.leftMargin: Style.space(2)
+      anchors.verticalCenter: parent.verticalCenter
+      width: Style.space(12)
+      height: width
+      radius: width / 2
+      color: "transparent"
+      border.width: 1
+      border.color: choice.checked ? choice.mark : root.dim
+      Rectangle {
+        anchors.centerIn: parent
+        width: parent.width - Style.space(6)
+        height: width
+        radius: width / 2
+        visible: choice.checked
+        color: choice.mark
+      }
+    }
+    Text {
+      id: choiceText
+      anchors.left: ring.right
+      anchors.leftMargin: Style.space(8)
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: choice.label
+      color: choice.checked || choice.canChoose ? root.foreground : root.dim
+      elide: Text.ElideRight
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.body
+    }
+    MouseArea {
+      id: choiceMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      enabled: choice.canChoose
+      cursorShape: choice.canChoose ? Qt.PointingHandCursor : Qt.ArrowCursor
+      onClicked: choice.chosen()
+    }
+  }
+
+  // Another device's inbox: its name, files it hasn't collected yet, and a
+  // send button (the whole row sends too).
+  component DropTargetRow: Item {
+    id: target
+    property var inbox: ({})
+    implicitHeight: Math.max(targetName.implicitHeight, sendButton.implicitHeight)
+
+    Rectangle {
+      anchors.fill: parent
+      radius: Style.cornerRadius
+      color: root.foreground
+      opacity: targetMouse.containsMouse ? 0.08 : 0
+    }
+    MouseArea {
+      id: targetMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: root.sendTo(target.inbox.name)
+    }
+    Text {
+      id: targetName
+      anchors.left: parent.left
+      anchors.leftMargin: Style.space(2)
+      anchors.right: targetWaiting.left
+      anchors.rightMargin: Style.space(8)
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: target.inbox.name || ""
+      color: root.foreground
+      elide: Text.ElideRight
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.body
+    }
+    Text {
+      id: targetWaiting
+      anchors.right: sendButton.left
+      anchors.rightMargin: Style.space(8)
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: target.inbox.waiting > 0 ? target.inbox.waiting + " not collected" : ""
+      color: root.dim
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+    PanelActionButton {
+      id: sendButton
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      iconText: "󰒊"
+      tooltipText: "Send files to " + (target.inbox.name || "")
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      onClicked: root.sendTo(target.inbox.name)
+    }
+  }
+
+  // A file that arrived here: click opens it.
+  component ReceivedRow: Item {
+    id: rec
+    property var item: ({})
+    implicitHeight: Math.max(recName.implicitHeight, Style.space(20))
+
+    Text {
+      id: recName
+      anchors.left: parent.left
+      anchors.leftMargin: Style.space(2)
+      anchors.right: recAgo.left
+      anchors.rightMargin: Style.space(8)
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: rec.item.name || ""
+      color: root.foreground
+      font.underline: recMouse.containsMouse
+      elide: Text.ElideMiddle
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+    Text {
+      id: recAgo
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: Model.agoMs((rec.item.time || 0) * 1000, root.nowMs)
+      color: root.dim
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+    MouseArea {
+      id: recMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: root.openPath(rec.item.path)
     }
   }
 

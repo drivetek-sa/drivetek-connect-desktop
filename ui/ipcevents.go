@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/fosrl/newt/logger"
@@ -39,6 +40,14 @@ func registerIPCCallbacks() {
 			go setConnection(true)
 		case managers.UIActionDisconnect:
 			go setConnection(false)
+		case managers.UIActionExitNodeNone:
+			go disableExitNode()
+		case managers.UIActionRefreshExitNodes:
+			go refreshExitNodes()
+		default:
+			if id, ok := action.ExitNodeID(); ok {
+				go selectExitNode(strconv.Itoa(id))
+			}
 		}
 	})
 
