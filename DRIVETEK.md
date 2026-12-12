@@ -64,6 +64,55 @@ credentials. The fork adds two UI actions for it, `UIActionConnect` (3) and
 action, so the widget only offers "Open" there. See
 [omarchy-plugin/README.md](omarchy-plugin/README.md).
 
+## Drop
+
+A Taildrop stand-in, built in (from 0.19.2.2). Pangolin connects clients to
+sites, never to each other, so files wait on a small inbox server until the
+receiving device collects them: dufs with one folder per device, published as
+an org's **private resource named `drop`**. Nothing is hard-coded: the client
+looks for that resource in the current org (the launcher API the tray's
+Resources section uses) and uses its address; orgs without one have no Drop.
+The protocol is pgdrop's (homelab repo, `pangolin/drop/`), in the `drop`
+package, so the app, the `pgdrop` command and the phone shortcuts interoperate.
+
+- **Send:** the tray's Drop section, "Send File To" → a device → the file
+  picker (titled with the device, so you see where it goes) → a notification.
+  A send never overwrites: a clash becomes `name (2).ext`, and the upload goes
+  to a hidden `.name.part` that is renamed into place when complete.
+- **Receive:** while connected and Drop is on, the app checks this device's
+  inbox every 3 s. A file is collected once the server's upload list
+  (`/.status/busy`) shows it complete (without a fresh list: after 30 s
+  unchanged), downloaded to a hidden temporary file, checked against the
+  server's SHA-256, saved under a free name in Downloads (`~/Drop` when
+  Downloads can't be written) and deleted from the server. One notification
+  per batch; the last 20 arrivals are kept in
+  `~/.local/state/drivetek-connect/drop-received.json` (Windows: the app data
+  folder).
+- **Settings → General → Drop:** on by default; the inbox name defaults to the
+  host name (lowercase, `[a-z0-9._-]`). The app creates its inbox (`MKCOL`) if
+  it is missing. Settings `dropEnabled`, `dropInbox` in `pangolin.json`.
+- **Bar widget:** the app writes `$XDG_RUNTIME_DIR/drivetek-connect/drop.json`
+  (mode 600), the shape of `pgdrop status` plus `enabled`, `available` and
+  `sending`, and takes two more UI actions: 7 collect now and refresh the
+  inbox list, 32768 + an index into `drop.json`'s `inboxes` to send to that
+  inbox (opens the file picker). See `omarchy-plugin/README.md`.
+
+### Replacing pgdrop-receive on a computer
+
+Two receivers on one inbox are safe (whoever deletes first wins, and the hash
+check guards each download) but wasteful. Once Drivetek Connect 0.19.2.2 or
+later runs with Drop on and the same inbox name (Settings shows it), stop the
+pgdrop service:
+
+```sh
+systemctl --user disable --now pgdrop-receive
+```
+
+Keep `~/.local/bin/pgdrop`: the bar widget's Drop section still uses it
+through `bin/dtc-drop` until the widget reads `drop.json`. The app's arrival
+history is its own file; pgdrop's `~/.local/state/pgdrop/received.json` stops
+growing.
+
 ## Versions
 
 `X.Y.Z.N`: the upstream release the build is based on, plus a Drivetek build

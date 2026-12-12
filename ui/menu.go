@@ -207,6 +207,12 @@ type menuInputs struct {
 	ResourcesSupported bool
 	ResourcesCollapsed bool
 
+	// DropAvailable is set while Drop works (on, connected, and the org has a
+	// drop server); DropInboxes are the other devices' inboxes.
+	DropAvailable bool
+	DropInboxes   []string
+	DropSending   bool
+
 	// Account and organization switches and logouts in progress.
 	SwitchingAccountID string
 	SwitchingOrgID     string
@@ -310,6 +316,9 @@ func buildMenuState(in menuInputs) MenuState {
 		}
 		if showAuth && !in.SessionExpired && len(in.ExitNodes) > 0 {
 			items = append(items, header("Exit Node"), exitNodeSubmenu(in))
+		}
+		if showAuth && !in.SessionExpired && in.DropAvailable {
+			items = append(items, dropSection(in)...)
 		}
 		if showAuth && in.showsResources() {
 			items = append(items, separator(), resourcesSection(in))

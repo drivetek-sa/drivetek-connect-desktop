@@ -19,7 +19,26 @@ const (
 	// Both act exactly as the tray's Exit Node menu does.
 	UIActionExitNodeNone
 	UIActionRefreshExitNodes
+	// UIActionDropReceiveNow collects this device's Drop inbox and refreshes
+	// the inbox list in drop.json at once, without waiting for the next poll.
+	UIActionDropReceiveNow
 )
+
+// UIActionDropSendBase plus an index into drop.json's "inboxes" asks the UI
+// to send files to that inbox: it opens the file picker, titled with the
+// inbox's name so the user sees where the files go before choosing them, as
+// the tray's "Send File To" menu does. It stays below UIActionExitNodeBase,
+// whose IDs have no upper bound.
+const UIActionDropSendBase UIAction = 1 << 15
+
+// DropSendIndex returns the inbox index a send-to-inbox action carries, and
+// false for any other action.
+func (a UIAction) DropSendIndex() (int, bool) {
+	if a < UIActionDropSendBase || a >= UIActionExitNodeBase {
+		return 0, false
+	}
+	return int(a - UIActionDropSendBase), true
+}
 
 // UIActionExitNodeBase plus a gateway site resource ID selects that exit node,
 // as picking it in the tray's Exit Node menu does. The daemon passes any

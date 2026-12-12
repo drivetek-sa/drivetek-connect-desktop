@@ -244,6 +244,7 @@ func collectMenuInputs() menuInputs {
 		in.ExitNodeLocked = exitNodeLocked(in.CurrentOrgID)
 		in.ResourcesScope = currentResourcesScope()
 		in.ResourcesSupported = resourcesSupported(in.ResourcesScope)
+		dropMenuInputs(&in)
 		if user := authManager.CurrentUser(); user != nil {
 			in.CurrentUserDisplay = auth.UserDisplayName(user)
 		}
@@ -306,6 +307,7 @@ func handleMenuOpen() {
 	}
 
 	refreshExitNodes()
+	dropRefreshSoon()
 
 	go func() {
 		_ = authManager.CheckHealthAndSetState()

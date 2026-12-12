@@ -85,6 +85,8 @@ func invokeMenuItem(id string) {
 		disableExitNode()
 	case strings.HasPrefix(id, menuPrefixExitNode):
 		selectExitNode(strings.TrimPrefix(id, menuPrefixExitNode))
+	case id == menuIDDropOpen, strings.HasPrefix(id, menuPrefixDropSend):
+		invokeDropAction(id)
 	default:
 		logger.Error("Unknown tray menu item %q", id)
 	}

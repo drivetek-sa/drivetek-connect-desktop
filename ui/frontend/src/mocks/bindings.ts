@@ -137,6 +137,8 @@ const settings: Settings = {
   openAtLogin: true, autoConnect: false, dnsOverride: true, dnsTunnel: false,
   primaryDns: "", secondaryDns: "", mtu: "1280", exitNodeTakesPrecedence: false,
   autoDownloadUpdates: false, showResources: !params.has("noResources"),
+  dropEnabled: !params.has("noDrop"), dropInbox: "", dropInboxDefault: "luna",
+  dropStatus: "Received files go to ~/Downloads.",
   autoDownloadUpdatesUnavailable: params.has("aur")
     ? "Drivetek Connect was installed from the AUR. Update the drivetek-connect-bin package with your AUR helper, for example: yay -Syu drivetek-connect-bin"
     : "",

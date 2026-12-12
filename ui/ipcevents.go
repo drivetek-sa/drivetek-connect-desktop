@@ -44,9 +44,13 @@ func registerIPCCallbacks() {
 			go disableExitNode()
 		case managers.UIActionRefreshExitNodes:
 			go refreshExitNodes()
+		case managers.UIActionDropReceiveNow:
+			dropRefreshSoon()
 		default:
 			if id, ok := action.ExitNodeID(); ok {
 				go selectExitNode(strconv.Itoa(id))
+			} else if i, ok := action.DropSendIndex(); ok {
+				go sendDropFileAt(i)
 			}
 		}
 	})
@@ -60,6 +64,7 @@ func registerIPCCallbacks() {
 		onTunnelStateForMenu(state)
 		updateTrayForState(state)
 		publish()
+		dropRefreshSoon()
 	})
 
 	tunnelManager.RegisterErrorCallback(func(err *tunnel.OLMStatusError) {

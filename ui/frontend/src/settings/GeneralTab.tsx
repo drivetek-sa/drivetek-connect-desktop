@@ -1,6 +1,8 @@
+import { useState } from "react";
 import type { Settings, SettingsResult } from "@bindings";
-import { Form, Row, Section, Switch } from "../components/controls";
+import { Button, Form, Row, Section, Switch, Value } from "../components/controls";
 import { isLinux, report } from "../lib";
+import { ValueSheet } from "./ConnectionTab";
 
 /**
  * App-wide settings. Unlike the Connection tab's, these are the same for every
@@ -16,6 +18,7 @@ export function GeneralTab({
 }) {
   const disabled = settings.disabled;
   const toggle = (patch: Partial<Settings>) => report(apply(patch));
+  const [editingInbox, setEditingInbox] = useState(false);
 
   return (
     <Form>
@@ -56,6 +59,23 @@ export function GeneralTab({
         </Row>
       </Section>
 
+      <Section header="Drop">
+        <Row title="Drop" description={settings.dropStatus}>
+          <Switch
+            label="Drop"
+            checked={settings.dropEnabled}
+            disabled={disabled}
+            onChange={(v) => toggle({ dropEnabled: v })}
+          />
+        </Row>
+        <Row title="Inbox Name" description="Other devices send files to this name.">
+          <Value>{settings.dropInbox || settings.dropInboxDefault}</Value>
+          <Button size="small" disabled={disabled || !settings.dropEnabled} onClick={() => setEditingInbox(true)}>
+            Set...
+          </Button>
+        </Row>
+      </Section>
+
       <Section header="Updates">
         <Row
           title="Automatically Download and Install Updates"
@@ -72,6 +92,21 @@ export function GeneralTab({
           />
         </Row>
       </Section>
+
+      {editingInbox && (
+        <ValueSheet
+          title="Inbox Name:"
+          initial={settings.dropInbox}
+          placeholder={settings.dropInboxDefault}
+          hint="Lowercase letters, digits, dots, dashes and underscores. Leave empty to use this computer's name."
+          resetLabel="Use Computer Name"
+          resetValue=""
+          resetSaves
+          onClose={() => setEditingInbox(false)}
+          onSave={(v) => apply({ dropInbox: v })}
+          field="dropInbox"
+        />
+      )}
     </Form>
   );
 }

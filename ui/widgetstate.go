@@ -64,34 +64,39 @@ func widgetExitNodesFrom(in menuInputs) widgetExitNodes {
 // writeWidgetState saves the exit-node state for the bar widget. It does
 // nothing where there is no runtime directory (Windows).
 func writeWidgetState(in menuInputs) {
-	dir := widgetStateDir()
-	if dir == "" {
-		return
-	}
 	data, err := json.Marshal(widgetExitNodesFrom(in))
 	if err != nil {
 		return
 	}
-	data = append(data, '\n')
+	writeRuntimeFile(widgetStateFile, append(data, '\n'), &widgetStateLast)
+}
 
+// writeRuntimeFile atomically replaces name in the widget state directory
+// with data (mode 600), unless data equals *last, the last content written.
+// It does nothing where there is no runtime directory (Windows).
+func writeRuntimeFile(name string, data []byte, last *[]byte) {
+	dir := widgetStateDir()
+	if dir == "" {
+		return
+	}
 	widgetStateMu.Lock()
 	defer widgetStateMu.Unlock()
-	if bytes.Equal(data, widgetStateLast) {
+	if bytes.Equal(data, *last) {
 		return
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		logger.Debug("Widget state: %v", err)
 		return
 	}
-	tmp := filepath.Join(dir, "."+widgetStateFile+".tmp")
+	tmp := filepath.Join(dir, "."+name+".tmp")
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		logger.Debug("Widget state: %v", err)
 		return
 	}
-	if err := os.Rename(tmp, filepath.Join(dir, widgetStateFile)); err != nil {
+	if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
 		logger.Debug("Widget state: %v", err)
 		_ = os.Remove(tmp)
 		return
 	}
-	widgetStateLast = data
+	*last = data
 }

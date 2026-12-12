@@ -88,6 +88,7 @@ func Run(d Deps) error {
 
 	setupSystemTray()
 	registerIPCCallbacks()
+	startDrop()
 
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		go onStarted()

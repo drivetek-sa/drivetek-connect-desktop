@@ -220,8 +220,8 @@ export function ConnectionTab({
   );
 }
 
-/** The DNS and MTU editing sheets from the macOS app. */
-function ValueSheet({
+/** The DNS and MTU editing sheets from the macOS app; also Drop's inbox name. */
+export function ValueSheet({
   title,
   initial,
   placeholder,
@@ -241,7 +241,8 @@ function ValueSheet({
   resetValue: string;
   /** "Use System DNS" saves right away; "Default" only fills the field. */
   resetSaves?: boolean;
-  field: EditField;
+  /** The settings field, by JSON name, whose validation errors show here. */
+  field: string;
   onSave: (value: string) => Promise<SettingsResult>;
   onClose: () => void;
 }) {

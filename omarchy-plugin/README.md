@@ -58,6 +58,16 @@ chooser, then a notification), files they haven't collected yet, the last five
 arrivals here (click to open) and a button for the download folder. Hidden when
 `pgdrop` is neither on `PATH` nor in `~/.local/bin`.
 
+Drivetek Connect 0.19.2.2 and later have Drop built in (`DRIVETEK.md`, Drop),
+so the section can move off pgdrop: the app writes
+`$XDG_RUNTIME_DIR/drivetek-connect/drop.json` (mode 600), the shape of
+`pgdrop status` (`device`, `url`, `dir`, `inboxes` with `name`/`waiting`/`me`,
+`received` newest first, `error`) plus `enabled`, `available` (on, connected,
+and the org has a drop server) and `sending` (sends in progress). UI actions:
+7 collects now and refreshes the inbox list; 32768 + an index into
+`inboxes` sends to that inbox (the app opens its file picker, titled with the
+inbox). The widget doesn't use these yet; `dtc-drop` keeps working.
+
 ## Use
 
 - Left click: the panel. Right click: open the client's window.

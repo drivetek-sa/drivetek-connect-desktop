@@ -323,6 +323,17 @@ export interface Settings {
     "showResources": boolean;
 
     /**
+     * DropEnabled turns on Drop (sending and receiving files through the
+     * org's drop server). DropInbox is this device's inbox name, "" for
+     * DropInboxDefault (from the host name). DropStatus says whether the
+     * current org has Drop. All application settings.
+     */
+    "dropEnabled": boolean;
+    "dropInbox": string;
+    "dropInboxDefault": string;
+    "dropStatus": string;
+
+    /**
      * Disabled is set when an administrator has turned off user settings.
      */
     "disabled": boolean;

@@ -56,6 +56,12 @@ type Config struct {
 	ShowResourcesInMenu *bool `json:"showResourcesInMenu,omitempty"`
 	// ResourcesCollapsed folds the tray popup's Resources section to its header.
 	ResourcesCollapsed *bool `json:"resourcesCollapsed,omitempty"`
+	// DropEnabled turns on Drop, sending and receiving files through the
+	// current org's "drop" resource (default on; Drop needs that resource).
+	DropEnabled *bool `json:"dropEnabled,omitempty"`
+	// DropInbox is this device's inbox name on the Drop server; unset means the
+	// host name.
+	DropInbox *string `json:"dropInbox,omitempty"`
 
 	// Orgs holds per-org overrides, keyed by org ID. Precedence when connecting
 	// to an org: server settings > its entry here > the global settings above.
@@ -313,6 +319,24 @@ func (cm *ConfigManager) GetShowResourcesInMenu() bool {
 	cm.mu.RLock()
 	defer cm.mu.RUnlock()
 	return cm.config == nil || cm.config.ShowResourcesInMenu == nil || *cm.config.ShowResourcesInMenu
+}
+
+// GetDropEnabled reports whether Drop is turned on. On unless turned off.
+func (cm *ConfigManager) GetDropEnabled() bool {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	return cm.config == nil || cm.config.DropEnabled == nil || *cm.config.DropEnabled
+}
+
+// GetDropInbox returns the inbox name set for this device, or "" to use the
+// host name.
+func (cm *ConfigManager) GetDropInbox() string {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	if cm.config == nil || cm.config.DropInbox == nil {
+		return ""
+	}
+	return *cm.config.DropInbox
 }
 
 // GetResourcesCollapsed reports whether the tray popup's Resources section is
@@ -842,6 +866,14 @@ func mergeConfig(base, override *Config) *Config {
 		v := *override.ResourcesCollapsed
 		merged.ResourcesCollapsed = &v
 	}
+	if override.DropEnabled != nil {
+		v := *override.DropEnabled
+		merged.DropEnabled = &v
+	}
+	if override.DropInbox != nil {
+		v := *override.DropInbox
+		merged.DropInbox = &v
+	}
 	if override.OnboardingSeenWelcome != nil {
 		v := *override.OnboardingSeenWelcome
 		merged.OnboardingSeenWelcome = &v
@@ -954,6 +986,14 @@ func copyConfig(src *Config) *Config {
 	if src.ResourcesCollapsed != nil {
 		resourcesCollapsed := *src.ResourcesCollapsed
 		cfg.ResourcesCollapsed = &resourcesCollapsed
+	}
+	if src.DropEnabled != nil {
+		dropEnabled := *src.DropEnabled
+		cfg.DropEnabled = &dropEnabled
+	}
+	if src.DropInbox != nil {
+		dropInbox := *src.DropInbox
+		cfg.DropInbox = &dropInbox
 	}
 	if src.OnboardingSeenWelcome != nil {
 		onboardingSeenWelcome := *src.OnboardingSeenWelcome

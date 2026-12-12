@@ -12,6 +12,7 @@ import (
 
 	"github.com/fosrl/newt/logger"
 	"github.com/fosrl/windows-linux/config"
+	"github.com/fosrl/windows-linux/drop"
 	"github.com/fosrl/windows-linux/managers"
 )
 
@@ -41,6 +42,14 @@ type Settings struct {
 	// ShowResources lists the private resources the user can reach in the tray
 	// popup. An application setting, so always global.
 	ShowResources bool `json:"showResources"`
+	// DropEnabled turns on Drop (sending and receiving files through the
+	// org's drop server). DropInbox is this device's inbox name, "" for
+	// DropInboxDefault (from the host name). DropStatus says whether the
+	// current org has Drop. All application settings.
+	DropEnabled      bool   `json:"dropEnabled"`
+	DropInbox        string `json:"dropInbox"`
+	DropInboxDefault string `json:"dropInboxDefault"`
+	DropStatus       string `json:"dropStatus"`
 	// Disabled is set when an administrator has turned off user settings.
 	Disabled bool `json:"disabled"`
 	// OrgName is the current org, empty if there is none.
@@ -233,6 +242,10 @@ func currentSettings() Settings {
 		AutoDownloadUpdates:            cm.GetAutoDownloadUpdates(),
 		AutoDownloadUpdatesUnavailable: autoDownloadUpdatesUnavailable(),
 		ShowResources:                  cm.GetShowResourcesInMenu(),
+		DropEnabled:                    cm.GetDropEnabled(),
+		DropInbox:                      cm.GetDropInbox(),
+		DropInboxDefault:               dropDefaultInbox(),
+		DropStatus:                     dropStatusText(),
 		Disabled:                       cm.GetUserSettingsDisabled(),
 		OrgName:                        orgName,
 		OrgMode:                        cm.GetOrgConfig(orgID).HasOwnSettings(),
@@ -338,6 +351,13 @@ func applySettings(form Settings) SettingsResult {
 	if secondaryDNS != "" && !isValidIPAddress(secondaryDNS) {
 		return invalid("secondaryDns", "Enter an IP address for the DNS server (e.g., 1.1.1.1)")
 	}
+	dropInbox := strings.TrimSpace(form.DropInbox)
+	if dropInbox != "" && drop.InboxName(dropInbox) != dropInbox {
+		return invalid("dropInbox", "Use lowercase letters, digits, dots, dashes and underscores (e.g., luna)")
+	}
+	if dropInbox == dropDefaultInbox() {
+		dropInbox = ""
+	}
 
 	changes := tunnelChanges(currentSettings(), form, mtu, primaryDNS, secondaryDNS)
 	orgID, _ := currentOrgInfo()
@@ -355,6 +375,13 @@ func applySettings(form Settings) SettingsResult {
 	resourcesToggled := form.ShowResources != configManager.GetShowResourcesInMenu()
 	showResources := form.ShowResources
 	cfg.ShowResourcesInMenu = &showResources
+	dropChanged := form.DropEnabled != configManager.GetDropEnabled() || dropInbox != configManager.GetDropInbox()
+	dropEnabled := form.DropEnabled
+	cfg.DropEnabled = &dropEnabled
+	cfg.DropInbox = nil
+	if dropInbox != "" {
+		cfg.DropInbox = &dropInbox
+	}
 	cfg.AutoConnectAtLogin = &autoConnect
 	cfg.OpenUIAtLogin = &openAtLogin
 	cfg.AutoDownloadUpdatesEnabled = &autoDownloadUpdates
@@ -372,6 +399,10 @@ func applySettings(form Settings) SettingsResult {
 	// Show or hide the tray popup's Resources section.
 	if resourcesToggled {
 		publish()
+	}
+	// Start or stop Drop, or move to the new inbox, now.
+	if dropChanged {
+		dropRefreshSoon()
 	}
 	// Download an available update now instead of at the manager's next check.
 	if turnedOnAutoDownloadUpdates {
