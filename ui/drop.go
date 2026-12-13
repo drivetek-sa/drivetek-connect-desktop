@@ -28,16 +28,19 @@ import (
 // resource named "drop"; orgs without one have no Drop. The protocol is in the
 // drop package, shared with the pgdrop command line tool.
 //
-// While the tunnel is up and Drop is on, dropLoop collects this device's inbox
-// every dropPollInterval into the Downloads folder, and writes drop.json for the
-// Omarchy bar widget next to exit-nodes.json.
+// While the tunnel is up and Drop is on, the Drop loop collects this device's
+// inbox into the Downloads folder and writes drop.json for the Omarchy bar
+// widget next to exit-nodes.json. Between rounds it holds a /.wait/ request,
+// which the server answers the moment a file is ready, so a send arrives as
+// soon as its upload ends; a server without /.wait/ is polled every
+// dropPollInterval instead.
 
 const (
 	dropResourceName = "drop"
 	dropPollInterval = 3 * time.Second
-	// dropInboxesEvery is how many polls pass between refreshes of the other
-	// inboxes' waiting counts (each is one request per inbox).
-	dropInboxesEvery = 10
+	// dropInboxesEvery is how often the other inboxes' waiting counts are
+	// refreshed (each is one request per inbox).
+	dropInboxesEvery = 30 * time.Second
 	// dropRediscoverAfter is how long a found (or missing) drop resource is
 	// trusted before the org is asked again.
 	dropRediscoverAfter = 5 * time.Minute
@@ -87,8 +90,19 @@ var (
 	dropInboxes    []dropInbox
 	dropError      string
 	dropSending    int
-	dropRound      int
-	dropStateLast  []byte
+	// dropInboxesAt is when the inbox list was last refreshed; zero lists it
+	// in the next round.
+	dropInboxesAt time.Time
+	dropStateLast []byte
+	// dropWaitKey is the base|inbox dropWaitState belongs to; dropWaitState
+	// is the last /.wait/ token ("" asks for an answer at once).
+	dropWaitKey, dropWaitState string
+	// dropWaitReady holds the files the last /.wait/ answer reported ready,
+	// for the next round to collect; nil makes the round check the inbox
+	// itself, by the upload list.
+	dropWaitReady []string
+	// dropNoWaitUntil: the server had no /.wait/, so poll until then.
+	dropNoWaitUntil time.Time
 	// dropLastCollectErr is the last per-file collect error logged, so a file
 	// that keeps failing is logged once rather than every poll.
 	dropLastCollectErr string
@@ -123,16 +137,80 @@ func kickDrop() {
 // startDrop starts the Drop loop; it runs for the life of the UI.
 func startDrop() {
 	go func() {
-		t := time.NewTicker(dropPollInterval)
-		defer t.Stop()
 		for {
 			dropRoundOnce()
-			select {
-			case <-t.C:
-			case <-dropKick:
-			}
+			dropPause()
 		}
 	}()
+}
+
+// dropSleep waits d, or less if kicked.
+func dropSleep(d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-dropKick:
+	}
+}
+
+// dropPause waits for the next round. With the inbox ready on a server that
+// has /.wait/, it holds a wait until a file is ready there (or drop.WaitHold
+// passes) and leaves the ready files for the round; otherwise it sleeps
+// dropPollInterval. A kick ends either at once.
+func dropPause() {
+	base, me := dropActiveBase(), dropMyInbox()
+	key := base + "|" + me
+	dropMu.Lock()
+	if dropWaitKey != key {
+		dropWaitKey, dropWaitState = key, ""
+	}
+	state := dropWaitState
+	useWait := base != "" && dropReadyInbox == key && time.Now().After(dropNoWaitUntil)
+	dropMu.Unlock()
+	if !useWait {
+		dropSleep(dropPollInterval)
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-dropKick:
+			cancel()
+		case <-done:
+		}
+	}()
+	c := &drop.Client{Base: base, HTTP: dropHTTP}
+	r, err := c.Wait(ctx, me, state, drop.WaitHold)
+	close(done)
+	kicked := ctx.Err() != nil
+	cancel()
+
+	dropMu.Lock()
+	switch {
+	case err == nil:
+		dropWaitState = r.State
+		dropWaitReady = r.Ready
+		if dropWaitReady == nil {
+			dropWaitReady = []string{}
+		}
+	case kicked:
+		dropWaitReady = nil
+	case errors.Is(err, drop.ErrNoWait):
+		dropWaitReady = nil
+		dropNoWaitUntil = time.Now().Add(dropRediscoverAfter)
+		logger.Debug("Drop: %s has no /.wait/; polling every %v", base, dropPollInterval)
+	default:
+		// The inbox is gone or the server can't be reached: the next round
+		// finds out and reports it. Don't spin on a failing wait.
+		dropWaitReady, dropWaitState = nil, ""
+		dropMu.Unlock()
+		dropSleep(dropPollInterval)
+		return
+	}
+	dropMu.Unlock()
 }
 
 // dropEnabled is the user's setting.
@@ -235,7 +313,8 @@ func dropRoundOnce() {
 		dropBase, dropInboxes, dropError, dropReadyInbox = "", nil, "", ""
 		dropSkip = map[string]bool{}
 		dropScope = scope
-		dropRound = 0
+		dropInboxesAt = time.Time{}
+		dropWaitReady, dropWaitState, dropNoWaitUntil = nil, "", time.Time{}
 		dropDiscovered = time.Time{} // look again once on and in an org
 	}
 	dropMu.Unlock()
@@ -289,8 +368,9 @@ func dropServe(base string) {
 
 	dropMu.Lock()
 	ready := dropReadyInbox == base+"|"+me
-	round := dropRound
-	dropRound++
+	listInboxes := time.Since(dropInboxesAt) >= dropInboxesEvery
+	waitReady := dropWaitReady
+	dropWaitReady = nil
 	dropMu.Unlock()
 
 	fail := func(err error) {
@@ -312,7 +392,7 @@ func dropServe(base string) {
 		dropMu.Lock()
 		dropReadyInbox = base + "|" + me
 		dropMu.Unlock()
-		round = 0 // list the inboxes now
+		listInboxes = true
 	}
 
 	dir := dropDestDir()
@@ -321,7 +401,14 @@ func dropServe(base string) {
 		defer dropMu.Unlock()
 		return dropSkip[e.Key()]
 	}
-	got, err := c.Collect(ctx, me, dir, skip)
+	var got []drop.Arrival
+	var err error
+	if waitReady != nil {
+		// The server said which files are complete: take them now.
+		got, err = c.CollectReady(ctx, me, dir, waitReady, skip)
+	} else {
+		got, err = c.Collect(ctx, me, dir, skip)
+	}
 	if len(got) > 0 {
 		dropMu.Lock()
 		for _, a := range got {
@@ -360,7 +447,7 @@ func dropServe(base string) {
 		}
 	}
 
-	if round%dropInboxesEvery == 0 {
+	if listInboxes {
 		inboxes, err := dropListInboxes(ctx, c, me)
 		if err != nil {
 			fail(err)
@@ -369,6 +456,7 @@ func dropServe(base string) {
 		dropMu.Lock()
 		changed := !sameInboxNames(dropInboxes, inboxes)
 		dropInboxes = inboxes
+		dropInboxesAt = time.Now()
 		dropMu.Unlock()
 		if changed {
 			publish()
@@ -471,7 +559,7 @@ func dropShownDir() string {
 // tray popup opens or the tunnel comes up.
 func dropRefreshSoon() {
 	dropMu.Lock()
-	dropRound = 0
+	dropInboxesAt = time.Time{}
 	dropMu.Unlock()
 	kickDrop()
 }

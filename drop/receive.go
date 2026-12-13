@@ -73,10 +73,31 @@ func (c *Client) Collect(ctx context.Context, inbox, dir string, skip func(Entry
 		busy = nil
 	}
 	nowMs := c.ServerNow().UnixMilli()
+	return c.collect(ctx, inbox, dir, files, skip, func(e Entry) bool { return Ready(e, inbox, busy, nowMs) })
+}
+
+// CollectReady is Collect for the files a Wait reported ready: those are
+// complete, so they are collected without the upload list or its margin.
+func (c *Client) CollectReady(ctx context.Context, inbox, dir string, ready []string, skip func(Entry) bool) ([]Arrival, error) {
+	if len(ready) == 0 {
+		return nil, nil
+	}
+	files, err := c.Files(ctx, inbox)
+	if err != nil || len(files) == 0 {
+		return nil, err
+	}
+	names := make(map[string]bool, len(ready))
+	for _, n := range ready {
+		names[n] = true
+	}
+	return c.collect(ctx, inbox, dir, files, skip, func(e Entry) bool { return names[e.Name] })
+}
+
+func (c *Client) collect(ctx context.Context, inbox, dir string, files []Entry, skip, ready func(Entry) bool) ([]Arrival, error) {
 	var got []Arrival
 	var errs []error
 	for _, e := range files {
-		if (skip != nil && skip(e)) || !Ready(e, inbox, busy, nowMs) {
+		if (skip != nil && skip(e)) || !ready(e) {
 			continue
 		}
 		path, err := c.collectOne(ctx, inbox, e.Name, dir)
@@ -100,12 +121,21 @@ var ErrNotDeleted = errors.New("saved, but the server copy could not be deleted"
 // collectOne saves one file and returns where. A non-empty path with an
 // error means it was saved but not deleted from the server.
 func (c *Client) collectOne(ctx context.Context, inbox, name, dir string) (string, error) {
+	// The server reads the whole file to answer ?hash, so ask while the
+	// download runs instead of before it: a large file arrives in about the
+	// time of the slower of the two, not both.
 	hctx, hcancel := context.WithTimeout(ctx, hashTimeout)
-	want, err := c.Hash(hctx, inbox, name)
-	hcancel()
-	if err != nil {
-		return "", err
+	defer hcancel()
+	type hashResult struct {
+		sum string
+		err error
 	}
+	hashed := make(chan hashResult, 1)
+	go func() {
+		sum, err := c.Hash(hctx, inbox, name)
+		hashed <- hashResult{sum, err}
+	}()
+
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -145,7 +175,11 @@ func (c *Client) collectOne(ctx context.Context, inbox, name, dir string) (strin
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
-	if hex.EncodeToString(h.Sum(nil)) != want {
+	want := <-hashed
+	if want.err != nil {
+		return "", want.err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != want.sum {
 		return "", ErrHashMismatch
 	}
 	target, err := renameFree(tmpPath, dir, safe)

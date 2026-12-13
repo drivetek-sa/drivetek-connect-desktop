@@ -76,3 +76,64 @@ func TestLiveRoundTrip(t *testing.T) {
 	}
 	t.Fatalf("%s was never ready to collect", sent)
 }
+
+// TestLiveWait times a send through /.wait/ on a real server: a wait is held
+// on the inbox, a file is sent, and the test reports how long after the send
+// returned the wait answered and the file was saved. It runs with the same
+// variables as TestLiveRoundTrip; use an inbox no other receiver watches.
+func TestLiveWait(t *testing.T) {
+	base, inbox := os.Getenv("DROP_TEST_URL"), os.Getenv("DROP_TEST_INBOX")
+	if base == "" || inbox == "" {
+		t.Skip("set DROP_TEST_URL and DROP_TEST_INBOX to run against a real server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c := NewClient(base)
+	if err := c.MakeInbox(ctx, inbox); err != nil {
+		t.Fatal(err)
+	}
+	first, err := c.Wait(ctx, inbox, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	content := make([]byte, 20<<20)
+	_, _ = rand.Read(content)
+	src := filepath.Join(t.TempDir(), "drivetek-wait-test.bin")
+	if err := os.WriteFile(src, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		r   *WaitResult
+		err error
+		at  time.Time
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		r, err := c.Wait(ctx, inbox, first.State, WaitHold)
+		answered <- answer{r, err, time.Now()}
+	}()
+	time.Sleep(300 * time.Millisecond)
+	start := time.Now()
+	sent, err := c.Send(ctx, inbox, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentAt := time.Now()
+	defer func() { _ = c.Delete(context.Background(), inbox, sent) }()
+	a := <-answered
+	if a.err != nil {
+		t.Fatal(a.err)
+	}
+	got, err := c.CollectReady(ctx, inbox, t.TempDir(), a.r.Ready, func(e Entry) bool { return e.Name != sent })
+	if err != nil || len(got) != 1 {
+		t.Fatalf("collected %v, %v", got, err)
+	}
+	data, _ := os.ReadFile(got[0].Path)
+	if !bytes.Equal(data, content) {
+		t.Fatal("saved file differs")
+	}
+	t.Logf("20 MB: send took %v; wait answered %v after it returned; saved %v after it returned",
+		sentAt.Sub(start).Round(time.Millisecond), a.at.Sub(sentAt).Round(time.Millisecond),
+		time.Since(sentAt).Round(time.Millisecond))
+}

@@ -37,7 +37,11 @@ type fakeDufs struct {
 	failDelete bool
 	// skew is how far the server's clock (its Date header) is from ours.
 	skew time.Duration
-	log  []string
+	// wait serves /.wait/ like drop-wait (without holding); waitOpen lists
+	// "inbox/name" files still being uploaded.
+	wait     bool
+	waitOpen map[string]bool
+	log      []string
 }
 
 func newFakeDufs(inboxes ...string) *fakeDufs {
@@ -62,6 +66,26 @@ func (f *fakeDufs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Date", time.Now().Add(f.skew).UTC().Format(http.TimeFormat))
 	}
 	switch {
+	case r.Method == http.MethodGet && strings.HasPrefix(p, ".wait/"):
+		if !f.wait {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("X-Drop-Wait", "1")
+		inbox := strings.TrimPrefix(p, ".wait/")
+		if !f.dirs[inbox] {
+			http.NotFound(w, r)
+			return
+		}
+		out := WaitResult{Ready: []string{}, TimeMs: time.Now().UnixMilli()}
+		for k := range f.files {
+			if path.Dir(k) == inbox && !strings.HasPrefix(path.Base(k), ".") && !f.waitOpen[k] {
+				out.Ready = append(out.Ready, path.Base(k))
+			}
+		}
+		sort.Strings(out.Ready)
+		out.State = strings.Join(out.Ready, "|")
+		_ = json.NewEncoder(w).Encode(out)
 	case r.Method == http.MethodGet && p == ".status/busy":
 		if f.busy == "" {
 			http.NotFound(w, r)
@@ -502,5 +526,63 @@ func TestTruncateName(t *testing.T) {
 	got := truncateName(long, 200)
 	if len(got) > 200 || !strings.HasSuffix(got, ".jpeg") || !utf8.ValidString(got) {
 		t.Fatalf("%q (%d bytes)", got, len(got))
+	}
+}
+
+func TestWait(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeDufs("luna")
+	c := serve(t, f)
+	if _, err := c.Wait(ctx, "luna", "", time.Second); !errors.Is(err, ErrNoWait) {
+		t.Fatalf("server without drop-wait: %v", err)
+	}
+	f.wait = true
+	if _, err := c.Wait(ctx, "gone", "", time.Second); !IsNotFound(err) {
+		t.Fatalf("missing inbox: %v", err)
+	}
+	now := time.Now().UnixMilli()
+	f.put("luna/done.txt", []byte("a"), now)
+	f.put("luna/half.bin", []byte("b"), now)
+	f.put("luna/.x.part", []byte("c"), now)
+	f.waitOpen = map[string]bool{"luna/half.bin": true}
+	r, err := c.Wait(ctx, "luna", "", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(r.Ready, ",") != "done.txt" || r.State == "" {
+		t.Fatalf("answer %+v", r)
+	}
+	if !strings.Contains(f.log[len(f.log)-1], ".wait/luna") {
+		t.Fatalf("asked %v", f.log[len(f.log)-1])
+	}
+}
+
+// A file the wait reported ready is collected at once, although its last
+// write is too recent for the upload list's margin; others are left.
+func TestCollectReady(t *testing.T) {
+	now := time.Now()
+	f := newFakeDufs("luna")
+	f.busy = fmt.Sprintf("%d\n", now.UnixMilli())
+	f.put("luna/just-now.mp4", []byte("video"), now.UnixMilli())
+	f.put("luna/not-named.bin", []byte("x"), now.UnixMilli()-60_000)
+	c := serve(t, f)
+	dir := t.TempDir()
+
+	got, err := c.Collect(context.Background(), "luna", dir, nil)
+	if err != nil || len(got) != 1 || got[0].Name != "not-named.bin" {
+		t.Fatalf("Collect: %+v, %v", got, err)
+	}
+	got, err = c.CollectReady(context.Background(), "luna", dir, []string{"just-now.mp4", "missing.txt"}, nil)
+	if err != nil || len(got) != 1 || got[0].Name != "just-now.mp4" {
+		t.Fatalf("CollectReady: %+v, %v", got, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "just-now.mp4")); string(data) != "video" {
+		t.Fatalf("saved %q", data)
+	}
+	if len(f.files) != 0 {
+		t.Fatalf("left on the server: %v", f.files)
+	}
+	if got, err := c.CollectReady(context.Background(), "luna", dir, nil, nil); got != nil || err != nil {
+		t.Fatalf("nothing ready: %v, %v", got, err)
 	}
 }
