@@ -10,13 +10,11 @@ import (
 	"github.com/fosrl/newt/logger"
 	"github.com/t1nk333r/drivetek-connect-desktop/config"
 	"github.com/t1nk333r/drivetek-connect-desktop/managers"
-	"github.com/t1nk333r/drivetek-connect-desktop/sshcmd"
 	"github.com/t1nk333r/drivetek-connect-desktop/ui"
 	"github.com/t1nk333r/drivetek-connect-desktop/version"
 )
 
 const usage = `Usage: drivetek-connect [--autostart]
-       drivetek-connect ssh [user@]<resource> [ssh options] [command]
        drivetek-connect --keepalive [status|pause|resume]
        drivetek-connect --daemon
        drivetek-connect --tunnel <config.json>
@@ -67,11 +65,6 @@ func main() {
 			logger.Fatal("Tunnel failed: %v", err)
 		}
 		return
-
-	case len(args) > 0 && args[0] == "ssh":
-		// SSH to a Pangolin SSH resource with the app's session, in place
-		// of the Pangolin CLI's `pangolin ssh`.
-		os.Exit(sshcmd.Run(args[1:]))
 
 	case len(args) == 1 && args[0] == "--uninstall-cleanup":
 		// Run as root by the package removal scripts; not in the usage text.

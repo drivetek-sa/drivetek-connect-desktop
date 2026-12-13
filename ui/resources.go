@@ -364,11 +364,14 @@ func resourceBrowserURL(r api.LauncherResource) string {
 	return u.String()
 }
 
-// resourceSSHCommand is the command that opens an SSH session to the resource,
-// as the web launcher shows it: `pangolin ssh [user@]<alias or identifier>`,
-// with drivetek-connect's own ssh command in place of the CLI's on Linux
-// (sshCommandName).
-// "" unless it's an SSH resource.
+// sshCommandName starts a copied SSH command: the Drivetek Connect CLI's ssh
+// command (binary drivetek-connect), on Linux and Windows.
+const sshCommandName = "drivetek-connect ssh"
+
+// resourceSSHCommand is the command that opens an SSH session to the
+// resource, as the web launcher shows it but with the Drivetek Connect CLI:
+// `drivetek-connect ssh [user@]<alias or identifier>`. "" unless it's an SSH
+// resource.
 func resourceSSHCommand(r api.LauncherResource) string {
 	if r.Mode != "ssh" {
 		return ""

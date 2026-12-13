@@ -498,38 +498,3 @@ func (c *APIClient) InvalidateLauncherCache(orgID string) error {
 	var empty EmptyResponse
 	return c.parseResponse(data, resp, &empty)
 }
-
-// SignSSHKey has the server sign publicKey for an SSH resource in orgID.
-func (c *APIClient) SignSSHKey(orgID string, request SignSSHKeyRequest) (*SignSSHKeyResponse, error) {
-	bodyData, err := json.Marshal(request)
-	if err != nil {
-		return nil, &APIError{Type: ErrorTypeDecodingError, Err: err}
-	}
-
-	path := fmt.Sprintf("/org/%s/ssh/sign-key", url.PathEscape(orgID))
-	data, resp, err := c.makeRequest("POST", path, bodyData)
-	if err != nil {
-		return nil, err
-	}
-
-	var response SignSSHKeyResponse
-	if err := c.parseResponse(data, resp, &response); err != nil {
-		return nil, err
-	}
-	return &response, nil
-}
-
-// GetRoundTripMessage returns the state of a message the server sent to a site.
-func (c *APIClient) GetRoundTripMessage(messageID int64) (*RoundTripMessage, error) {
-	path := fmt.Sprintf("/ws/round-trip-message/%d", messageID)
-	data, resp, err := c.makeRequest("GET", path, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	var response RoundTripMessage
-	if err := c.parseResponse(data, resp, &response); err != nil {
-		return nil, err
-	}
-	return &response, nil
-}
