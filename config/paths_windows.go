@@ -35,9 +35,11 @@ func DaemonLogDir() string {
 	return GetLogDir()
 }
 
-// systemConfigPath is the machine-wide config file, %ProgramData%\DrivetekConnect\pangolin.json.
+// systemConfigPath is the machine-wide config file,
+// %ProgramData%\DrivetekConnect\drivetek-connect.json, or an earlier
+// version's until the manager service renames it.
 func systemConfigPath() string {
-	return filepath.Join(GetProgramDataDir(), ConfigFileName)
+	return configFileIn(GetProgramDataDir())
 }
 
 // isLaptop attempts to determine if the system is a laptop by checking for battery presence

@@ -144,130 +144,128 @@ def _(t):
     assert t.status() == {"client": "", "daemon": False, "tunnel": None, "error": "", "exitNodes": None}
 
 
-@case("stock client connected")
+@case("pre-1.5 client connected")
 def _(t):
-    t.serve("pangolin-client", "manager.sock", manager(b"\x00"))
-    o = t.serve("pangolin-client", "olm.sock", olm())
+    t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
+    o = t.serve("drivetek-connect", "olm.sock", olm())
     s = t.status()
-    assert s["client"] == "pangolin-client" and s["daemon"] is True, s
+    assert s["client"] == "drivetek-connect" and s["daemon"] is True, s
     assert s["tunnel"] == STATUS, s
     assert o.requests == [b"GET /status HTTP/1.0"], o.requests
 
 
 @case("daemon up, tunnel stopped")
 def _(t):
-    t.serve("pangolin-client", "manager.sock", manager(b"\x00"))
-    assert t.status() == {"client": "pangolin-client", "daemon": True, "tunnel": None, "error": "", "exitNodes": None}
+    t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
+    assert t.status() == {"client": "drivetek-connect", "daemon": True, "tunnel": None, "error": "", "exitNodes": None}
 
 
 @case("stale olm.sock is a stopped tunnel")
 def _(t):
-    t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
-    t.stale("drivetek-connect", "olm.sock")
-    assert t.status() == {"client": "drivetek-connect", "daemon": True, "tunnel": None, "error": "", "exitNodes": None}
+    t.serve("drivetek-connect-client", "manager.sock", manager(b"\x00"))
+    t.stale("drivetek-connect-client", "olm.sock")
+    assert t.status() == {"client": "drivetek-connect-client", "daemon": True, "tunnel": None, "error": "", "exitNodes": None}
 
 
-@case("live tunnel beats an idle Drivetek daemon")
+@case("live tunnel beats an idle daemon")
 def _(t):
+    t.serve("drivetek-connect-client", "manager.sock", manager(b"\x00"))
     t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
-    t.serve("pangolin-client", "manager.sock", manager(b"\x00"))
-    t.serve("pangolin-client", "olm.sock", olm())
-    assert t.status()["client"] == "pangolin-client"
-
-
-@case("Drivetek first when both are idle")
-def _(t):
-    t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
-    t.serve("pangolin-client", "manager.sock", manager(b"\x00"))
+    t.serve("drivetek-connect", "olm.sock", olm())
     assert t.status()["client"] == "drivetek-connect"
+
+
+@case("the current name first when both are idle")
+def _(t):
+    t.serve("drivetek-connect-client", "manager.sock", manager(b"\x00"))
+    t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
+    assert t.status()["client"] == "drivetek-connect-client"
 
 
 @case("explicit client is honoured even when down")
 def _(t):
-    t.serve("pangolin-client", "manager.sock", manager(b"\x00"))
-    t.serve("pangolin-client", "olm.sock", olm())
-    assert t.status("drivetek-connect") == {"client": "drivetek-connect", "daemon": False, "tunnel": None, "error": "", "exitNodes": None}
+    t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
+    t.serve("drivetek-connect", "olm.sock", olm())
+    assert t.status("drivetek-connect-client") == {"client": "drivetek-connect-client", "daemon": False, "tunnel": None, "error": "", "exitNodes": None}
 
 
 @case("tunnel up, daemon gone")
 def _(t):
-    t.serve("drivetek-connect", "olm.sock", olm())
+    t.serve("drivetek-connect-client", "olm.sock", olm())
     s = t.status()
-    assert s["client"] == "drivetek-connect" and s["daemon"] is False and s["tunnel"] == STATUS, s
+    assert s["client"] == "drivetek-connect-client" and s["daemon"] is False and s["tunnel"] == STATUS, s
 
 
 @case("OLM error status")
 def _(t):
-    t.serve("pangolin-client", "manager.sock", manager(b"\x00"))
-    t.serve("pangolin-client", "olm.sock", olm("500 Internal Server Error", b"boom"))
+    t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
+    t.serve("drivetek-connect", "olm.sock", olm("500 Internal Server Error", b"boom"))
     s = t.status()
     assert s["tunnel"] is None and s["error"] == "status returned 500", s
 
 
 @case("OLM non-JSON and non-object bodies")
 def _(t):
-    t.serve("pangolin-client", "manager.sock", manager(b"\x00"))
-    t.serve("pangolin-client", "olm.sock", olm(body=b"<html>"))
+    t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
+    t.serve("drivetek-connect", "olm.sock", olm(body=b"<html>"))
     assert t.status()["error"] == "status is not JSON"
 
 
 @case("OLM array body")
 def _(t):
-    t.serve("pangolin-client", "manager.sock", manager(b"\x00"))
-    t.serve("pangolin-client", "olm.sock", olm(body=[1, 2]))
+    t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
+    t.serve("drivetek-connect", "olm.sock", olm(body=[1, 2]))
     assert t.status()["error"] == "status is not a JSON object"
 
 
 @case("oversized OLM body is refused")
 def _(t):
-    t.serve("pangolin-client", "manager.sock", manager(b"\x00"))
-    t.serve("pangolin-client", "olm.sock", olm(body=b"{" + b" " * (2 << 20) + b"}"))
+    t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
+    t.serve("drivetek-connect", "olm.sock", olm(body=b"{" + b" " * (2 << 20) + b"}"))
     assert t.status()["error"] == "status response too large"
 
 
 @case("action connect on Drivetek is delivered as 3")
 def _(t):
-    m = t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
-    code, _, err = t.run("action", "connect", "drivetek-connect")
+    m = t.serve("drivetek-connect-client", "manager.sock", manager(b"\x00"))
+    code, _, err = t.run("action", "connect", "drivetek-connect-client")
     assert code == 0, (code, err)
     assert m.requests == [(b"A", 3)], m.requests
 
 
 @case("action disconnect is 4, show is 2")
 def _(t):
-    m = t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
-    assert t.run("action", "disconnect", "drivetek-connect")[0] == 0
-    assert t.run("action", "show", "drivetek-connect")[0] == 0
+    m = t.serve("drivetek-connect-client", "manager.sock", manager(b"\x00"))
+    assert t.run("action", "disconnect", "drivetek-connect-client")[0] == 0
+    assert t.run("action", "show", "drivetek-connect-client")[0] == 0
     assert m.requests == [(b"A", 4), (b"A", 2)], m.requests
 
 
 @case("no UI running for this user")
 def _(t):
-    t.serve("drivetek-connect", "manager.sock", manager(b"\x01"))
-    code, _, err = t.run("action", "connect", "drivetek-connect")
+    t.serve("drivetek-connect-client", "manager.sock", manager(b"\x01"))
+    code, _, err = t.run("action", "connect", "drivetek-connect-client")
     assert code == 3 and "not running" in err, (code, err)
 
 
 @case("daemon closes without replying")
 def _(t):
-    t.serve("drivetek-connect", "manager.sock", manager(None))
-    assert t.run("action", "show", "drivetek-connect")[0] == 4
+    t.serve("drivetek-connect-client", "manager.sock", manager(None))
+    assert t.run("action", "show", "drivetek-connect-client")[0] == 4
 
 
 @case("no daemon")
 def _(t):
-    code, _, err = t.run("action", "show", "drivetek-connect")
+    code, _, err = t.run("action", "show", "drivetek-connect-client")
     assert code == 4 and "unreachable" in err, (code, err)
 
 
-@case("stock client refuses connect without touching the socket")
+@case("a pre-1.5 client takes every action")
 def _(t):
-    m = t.serve("pangolin-client", "manager.sock", manager(b"\x00"))
-    assert t.run("action", "connect", "pangolin-client")[0] == 5
-    assert t.run("action", "disconnect", "pangolin-client")[0] == 5
-    assert m.requests == [], m.requests
-    assert t.run("action", "show", "pangolin-client")[0] == 0
-    assert m.requests == [(b"A", 2)], m.requests
+    m = t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
+    for a in ("connect", "disconnect", "show"):
+        assert t.run("action", a, "drivetek-connect")[0] == 0, a
+    assert m.requests == [(b"A", 3), (b"A", 4), (b"A", 2)], m.requests
 
 
 EXIT_STATE = {"org": "t1nk33r", "running": True, "changeable": True, "locked": False, "active": 11,
@@ -276,43 +274,35 @@ EXIT_STATE = {"org": "t1nk33r", "running": True, "changeable": True, "locked": F
 
 @case("exit-node state from the UI's runtime file")
 def _(t):
-    t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
-    t.exit_state("drivetek-connect", json.dumps(EXIT_STATE).encode())
+    t.serve("drivetek-connect-client", "manager.sock", manager(b"\x00"))
+    t.exit_state("drivetek-connect-client", json.dumps(EXIT_STATE).encode())
     assert t.status()["exitNodes"] == EXIT_STATE
 
 
 @case("unreadable exit-node state is null")
 def _(t):
-    t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
+    t.serve("drivetek-connect-client", "manager.sock", manager(b"\x00"))
     for raw in (b"{", b"[1]", b"\xff\xfe"):
-        t.exit_state("drivetek-connect", raw)
+        t.exit_state("drivetek-connect-client", raw)
         assert t.status()["exitNodes"] is None, raw
 
 
 @case("exit-node actions: none 5, refresh 6, select 65536 + id")
 def _(t):
-    m = t.serve("drivetek-connect", "manager.sock", manager(b"\x00"))
+    m = t.serve("drivetek-connect-client", "manager.sock", manager(b"\x00"))
     for a in ("exit-none", "exit-refresh", "exit:11"):
-        code, _, err = t.run("action", a, "drivetek-connect")
+        code, _, err = t.run("action", a, "drivetek-connect-client")
         assert code == 0, (a, code, err)
     assert m.requests == [(b"A", 5), (b"A", 6), (b"A", 65536 + 11)], m.requests
-
-
-@case("stock client refuses exit-node actions")
-def _(t):
-    m = t.serve("pangolin-client", "manager.sock", manager(b"\x00"))
-    for a in ("exit-none", "exit-refresh", "exit:11"):
-        assert t.run("action", a, "pangolin-client")[0] == 5, a
-    assert m.requests == [], m.requests
 
 
 @case("usage errors")
 def _(t):
     for args in [(), ("status", "nope"), ("status", "auto", "x"), ("action", "connect"),
-                 ("action", "reboot", "drivetek-connect"), ("action", "show", "../etc"), ("frob",),
-                 ("action", "exit:", "drivetek-connect"), ("action", "exit:0", "drivetek-connect"),
-                 ("action", "exit:-1", "drivetek-connect"), ("action", "exit:1x", "drivetek-connect"),
-                 ("action", "exit:\u0661", "drivetek-connect"), ("action", "exit:99999999999", "drivetek-connect")]:
+                 ("action", "reboot", "drivetek-connect-client"), ("action", "show", "../etc"), ("frob",),
+                 ("action", "exit:", "drivetek-connect-client"), ("action", "exit:0", "drivetek-connect-client"),
+                 ("action", "exit:-1", "drivetek-connect-client"), ("action", "exit:1x", "drivetek-connect-client"),
+                 ("action", "exit:\u0661", "drivetek-connect-client"), ("action", "exit:99999999999", "drivetek-connect-client")]:
         code, _, err = t.run(*args)
         assert code == 2 and err.startswith("usage:"), (args, code, err)
 

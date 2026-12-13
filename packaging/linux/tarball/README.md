@@ -1,8 +1,9 @@
-# Pangolin client for Linux
+# Drivetek Connect for Linux
 
-This archive is for distributions without a Pangolin package (Gentoo, Void,
-Alpine, Slackware, ...). On Debian, Ubuntu, Fedora, openSUSE or Arch, install
-the deb, rpm or Arch package instead: those update themselves from the app.
+This archive is for distributions without a Drivetek Connect package (Gentoo,
+Void, Alpine, Slackware, ...). On Debian, Ubuntu, Fedora, openSUSE or Arch,
+install the deb, rpm or Arch package instead: those update themselves from the
+app.
 
 ## Requirements
 
@@ -11,21 +12,25 @@ the deb, rpm or Arch package instead: those update themselves from the app.
 - GTK 3 and WebKitGTK 4.1 (Gentoo: `net-libs/webkit-gtk:4.1`; Void:
   `libwebkit2gtk41`)
 - systemd or OpenRC to run the background service, or start
-  `pangolin-client --daemon` as root yourself
+  `drivetek-connect-client --daemon` as root yourself
 
 ## Install
 
-    tar xzf pangolin-client-<arch>-<version>.tar.gz
-    cd pangolin-client-<arch>-<version>
+    tar xzf drivetek-connect-client-<arch>-<version>.tar.gz
+    cd drivetek-connect-client-<arch>-<version>
     sudo ./install.sh
 
 This installs to `/usr/local` (set `PREFIX` to change it) and starts the
-background service. Open Pangolin from your applications menu. On GNOME, log
-out and back in, then run `gnome-extensions enable pangolin@pangolin.net` to
-show Pangolin in the top bar.
+background service. Open Drivetek Connect from your applications menu. On
+GNOME, log out and back in, then run
+`gnome-extensions enable drivetek-connect@drivetek.sa` to show Drivetek
+Connect in the top bar.
 
 Run `./install.sh --help` for the options, including `DESTDIR` for building a
 distribution package from this archive.
+
+Versions before 1.5 were named `drivetek-connect`. Installing this one over
+such a copy removes the old files and service and keeps your sign-ins.
 
 ## Update
 
@@ -35,20 +40,20 @@ the files and restarts the service, keeping your sign-ins.
 
 ## Uninstall
 
-    sudo /usr/local/lib/pangolin-client/uninstall.sh
+    sudo /usr/local/lib/drivetek-connect-client/uninstall.sh
 
-Your sign-ins and logs stay in `/var/lib/pangolin-client` and
-`/var/log/pangolin-client`; delete those too to remove them.
+Your sign-ins and logs stay in `/var/lib/drivetek-connect-client` and
+`/var/log/drivetek-connect-client`; delete those too to remove them.
 
 ## What's inside
 
 | File | Installed to |
 | --- | --- |
-| `bin/pangolin-client` | `$PREFIX/bin/` |
-| `share/applications/pangolin-client.desktop` | `$PREFIX/share/applications/` |
-| `share/icons/hicolor/256x256/apps/pangolin-client.png` | `$PREFIX/share/icons/hicolor/256x256/apps/` |
-| `share/gnome-shell/extensions/pangolin@pangolin.net/` | `$PREFIX/share/gnome-shell/extensions/` |
-| `share/polkit-1/actions/net.pangolin.client.policy` | `/usr/share/polkit-1/actions/` |
-| `etc/xdg/autostart/pangolin-client-autostart.desktop` | `/etc/xdg/autostart/` |
-| `lib/systemd/system/pangolin-client.service` | `/etc/systemd/system/` (systemd) |
-| `etc/init.d/pangolin-client` | `/etc/init.d/` (OpenRC) |
+| `bin/drivetek-connect-client` | `$PREFIX/bin/` |
+| `share/applications/drivetek-connect-client.desktop` | `$PREFIX/share/applications/` |
+| `share/icons/hicolor/256x256/apps/drivetek-connect-client.png` | `$PREFIX/share/icons/hicolor/256x256/apps/` |
+| `share/gnome-shell/extensions/drivetek-connect@drivetek.sa/` | `$PREFIX/share/gnome-shell/extensions/` |
+| `share/polkit-1/actions/sa.drivetek.connect.policy` | `/usr/share/polkit-1/actions/` |
+| `etc/xdg/autostart/drivetek-connect-client-autostart.desktop` | `/etc/xdg/autostart/` |
+| `lib/systemd/system/drivetek-connect-client.service` | `/etc/systemd/system/` (systemd) |
+| `etc/init.d/drivetek-connect-client` | `/etc/init.d/` (OpenRC) |

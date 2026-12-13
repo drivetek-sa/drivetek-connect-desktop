@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs the Pangolin client from the release's tar.gz, for distributions
+# Installs Drivetek Connect from the release's tar.gz, for distributions
 # without a deb, rpm or Arch package (Gentoo, Void, Alpine, ...). Installs the
 # same files as the packages, plus an OpenRC service where systemd isn't the
 # init system, then starts the background service.
@@ -15,15 +15,21 @@
 #            Doesn't touch the running system.
 #
 # Installing also leaves a copy of this script as
-# $PREFIX/lib/drivetek-connect/uninstall.sh, which removes everything again.
-# Saved sign-ins and logs stay; delete /var/lib/drivetek-connect and
-# /var/log/drivetek-connect too to remove them.
+# $PREFIX/lib/drivetek-connect-client/uninstall.sh, which removes everything
+# again. Saved sign-ins and logs stay; delete /var/lib/drivetek-connect-client
+# and /var/log/drivetek-connect-client too to remove them.
+#
+# Before 1.5 everything was named drivetek-connect (the CLI's name now).
+# Installing over such a copy removes its files and service first; the
+# daemon moves its saved sign-ins and settings on its first start.
 
 set -eu
 
 PREFIX=${PREFIX:-/usr/local}
 DESTDIR=${DESTDIR:-}
-NAME=drivetek-connect
+NAME=drivetek-connect-client
+# The name before 1.5.
+LEGACY_NAME=drivetek-connect
 EXTENSION_UUID=drivetek-connect@drivetek.sa
 
 BIN=$PREFIX/bin/$NAME
@@ -75,6 +81,36 @@ uninstall() {
         systemctl daemon-reload >/dev/null 2>&1 || true
     fi
     say "Drivetek Connect was removed. Saved sign-ins and logs are still in /var/lib/$NAME and /var/log/$NAME."
+}
+
+# remove_legacy removes a copy installed from a tar.gz before 1.5, when
+# everything was named drivetek-connect, keeping its saved data for the new
+# daemon to move. Its uninstall.sh marks such a copy; the binary must be the
+# old app's, not the CLI that has the name now.
+remove_legacy() {
+    legacy_lib=$PREFIX/lib/$LEGACY_NAME
+    [ -e "$DESTDIR$legacy_lib/uninstall.sh" ] || return 0
+    legacy_bin=$PREFIX/bin/$LEGACY_NAME
+    legacy_unit=/etc/systemd/system/$LEGACY_NAME.service
+    legacy_openrc=/etc/init.d/$LEGACY_NAME
+    if [ -z "$DESTDIR" ]; then
+        if [ -d /run/systemd/system ] && [ -e "$legacy_unit" ]; then
+            systemctl disable --now "$LEGACY_NAME.service" >/dev/null 2>&1 || true
+        fi
+        if [ -e "$legacy_openrc" ] && command -v rc-service >/dev/null 2>&1; then
+            rc-service "$LEGACY_NAME" stop >/dev/null 2>&1 || true
+            rc-update del "$LEGACY_NAME" >/dev/null 2>&1 || true
+        fi
+    fi
+    if [ -f "$DESTDIR$legacy_bin" ] && grep -q -- '--uninstall-cleanup' "$DESTDIR$legacy_bin"; then
+        rm -f "$DESTDIR$legacy_bin"
+    fi
+    rm -f "$DESTDIR$APPLICATIONS/$LEGACY_NAME.desktop" \
+        "$DESTDIR$PREFIX/share/icons/hicolor/256x256/apps/$LEGACY_NAME.png" \
+        "$DESTDIR/etc/xdg/autostart/$LEGACY_NAME-autostart.desktop" \
+        "$DESTDIR$legacy_unit" "$DESTDIR$legacy_openrc"
+    rm -rf "$DESTDIR$legacy_lib"
+    say "Removed the copy installed before 1.5 ($LEGACY_NAME); its saved sign-ins move to $NAME."
 }
 
 install_files() {
@@ -162,6 +198,7 @@ main() {
     init=$(detect_init)
     upgrade=0
     [ -e "$DESTDIR$BIN" ] && upgrade=1
+    remove_legacy
     install_files "$init"
     say "Installed Drivetek Connect to $PREFIX (service: $init)."
     [ -n "$DESTDIR" ] && return

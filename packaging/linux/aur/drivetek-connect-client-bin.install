@@ -1,0 +1,19 @@
+post_install() {
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable --now drivetek-connect-client.service >/dev/null 2>&1 || true
+  fi
+  echo "On GNOME, log out and back in, then enable the top bar button with:"
+  echo "  gnome-extensions enable drivetek-connect@drivetek.sa"
+}
+
+post_upgrade() {
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl try-restart drivetek-connect-client.service >/dev/null 2>&1 || true
+}
+
+pre_remove() {
+  systemctl disable --now drivetek-connect-client.service >/dev/null 2>&1 || true
+  # Removes the DNS block page CA from the trust store and browser policies.
+  /usr/bin/drivetek-connect-client --uninstall-cleanup >/dev/null 2>&1 || true
+}

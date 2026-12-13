@@ -1,11 +1,11 @@
 # Drivetek Connect for the Omarchy bar
 
-A bar widget for the desktop client that is already running: Drivetek Connect,
-or the stock Pangolin client it is a rebrand of. It shows the tunnel's state,
+A bar widget for the Drivetek Connect desktop client that is already running.
+It shows the tunnel's state,
 address, DNS, routes and every site with how it is reached (local, direct or
 relay) and its latency, and it can connect, disconnect and open the app.
 
-It holds no session and no credentials, and runs no `pangolin` CLI. Everything
+It holds no session and no credentials, and runs no CLI. Everything
 goes through the two sockets the client's daemon already serves:
 
 | | Socket | What the widget does there |
@@ -13,15 +13,13 @@ goes through the two sockets the client's daemon already serves:
 | read | `/run/<client>/olm.sock` (mode 666) | `GET /status`, OLM's own status endpoint |
 | act | `/run/<client>/manager.sock` (mode 666) | `A` + a little-endian uint32 UI action, which the daemon hands to *your* running UI (it checks the caller with `SO_PEERCRED`) |
 
-`<client>` is `drivetek-connect` or `pangolin-client`. With `client` set to
-`auto` (the default) a live tunnel wins, then a running Drivetek Connect
-daemon, then a running Pangolin daemon.
+`<client>` is `drivetek-connect-client`, or `drivetek-connect` for a copy
+from before 1.5, when the app had that name. With `client` set to `auto` (the
+default) a live tunnel wins, then a running daemon, the current name first.
 
-UI actions: 2 opens the window (both clients); 3 connects and 4 disconnects,
-through the same code path as the tray's switch (Drivetek Connect only; the
-stock client has no such actions, so the widget offers only "Open Pangolin"
-there). If no UI is running for you, the widget starts the app and repeats the
-action once.
+UI actions: 2 opens the window; 3 connects and 4 disconnects, through the same
+code path as the tray's switch. If no UI is running for you, the widget starts
+the app and repeats the action once.
 
 ## Install
 
@@ -39,18 +37,17 @@ Needs `python3` (standard library only) and a running client daemon.
 ## Exit nodes
 
 Like the tray's Exit Node menu: *None* or one of the organization's exit nodes
-(Pangolin's gateway-mode site resources), applied at once while connected and
+(gateway-mode site resources), applied at once while connected and
 saved for the next connect. The widget can't see the tray's state, so the
 client's UI writes the exit-node part of it to
-`$XDG_RUNTIME_DIR/drivetek-connect/exit-nodes.json` (mode 600) whenever it
-changes. Selecting is a UI action: 5 none, 6 reload the list (sent when the
-panel opens), 65536 + the resource ID to select one. Needs Drivetek Connect
-0.19.0.4 or later; older builds and the stock client write no state, so the
-section stays hidden.
+`$XDG_RUNTIME_DIR/<client>/exit-nodes.json` (mode 600) whenever it changes.
+Selecting is a UI action: 5 none, 6 reload the list (sent when the panel
+opens), 65536 + the resource ID to select one. Needs Drivetek Connect
+0.19.0.4 or later; older builds write no state, so the section stays hidden.
 
 ## Drop
 
-A Taildrop stand-in over Pangolin: `pgdrop` (homelab repo, `pangolin/drop/`)
+A Taildrop stand-in: `pgdrop` (the homelab repo's Drop server and tool)
 keeps an inbox per device on a private resource and a background receiver that
 collects this device's inbox into `~/Downloads`. `bin/dtc-drop` wraps it. The
 section lists the other devices, each with a send button (the desktop file
@@ -60,7 +57,8 @@ arrivals here (click to open) and a button for the download folder. Hidden when
 
 Drivetek Connect 0.19.2.2 and later have Drop built in (`DRIVETEK.md`, Drop),
 so the section can move off pgdrop: the app writes
-`$XDG_RUNTIME_DIR/drivetek-connect/drop.json` (mode 600), the shape of
+`$XDG_RUNTIME_DIR/drivetek-connect-client/drop.json` (mode 600; before 1.5
+`$XDG_RUNTIME_DIR/drivetek-connect/drop.json`), the shape of
 `pgdrop status` (`device`, `url`, `dir`, `inboxes` with `name`/`waiting`/`me`,
 `received` newest first, `error`) plus `enabled`, `available` (on, connected,
 and the org has a drop server) and `sending` (sends in progress). UI actions:
@@ -75,7 +73,7 @@ inbox). The widget doesn't use these yet; `dtc-drop` keeps working.
   `exitNode <id|none>`, `send <inbox>`.
 
 Settings: `refreshIntervalSec` (5–600, default 10; 2 s while an action is
-waiting), `client` (`auto`, `drivetek-connect`, `pangolin-client`) and
+waiting), `client` (`auto`, `drivetek-connect-client`, `drivetek-connect`) and
 `brandColor` (teal fold on the D while connected).
 
 ## Tests

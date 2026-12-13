@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -26,7 +25,9 @@ func sessionAutoDownloadUpdates(uid uint32) (bool, error) {
 	return config.AutoDownloadUpdatesEnabledWithUserConfig(data), err
 }
 
-// readUserConfig reads uid's config file, ~/.config/drivetek-connect/pangolin.json.
+// readUserConfig reads uid's config file,
+// ~/.config/drivetek-connect-client/drivetek-connect.json (see
+// config.UserConfigFileFor).
 // The daemon runs as root and the user controls the file, so it must be a
 // regular file the user owns: a symlink, FIFO or device is refused.
 func readUserConfig(uid uint32) ([]byte, error) {
@@ -34,7 +35,7 @@ func readUserConfig(uid uint32) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(config.UserDataDirFor(u.HomeDir), config.ConfigFileName)
+	path := config.UserConfigFileFor(u.HomeDir)
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) {

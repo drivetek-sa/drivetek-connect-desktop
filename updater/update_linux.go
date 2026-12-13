@@ -29,7 +29,7 @@ import (
 //
 // Every download is staged first (see staged_linux.go), as on Windows: with
 // automatic downloads on, the daemon stages updates in the background and
-// installs them when Pangolin quits or launches, or when the daemon starts.
+// installs them when Drivetek Connect quits or launches, or when the daemon starts.
 
 const (
 	maxManifestSize = 512 * 1024
@@ -109,8 +109,8 @@ func ManualUpdate() (instructions, command string) {
 	case formatDeb, formatRPM, formatArch:
 		return "", ""
 	case formatAUR:
-		return "Drivetek Connect was installed from the AUR. Update the drivetek-connect-bin package with your AUR helper, for example:",
-			"yay -Syu drivetek-connect-bin"
+		return "Drivetek Connect was installed from the AUR. Update the drivetek-connect-client-bin package with your AUR helper, for example:",
+			"yay -Syu drivetek-connect-client-bin"
 	default:
 		return "This copy of Drivetek Connect wasn't installed from a package. Download the new version from:",
 			"https://github.com/t1nk333r/drivetek-connect-desktop/releases/latest"
@@ -132,7 +132,7 @@ var updateInProgress atomic.Bool
 // downloaded in the background is installed instead of downloading again.
 // userToken is non-zero when the requesting user may install updates; a
 // staged update may be installed by anyone, as it would be when they quit
-// Pangolin. Progress, and any error, arrive on the returned channel.
+// Drivetek Connect. Progress, and any error, arrive on the returned channel.
 func DownloadVerifyAndExecute(userToken uintptr, useStaged bool) chan DownloadProgress {
 	progress := make(chan DownloadProgress, 128)
 	progress <- DownloadProgress{Activity: "Initializing"}
@@ -316,7 +316,7 @@ func install(path string) error {
 	if packageFormat() == formatArch {
 		waitForPacmanLock()
 	}
-	unit := "drivetek-connect-update-" + strconv.FormatInt(time.Now().Unix(), 10)
+	unit := "drivetek-connect-client-update-" + strconv.FormatInt(time.Now().Unix(), 10)
 	args := append([]string{
 		"--unit=" + unit, "--collect", "--wait", "--quiet",
 		"--description=Drivetek Connect client update",
@@ -379,7 +379,11 @@ func installCommand(path string) ([]string, error) {
 	case formatArch:
 		// pacman accepts the unsigned package under its default
 		// LocalFileSigLevel; its hash was checked against the signed manifest.
-		return []string{"pacman", "-U", "--noconfirm", path}, nil
+		// --ask=4 answers yes to removing a conflicting package, which
+		// --noconfirm answers no to: the package conflicts with its own
+		// name before 1.5 (drivetek-connect), which a copy that came from
+		// 1.4 may still be installed under.
+		return []string{"pacman", "-U", "--noconfirm", "--ask=4", path}, nil
 	}
 	return nil, errors.New("this copy of Drivetek Connect can't install updates itself")
 }

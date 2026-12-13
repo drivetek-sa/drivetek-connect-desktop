@@ -4,17 +4,21 @@ name: Drivetek release
 # moves the auto-update channel to it.
 #
 # Push a tag named dtc-X.Y: the Drivetek Connect version all the Drivetek apps
-# share and release together (dtc-1.0, dtc-1.1...). The upstream Pangolin
-# client release the branch is rebased on is in UPSTREAM_VERSION and shows
+# share and release together (dtc-1.0, dtc-1.1...). The upstream client
+# release the branch is rebased on is in UPSTREAM_VERSION and shows
 # beside it ("1.0 - 0.19.2"). The updater compares dot-separated integers, so
 # 1.1 updates 1.0 (and 1.0 updated the old 0.19.2.N versions).
 #
 # The workflow:
 #   1. vets and tests the code;
-#   2. builds the Linux packages (deb, rpm, Arch, tar.gz; amd64 and arm64) and
-#      the Windows MSI (signed with Authenticode only if a certificate is set);
+#   2. builds the Linux packages (deb, rpm, Arch, tar.gz; amd64 and arm64),
+#      plus the Arch bridge package for copies from before 1.5
+#      (packaging/linux/arch-bridge/README.md), and the Windows MSI (signed
+#      with Authenticode only if a certificate is set);
 #   3. makes the update manifests (BLAKE2b-256 of every package, pointing at
-#      the release assets) and signs them with the Drivetek signify key;
+#      the release assets; the Linux one also under the pre-1.5 package name,
+#      see scripts/generate-linux-manifest.sh) and signs them with the
+#      Drivetek signify key;
 #   4. publishes a GitHub release with the packages and manifests;
 #   5. publishes the manifests to the gh-pages branch, which GitHub Pages serves
 #      at https://t1nk333r.github.io/drivetek-connect-desktop/. The apps read
@@ -26,7 +30,8 @@ name: Drivetek release
 #
 # Secrets:
 # - UPDATE_SIGNING_KEY (required): the signify secret key, the contents of
-#   ~/.config/drivetek-connect/update-signify.sec on luna. Its public key is
+#   update-signify.sec in ~/.config/drivetek-connect on luna (not moved by
+#   the app's 1.5 migration, which takes only its own files). Its public key is
 #   releasePublicKeyBase64 in updater/constants.go.
 # - WINDOWS_SIGNING_PFX_B64 and WINDOWS_SIGNING_PFX_PASSWORD (optional): a code
 #   signing certificate as base64 PFX. Without them the exe and MSI are
@@ -166,6 +171,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}
+          # drivetek-connect-client-* and the Arch bridge, drivetek-connect-<arch>-*.
           path: |
             build/drivetek-connect-*.deb
             build/drivetek-connect-*.rpm
@@ -288,7 +294,7 @@ jobs:
         run: |
           $msi = "build/drivetek-connect-amd64-$env:VERSION.msi"
           # MSI versions have three parts: 1.0 is 1.0.0.
-          wix build -arch x64 -ext WixToolset.Util.wixext -d "Version=$env:VERSION.0" -d BuildDir=build -d ProjectDir=. -o $msi pangolin.wxs
+          wix build -arch x64 -ext WixToolset.Util.wixext -d "Version=$env:VERSION.0" -d BuildDir=build -d ProjectDir=. -o $msi drivetek-connect.wxs
           if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
           "MSI=$msi" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
@@ -379,7 +385,7 @@ jobs:
           {
             printf '{\n  "latestVersion": "%s",\n  "sha256": {\n' "$VERSION"
             first=1
-            for f in build/drivetek-connect-*.deb build/drivetek-connect-*.rpm build/drivetek-connect-*.pkg.tar.zst build/drivetek-connect-*.tar.gz; do
+            for f in build/drivetek-connect-client-*.deb build/drivetek-connect-client-*.rpm build/drivetek-connect-client-*.pkg.tar.zst build/drivetek-connect-client-*.tar.gz; do
               [ $first -eq 1 ] || printf ',\n'
               first=0
               printf '    "%s": "%s"' "$(basename "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"
@@ -396,10 +402,10 @@ jobs:
           make_latest: ${{ env.PUBLISH_CHANNEL == 'true' }}
           fail_on_unmatched_files: true
           body: |
-            Drivetek Connect ${{ env.VERSION }} for Windows and Linux, built on Pangolin client ${{ env.UPSTREAM_VERSION }}. ${{ env.VERSION }} is the Drivetek version all the Drivetek Connect apps share and release together; ${{ env.UPSTREAM_VERSION }} is the upstream release this one is rebased on.
+            Drivetek Connect ${{ env.VERSION }} for Windows and Linux, built on upstream client release ${{ env.UPSTREAM_VERSION }}. ${{ env.VERSION }} is the Drivetek version all the Drivetek Connect apps share and release together; ${{ env.UPSTREAM_VERSION }} is the upstream release this one is rebased on.
 
             - Windows 10+: `drivetek-connect-amd64-${{ env.VERSION }}.msi`
-            - Debian/Ubuntu: `.deb`; Fedora/openSUSE: `.rpm`; Arch: `.pkg.tar.zst`; others: `.tar.gz` with `install.sh`
+            - Debian/Ubuntu: `drivetek-connect-client-*.deb`; Fedora/openSUSE: `.rpm`; Arch: `drivetek-connect-client-*.pkg.tar.zst`; others: `.tar.gz` with `install.sh`. (`drivetek-connect-<arch>-*.pkg.tar.zst` only moves Arch copies from before 1.5 to the new package name.)
             - Or: `curl -fsSL https://t1nk333r.github.io/drivetek-connect-desktop/get-linux.sh | sh`
 
             Installed copies update themselves from the signed manifests. Source: AGPL-3.0, this repository.

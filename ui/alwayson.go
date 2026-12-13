@@ -21,7 +21,7 @@ const (
 var quietRepeatedConnectErrors atomic.Bool
 
 // alwaysOnEnabled reports this user's Always-On. The manager holds it (and on
-// Linux saves it, and `drivetek-connect --keepalive` can change it from a
+// Linux saves it, and `drivetek-connect-client --keepalive` can change it from a
 // shell), so it is asked each time; the last known value covers a lost
 // manager connection.
 func alwaysOnEnabled() bool {
@@ -47,7 +47,7 @@ func setAlwaysOn(enabled bool) {
 
 // handleAlwaysOnStopped runs when the tunnel reaches Stopped. Only the user
 // turns Always-On off (Disconnect, Quit, signing out, or
-// `drivetek-connect --keepalive pause`); a tunnel that stops for any other
+// `drivetek-connect-client --keepalive pause`); a tunnel that stops for any other
 // reason is reconnected while it is on. A lost tunnel reconnects at once; one
 // stopped by an error is left to the daemon's keepalive, which retries with a
 // growing delay (Linux).

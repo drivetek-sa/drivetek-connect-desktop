@@ -27,7 +27,12 @@ func setPlatformOptions(opts *application.Options) {
 	}
 	opts.Linux = application.LinuxOptions{
 		DisableQuitOnLastWindowClosed: true,
-		ProgramName:                   "drivetek-connect",
+		// The X11 WM_CLASS instance, matched by the desktop entry's
+		// StartupWMClass, the GNOME Shell extension and users' window rules.
+		// It kept its pre-1.5 name: a running GNOME Shell keeps the old
+		// extension code until the user signs out, and that code finds the
+		// popup by this name.
+		ProgramName: "drivetek-connect",
 	}
 }
 

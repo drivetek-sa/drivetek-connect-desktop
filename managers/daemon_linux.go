@@ -40,7 +40,7 @@ const (
 	// daemonRequestUpdateStatus asks whether an update is being installed, for
 	// a UI told attachUpdating. Reply: 0 ready, 1 still installing.
 	daemonRequestUpdateStatus byte = 'Q'
-	// daemonRequestKeepAlive serves `drivetek-connect --keepalive`. It is
+	// daemonRequestKeepAlive serves `drivetek-connect-client --keepalive`. It is
 	// followed by a uint32 UID and an operation byte (keepalive_linux.go);
 	// the UID rule is daemonRequestCLISecrets's.
 	daemonRequestKeepAlive byte = 'K'
@@ -386,7 +386,7 @@ func launchUIForUser(uid uint32) error {
 		return err
 	}
 	out, err := exec.Command("systemd-run", "--user", "--machine="+u.Username+"@.host",
-		"--collect", "--quiet", "--unit=drivetek-connect-ui-"+strconv.FormatInt(time.Now().UnixMilli(), 10),
+		"--collect", "--quiet", "--unit=drivetek-connect-client-ui-"+strconv.FormatInt(time.Now().UnixMilli(), 10),
 		"--setenv="+KeepAliveLaunchEnv+"=1", exe).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, out)

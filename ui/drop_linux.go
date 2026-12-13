@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
 )
 
 // downloadsDir is the XDG download folder (XDG_DOWNLOAD_DIR in
@@ -52,13 +54,8 @@ func xdgUserDir(file, key, home string) string {
 	return ""
 }
 
-// dropStateDir holds Drop's arrival history: $XDG_STATE_HOME/drivetek-connect,
-// else ~/.local/state/drivetek-connect.
+// dropStateDir holds Drop's arrival history: config.UserStateDir(), normally
+// ~/.local/state/drivetek-connect-client.
 func dropStateDir() string {
-	state := os.Getenv("XDG_STATE_HOME")
-	if state == "" {
-		home, _ := os.UserHomeDir()
-		state = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(state, "drivetek-connect")
+	return config.UserStateDir()
 }

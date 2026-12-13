@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "t1nk33r",
   "license": "MIT",
-  "description": "Drivetek Connect (or stock Pangolin client) status in the bar: tunnel address, sites with latency and path, routes and DNS, read from the running client's local OLM socket; connect, disconnect and open the app through its daemon.",
+  "description": "Drivetek Connect status in the bar: tunnel address, sites with latency and path, routes and DNS, read from the running client's local OLM socket; connect, disconnect and open the app through its daemon.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,11 +14,10 @@
   },
   "barWidget": {
     "displayName": "Drivetek Connect",
-    "description": "Tunnel state, sites and routes from the running Drivetek Connect or Pangolin desktop client; connect, disconnect and open its window.",
+    "description": "Tunnel state, sites and routes from the running Drivetek Connect desktop client; connect, disconnect and open its window.",
     "category": "Network",
     "aliases": [
       "drivetek",
-      "pangolin",
       "vpn",
       "tunnel"
     ],
@@ -43,7 +42,7 @@
         "key": "client",
         "type": "string",
         "label": "Client",
-        "description": "auto, drivetek-connect or pangolin-client. auto prefers a live tunnel, then Drivetek Connect.",
+        "description": "auto, drivetek-connect-client, or drivetek-connect for a copy from before 1.5. auto prefers a live tunnel, then the current name.",
         "defaultValue": "auto"
       },
       {

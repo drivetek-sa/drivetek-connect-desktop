@@ -2,13 +2,15 @@
 
 # Variables
 BINARY_NAME=DrivetekConnect
-MANIFEST=pangolin.manifest
+MANIFEST=drivetek-connect.manifest
 BUILD_DIR=build
 RSRC_SYSO=rsrc.syso
 FRONTEND_DIR=ui/frontend
 GOOS=windows
 GOARCH=amd64
-LINUX_BINARY_NAME=drivetek-connect
+LINUX_BINARY_NAME=drivetek-connect-client
+# The Linux package before 1.5; the Arch bridge package keeps the name.
+LEGACY_LINUX_PACKAGE=drivetek-connect
 LINUX_GOARCH ?= $(shell go env GOHOSTARCH)
 PREFIX ?= /usr/local
 LINUX_PKG_DIR=packaging/linux
@@ -16,7 +18,7 @@ GNOME_EXTENSION_UUID=drivetek-connect@drivetek.sa
 VERSION ?= dev
 NFPM ?= nfpm
 OLM_VERSION := $(shell go list -m -f '{{.Version}}' github.com/fosrl/olm | sed 's/^v//')
-# The Pangolin client release this branch is rebased on; set it when taking an upstream release.
+# The upstream client release this branch is rebased on; set it when taking an upstream release.
 UPSTREAM_VERSION := $(shell cat UPSTREAM_VERSION)
 VERSION_LDFLAGS = -X github.com/t1nk333r/drivetek-connect-desktop/version.Number=$(VERSION) -X github.com/t1nk333r/drivetek-connect-desktop/version.Upstream=$(UPSTREAM_VERSION) -X github.com/t1nk333r/drivetek-connect-desktop/version.OlmVersionOverride=$(OLM_VERSION)
 
@@ -46,9 +48,10 @@ build-linux: frontend
 	@echo "Build complete: $(BUILD_DIR)/$(LINUX_BINARY_NAME)"
 
 # Build the deb, rpm and Arch packages from the Linux binary with nfpm
-# (https://nfpm.goreleaser.com), as build/drivetek-connect-<arch>-<version>.*,
+# (https://nfpm.goreleaser.com), as build/drivetek-connect-client-<arch>-<version>.*,
 # and the tar.gz below. The in-app updater looks for the package names in the
-# release manifest.
+# release manifest. It also builds the Arch bridge package
+# for copies from before 1.5 (packaging/linux/arch-bridge/README.md).
 package-linux: check-release-version build-linux package-linux-tarball
 	@for fmt in deb rpm archlinux; do \
 		case $$fmt in deb) ext=deb;; rpm) ext=rpm;; archlinux) ext=pkg.tar.zst;; esac; \
@@ -56,8 +59,12 @@ package-linux: check-release-version build-linux package-linux-tarball
 		VERSION=$(VERSION) GOARCH=$(LINUX_GOARCH) BINARY=$(BUILD_DIR)/$(LINUX_BINARY_NAME) \
 			$(NFPM) pkg -f $(LINUX_PKG_DIR)/nfpm.yaml -p $$fmt -t $$out || exit 1; \
 	done
+	VERSION=$(VERSION) GOARCH=$(LINUX_GOARCH) BINARY=$(BUILD_DIR)/$(LINUX_BINARY_NAME) \
+		REAL_PACKAGE=$(BUILD_DIR)/$(LINUX_BINARY_NAME)-$(LINUX_GOARCH)-$(VERSION).pkg.tar.zst \
+		$(NFPM) pkg -f $(LINUX_PKG_DIR)/arch-bridge/nfpm.yaml -p archlinux \
+		-t $(BUILD_DIR)/$(LEGACY_LINUX_PACKAGE)-$(LINUX_GOARCH)-$(VERSION).pkg.tar.zst
 
-# Build build/drivetek-connect-<arch>-<version>.tar.gz for distributions with
+# Build build/drivetek-connect-client-<arch>-<version>.tar.gz for distributions with
 # no package (Gentoo, Void, ...): the binary and everything the packages
 # install, laid out as in the packages, plus the OpenRC service and an
 # install.sh that puts them in place (packaging/linux/tarball/).
@@ -68,13 +75,13 @@ package-linux-tarball: check-release-version build-linux
 	install -Dm755 $(BUILD_DIR)/$(LINUX_BINARY_NAME) $$dir/bin/$(LINUX_BINARY_NAME) && \
 	install -Dm755 -t $$dir $(LINUX_PKG_DIR)/tarball/install.sh && \
 	install -Dm644 -t $$dir $(LINUX_PKG_DIR)/tarball/README.md LICENSE && \
-	install -Dm644 -t $$dir/share/applications $(LINUX_PKG_DIR)/drivetek-connect.desktop && \
-	install -Dm644 -t $$dir/share/icons/hicolor/256x256/apps $(LINUX_PKG_DIR)/drivetek-connect.png && \
+	install -Dm644 -t $$dir/share/applications $(LINUX_PKG_DIR)/drivetek-connect-client.desktop && \
+	install -Dm644 -t $$dir/share/icons/hicolor/256x256/apps $(LINUX_PKG_DIR)/drivetek-connect-client.png && \
 	install -Dm644 -t $$dir/share/gnome-shell/extensions/$(GNOME_EXTENSION_UUID) $(LINUX_PKG_DIR)/gnome-shell-extension/$(GNOME_EXTENSION_UUID)/* && \
 	install -Dm644 -t $$dir/share/polkit-1/actions $(LINUX_PKG_DIR)/sa.drivetek.connect.policy && \
-	install -Dm644 -t $$dir/etc/xdg/autostart $(LINUX_PKG_DIR)/drivetek-connect-autostart.desktop && \
-	install -Dm644 -t $$dir/lib/systemd/system $(LINUX_PKG_DIR)/drivetek-connect.service && \
-	install -Dm755 -t $$dir/etc/init.d $(LINUX_PKG_DIR)/openrc/drivetek-connect && \
+	install -Dm644 -t $$dir/etc/xdg/autostart $(LINUX_PKG_DIR)/drivetek-connect-client-autostart.desktop && \
+	install -Dm644 -t $$dir/lib/systemd/system $(LINUX_PKG_DIR)/drivetek-connect-client.service && \
+	install -Dm755 -t $$dir/etc/init.d $(LINUX_PKG_DIR)/openrc/drivetek-connect-client && \
 	tar -C $$root --sort=name --owner=0 --group=0 --numeric-owner -czf $(BUILD_DIR)/$$name.tar.gz $$name && \
 	rm -rf $$root && \
 	echo "Archive: $(BUILD_DIR)/$$name.tar.gz"
@@ -88,24 +95,24 @@ check-release-version:
 # "gnome-extensions enable drivetek-connect@drivetek.sa" after logging back in).
 # Packages (deb, rpm, AUR) replace this.
 # Run "make build-linux" first, then "sudo make install-linux" and
-# "sudo systemctl enable --now drivetek-connect".
+# "sudo systemctl enable --now drivetek-connect-client".
 install-linux:
 	install -Dm755 $(BUILD_DIR)/$(LINUX_BINARY_NAME) $(DESTDIR)$(PREFIX)/bin/$(LINUX_BINARY_NAME)
 	install -d $(DESTDIR)/etc/systemd/system
-	sed 's|/usr/bin/$(LINUX_BINARY_NAME)|$(PREFIX)/bin/$(LINUX_BINARY_NAME)|' $(LINUX_PKG_DIR)/drivetek-connect.service > $(DESTDIR)/etc/systemd/system/drivetek-connect.service
-	install -Dm644 $(LINUX_PKG_DIR)/drivetek-connect.desktop $(DESTDIR)$(PREFIX)/share/applications/drivetek-connect.desktop
-	install -Dm644 $(LINUX_PKG_DIR)/drivetek-connect-autostart.desktop $(DESTDIR)/etc/xdg/autostart/drivetek-connect-autostart.desktop
-	install -Dm644 $(LINUX_PKG_DIR)/drivetek-connect.png $(DESTDIR)$(PREFIX)/share/icons/hicolor/256x256/apps/drivetek-connect.png
+	sed 's|/usr/bin/$(LINUX_BINARY_NAME)|$(PREFIX)/bin/$(LINUX_BINARY_NAME)|' $(LINUX_PKG_DIR)/drivetek-connect-client.service > $(DESTDIR)/etc/systemd/system/drivetek-connect-client.service
+	install -Dm644 $(LINUX_PKG_DIR)/drivetek-connect-client.desktop $(DESTDIR)$(PREFIX)/share/applications/drivetek-connect-client.desktop
+	install -Dm644 $(LINUX_PKG_DIR)/drivetek-connect-client-autostart.desktop $(DESTDIR)/etc/xdg/autostart/drivetek-connect-client-autostart.desktop
+	install -Dm644 $(LINUX_PKG_DIR)/drivetek-connect-client.png $(DESTDIR)$(PREFIX)/share/icons/hicolor/256x256/apps/drivetek-connect-client.png
 	install -Dm644 $(LINUX_PKG_DIR)/sa.drivetek.connect.policy $(DESTDIR)/usr/share/polkit-1/actions/sa.drivetek.connect.policy
 	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/gnome-shell/extensions/$(GNOME_EXTENSION_UUID) $(LINUX_PKG_DIR)/gnome-shell-extension/$(GNOME_EXTENSION_UUID)/*
 	-systemctl daemon-reload
 
 uninstall-linux:
-	-systemctl disable --now drivetek-connect
+	-systemctl disable --now drivetek-connect-client
 	-$(DESTDIR)$(PREFIX)/bin/$(LINUX_BINARY_NAME) --uninstall-cleanup
-	rm -f $(DESTDIR)$(PREFIX)/bin/$(LINUX_BINARY_NAME) $(DESTDIR)/etc/systemd/system/drivetek-connect.service
-	rm -f $(DESTDIR)$(PREFIX)/share/applications/drivetek-connect.desktop $(DESTDIR)/etc/xdg/autostart/drivetek-connect-autostart.desktop
-	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/256x256/apps/drivetek-connect.png
+	rm -f $(DESTDIR)$(PREFIX)/bin/$(LINUX_BINARY_NAME) $(DESTDIR)/etc/systemd/system/drivetek-connect-client.service
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/drivetek-connect-client.desktop $(DESTDIR)/etc/xdg/autostart/drivetek-connect-client-autostart.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/256x256/apps/drivetek-connect-client.png
 	rm -f $(DESTDIR)/usr/share/polkit-1/actions/sa.drivetek.connect.policy
 	rm -rf $(DESTDIR)$(PREFIX)/share/gnome-shell/extensions/$(GNOME_EXTENSION_UUID)
 	-systemctl daemon-reload

@@ -10,9 +10,9 @@ const (
 	// latestVersionPath is the signed Linux manifest on the update server.
 	latestVersionPath = "/drivetek-connect-desktop/linux-client/latest.sig"
 	// packageFormatFile is written by each package (deb, rpm, Arch) to say how
-	// Pangolin was installed; see packaging/linux/nfpm.yaml. The AUR package
+	// this copy was installed; see packaging/linux/nfpm.yaml. The AUR package
 	// replaces it with formatAUR.
-	packageFormatFile = "/usr/share/drivetek-connect/package-format"
+	packageFormatFile = "/usr/share/drivetek-connect-client/package-format"
 )
 
 // Package formats, as written to packageFormatFile.
@@ -35,11 +35,16 @@ func packageFormat() string {
 }
 
 // candidatePattern returns the prefix and suffix around the version in the
-// names of update files for this machine: drivetek-connect-<arch>-<version>
-// followed by .deb, .rpm or .pkg.tar.zst. AUR and hand-installed builds look
-// at the .deb entries only to learn the latest version.
+// names of update files for this machine:
+// drivetek-connect-client-<arch>-<version> followed by .deb, .rpm or
+// .pkg.tar.zst. AUR and hand-installed builds look at the .deb entries only
+// to learn the latest version.
+//
+// Versions before 1.5 look for drivetek-connect-<arch>-<version>.*, the
+// package's earlier name. The manifest keeps listing the packages under
+// that name too, so they still update; see docs/dev/updates.md.
 func candidatePattern() (prefix, suffix string) {
-	prefix = "drivetek-connect-" + runtime.GOARCH + "-"
+	prefix = "drivetek-connect-client-" + runtime.GOARCH + "-"
 	switch packageFormat() {
 	case formatRPM:
 		return prefix, ".rpm"

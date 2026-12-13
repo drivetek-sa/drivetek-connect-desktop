@@ -3,7 +3,7 @@
   MSI installer for Drivetek Connect, a rebuild of the Pangolin client (WiX v4+ schema).
   Built in CI by the windows-sign job in .github/workflows/cicd.yml, or locally
   with scripts\build-msi.bat:
-    wix build -arch x64 -ext WixToolset.Util.wixext -d Version=X.Y.Z.W -d BuildDir=build -d ProjectDir=. -o build/drivetek-connect-amd64-X.Y.Z.W.msi pangolin.wxs
+    wix build -arch x64 -ext WixToolset.Util.wixext -d Version=X.Y.Z.W -d BuildDir=build -d ProjectDir=. -o build/drivetek-connect-amd64-X.Y.Z.W.msi drivetek-connect.wxs
   Version must be numeric (X.Y.Z.W); drop any -rc.N suffix.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">

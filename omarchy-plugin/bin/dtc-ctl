@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Bridge between the bar widget and a running Drivetek Connect (or stock
-Pangolin) client. Standard library only; run as `python3 -I dtc-ctl ...`.
+"""Bridge between the bar widget and a running Drivetek Connect client.
+Standard library only; run as `python3 -I dtc-ctl ...`.
 
-  dtc-ctl status [auto|drivetek-connect|pangolin-client]
+  dtc-ctl status [auto|drivetek-connect-client|drivetek-connect]
       Prints one JSON object:
         {"client": "<name>" | "", "daemon": bool, "tunnel": <OLM /status> | null,
          "error": "<why tunnel is null>" | "", "exitNodes": <object> | null}
@@ -20,14 +20,13 @@ Pangolin) client. Standard library only; run as `python3 -I dtc-ctl ...`.
       privileged. exit:<id> routes all traffic through the exit node (gateway
       site resource) <id>, exit-none stops that, exit-refresh reloads the list.
       Exit 0 delivered, 3 no UI running for this user, 4 daemon unreachable,
-      5 action not supported by this client, 2 usage.
+      2 usage.
 
-Both clients share the protocol (Drivetek Connect is a rebrand of
-fosrl/windows-linux); only the runtime directory differs. connect and
-disconnect (3 and 4) and the exit-node actions (5 none, 6 refresh, 65536 + id
-select) are UI actions the Drivetek fork adds; the stock client only knows
-1 (open update) and 2 (show), so they are refused for it here rather than
-silently ignored there.
+The client is drivetek-connect-client, or drivetek-connect for a copy from
+before 1.5, when the app, its service and its runtime directory had that
+name; only the runtime directory differs. connect and disconnect (3 and 4)
+and the exit-node actions (5 none, 6 refresh, 65536 + id select) are UI
+actions the Drivetek fork adds to upstream's 1 (open update) and 2 (show).
 """
 
 import json
@@ -36,17 +35,16 @@ import socket
 import struct
 import sys
 
-CLIENTS = ("drivetek-connect", "pangolin-client")
+CLIENTS = ("drivetek-connect-client", "drivetek-connect")
 RUN_DIR = os.environ.get("DTC_RUN_DIR", "/run")  # tests point this at a fixture tree
 TIMEOUT = 3.0
 MAX_BODY = 1 << 20  # an OLM status is a few KB; refuse anything absurd
 
 UI_ACTIONS = {"show": 2, "connect": 3, "disconnect": 4, "exit-none": 5, "exit-refresh": 6}
 EXIT_NODE_BASE = 1 << 16  # + gateway site resource ID: select that exit node
-STOCK_ACTIONS = {"show"}
 MAX_STATE = 1 << 16
 
-EXIT_USAGE, EXIT_NO_UI, EXIT_NO_DAEMON, EXIT_UNSUPPORTED = 2, 3, 4, 5
+EXIT_USAGE, EXIT_NO_UI, EXIT_NO_DAEMON = 2, 3, 4
 
 
 def sock_path(client, name):
@@ -144,7 +142,7 @@ def daemon_up(client):
 def cmd_status(want):
     candidates = CLIENTS if want == "auto" else (want,)
     chosen = None
-    # A live tunnel wins; then a running daemon; Drivetek Connect first on ties.
+    # A live tunnel wins; then a running daemon; the current name first on ties.
     for client in candidates:
         tunnel, err = olm_status(client)
         if tunnel is not None:
@@ -172,9 +170,6 @@ def cmd_action(action, client):
     code = ui_action_code(action)
     if client not in CLIENTS or code is None:
         return usage()
-    if client != "drivetek-connect" and action not in STOCK_ACTIONS:
-        print("%s cannot %s from outside its window" % (client, action), file=sys.stderr)
-        return EXIT_UNSUPPORTED
     try:
         s = connect(sock_path(client, "manager.sock"))
     except OSError as e:
@@ -198,9 +193,9 @@ def cmd_action(action, client):
 
 
 def usage():
-    print("usage: dtc-ctl status [auto|drivetek-connect|pangolin-client]\n"
+    print("usage: dtc-ctl status [auto|drivetek-connect-client|drivetek-connect]\n"
           "       dtc-ctl action <show|connect|disconnect|exit-none|exit-refresh|exit:<id>>"
-          " <drivetek-connect|pangolin-client>",
+          " <drivetek-connect-client|drivetek-connect>",
           file=sys.stderr)
     return EXIT_USAGE
 

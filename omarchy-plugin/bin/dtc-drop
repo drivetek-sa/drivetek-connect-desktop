@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # dtc-drop: the widget's Drop section, a bridge to pgdrop, the Taildrop
-# stand-in over Pangolin (one inbox per device on a private resource; see the
-# homelab repo, pangolin/drop/). pgdrop is found on PATH or in ~/.local/bin.
+# stand-in (one inbox per device on a private resource; see the homelab
+# repo's Drop server). pgdrop is found on PATH or in ~/.local/bin.
 #
 #   dtc-drop status          pgdrop status (one JSON object), or
 #                            {"installed": false} without pgdrop

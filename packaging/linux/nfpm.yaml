@@ -1,11 +1,10 @@
 # Builds the deb, rpm and Arch packages: see "make package-linux".
 # VERSION, GOARCH and BINARY come from the environment.
-name: drivetek-connect
+name: drivetek-connect-client
 arch: ${GOARCH}
 platform: linux
 version: ${VERSION}
-# Drivetek versions have four parts (upstream X.Y.Z plus a Drivetek build), which
-# is not semver.
+# Drivetek versions are X.Y, which is not semver.
 version_schema: none
 release: "1"
 section: net
@@ -15,61 +14,85 @@ vendor: Drivetek
 homepage: https://github.com/t1nk333r/drivetek-connect-desktop
 license: AGPL-3.0-only
 description: |
-  Drivetek Connect, a rebuild of the Pangolin client.
+  Drivetek Connect, the desktop client.
   Connects this computer to your Drivetek networks, with a tray menu and
   settings window. A background service manages the tunnel.
 
+# Before 1.5 this package was named drivetek-connect, the name the CLI's
+# package has from 1.5 on. The new package takes over from an older one
+# (NAMING.md in the drivetek-connect umbrella repository), and recommends
+# the CLI, which owns `drivetek-connect ssh`.
 overrides:
   deb:
     depends:
       - libgtk-3-0t64 | libgtk-3-0
       - libwebkit2gtk-4.1-0
+    replaces:
+      - drivetek-connect (<< 1.5)
+    recommends:
+      - drivetek-connect (>= 1.5)
   rpm:
     depends:
       # Fedora names, or openSUSE's.
       - (gtk3 or libgtk-3-0)
       - (webkit2gtk4.1 or libwebkit2gtk-4_1-0)
+    replaces:
+      # rpm Obsoletes
+      - drivetek-connect < 1.5
+    recommends:
+      - drivetek-connect >= 1.5
   archlinux:
     depends:
       - gtk3
       - webkit2gtk-4.1
+    conflicts:
+      - drivetek-connect<1.5
+    replaces:
+      - drivetek-connect<1.5
+    suggests:
+      # Arch optdepends
+      - "drivetek-connect: the Drivetek Connect CLI, with drivetek-connect ssh"
 
 contents:
   - src: ${BINARY}
-    dst: /usr/bin/drivetek-connect
+    dst: /usr/bin/drivetek-connect-client
     expand: true
     file_info:
       mode: 0755
-  - src: packaging/linux/drivetek-connect.service
-    dst: /usr/lib/systemd/system/drivetek-connect.service
-  - src: packaging/linux/drivetek-connect.desktop
-    dst: /usr/share/applications/drivetek-connect.desktop
-  - src: packaging/linux/drivetek-connect-autostart.desktop
-    dst: /etc/xdg/autostart/drivetek-connect-autostart.desktop
+  - src: packaging/linux/drivetek-connect-client.service
+    dst: /usr/lib/systemd/system/drivetek-connect-client.service
+  - src: packaging/linux/drivetek-connect-client.desktop
+    dst: /usr/share/applications/drivetek-connect-client.desktop
+  - src: packaging/linux/drivetek-connect-client-autostart.desktop
+    dst: /etc/xdg/autostart/drivetek-connect-client-autostart.desktop
     type: config|noreplace
   - src: packaging/linux/sa.drivetek.connect.policy
     dst: /usr/share/polkit-1/actions/sa.drivetek.connect.policy
-  - src: packaging/linux/drivetek-connect.png
-    dst: /usr/share/icons/hicolor/256x256/apps/drivetek-connect.png
+  - src: packaging/linux/drivetek-connect-client.png
+    dst: /usr/share/icons/hicolor/256x256/apps/drivetek-connect-client.png
   - src: packaging/linux/gnome-shell-extension/drivetek-connect@drivetek.sa/metadata.json
     dst: /usr/share/gnome-shell/extensions/drivetek-connect@drivetek.sa/metadata.json
   - src: packaging/linux/gnome-shell-extension/drivetek-connect@drivetek.sa/extension.js
     dst: /usr/share/gnome-shell/extensions/drivetek-connect@drivetek.sa/extension.js
   # Tells the in-app updater how this copy was installed.
   - src: packaging/linux/package-format/deb
-    dst: /usr/share/drivetek-connect/package-format
+    dst: /usr/share/drivetek-connect-client/package-format
     packager: deb
   - src: packaging/linux/package-format/rpm
-    dst: /usr/share/drivetek-connect/package-format
+    dst: /usr/share/drivetek-connect-client/package-format
     packager: rpm
   - src: packaging/linux/package-format/archlinux
-    dst: /usr/share/drivetek-connect/package-format
+    dst: /usr/share/drivetek-connect-client/package-format
     packager: archlinux
 
 scripts:
   postinstall: packaging/linux/scripts/postinstall.sh
   preremove: packaging/linux/scripts/preremove.sh
   postremove: packaging/linux/scripts/postremove.sh
+
+deb:
+  breaks:
+    - drivetek-connect (<< 1.5)
 
 archlinux:
   packager: Drivetek <it@drivetek.sa>

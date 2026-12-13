@@ -14,11 +14,11 @@ import (
 
 const (
 	// AppName is the name people see; AppID names the Windows services and the
-	// ProgramData and AppData directories, so this copy installs beside Pangolin.
+	// ProgramData and AppData directories.
 	AppName                             = "Drivetek Connect"
 	AppID                               = "DrivetekConnect"
-	DefaultHostname                     = "https://p.aloqaili.xyz" // Drivetek's server, in place of Pangolin Cloud
-	ConfigFileName                      = "pangolin.json"
+	DefaultHostname                     = "https://p.aloqaili.xyz" // Drivetek's server
+	ConfigFileName                      = "drivetek-connect.json"
 	LogLevel                            = "info"
 	DefaultDNSOverride                  = true
 	DefaultDNSTunnel                    = false
@@ -35,8 +35,9 @@ const (
 	DefaultAlwaysOn = true
 )
 
-// Config represents the per-user application configuration stored under
-// %LOCALAPPDATA%\Pangolin\pangolin.json (or %APPDATA% as a fallback).
+// Config represents the per-user application configuration, ConfigFileName in
+// UserDataDir: %LOCALAPPDATA%\DrivetekConnect (or %APPDATA% as a fallback) on
+// Windows, ~/.config/drivetek-connect-client on Linux.
 type Config struct {
 	DNSOverride                  *bool    `json:"dnsOverride,omitempty"`
 	DNSTunnel                    *bool    `json:"dnsTunnel,omitempty"`
@@ -77,7 +78,7 @@ type Config struct {
 }
 
 // SystemConfig represents machine-wide configuration stored under
-// %ProgramData%\Pangolin\pangolin.json. It supports the same settings as
+// %ProgramData%\DrivetekConnect or /etc/drivetek-connect-client. It supports the same settings as
 // per-user config plus system-only fields like log level.
 type SystemConfig struct {
 	Config
@@ -93,11 +94,11 @@ type ConfigManager struct {
 
 // NewConfigManager creates a new ConfigManager instance
 func NewConfigManager() *ConfigManager {
-	pangolinDir := UserDataDir()
-	configPath := filepath.Join(pangolinDir, ConfigFileName)
+	dataDir := UserDataDir()
+	configPath := filepath.Join(dataDir, ConfigFileName)
 
 	// Create directory if it doesn't exist
-	if err := os.MkdirAll(pangolinDir, 0o755); err != nil {
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		logger.Error("Failed to create config directory: %v", err)
 	}
 
@@ -410,7 +411,7 @@ func (cm *ConfigManager) GetOpenUIAtLogin() bool {
 }
 
 // GetAutoDownloadUpdates reports whether updates are downloaded silently and
-// installed the next time Pangolin quits or launches. Omitted defaults to false.
+// installed the next time Drivetek Connect quits or launches. Omitted defaults to false.
 func (cm *ConfigManager) GetAutoDownloadUpdates() bool {
 	cm.mu.RLock()
 	defer cm.mu.RUnlock()
@@ -629,7 +630,7 @@ func userDataDirIn(localAppData string) string {
 func loadMergedConfig(userDataDir string) *Config {
 	merged := configFromSystemConfig(LoadSystemConfig())
 	if userDataDir != "" {
-		userCfg, ok := loadConfigFile(filepath.Join(userDataDir, ConfigFileName))
+		userCfg, ok := loadConfigFile(configFileIn(userDataDir))
 		if ok {
 			merged = mergeConfig(merged, userCfg)
 		}
@@ -698,7 +699,7 @@ func CheckForUpdatesButtonEnabled() bool {
 }
 
 // AutoDownloadUpdatesEnabled reports whether the merged machine and per-user
-// config download updates silently and install them the next time Pangolin quits
+// config download updates silently and install them the next time Drivetek Connect quits
 // or launches. localAppData is that user's LOCALAPPDATA directory, or empty for the
 // machine config alone. The manager service must pass it explicitly, because its own
 // process environment is the system profile. Omitted defaults to false.

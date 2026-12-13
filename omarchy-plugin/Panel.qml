@@ -16,21 +16,20 @@ import "Model.js" as Model
 //          action is waiting for the tunnel to change.
 //   act    bin/dtc-ctl action: the daemon's manager.sock delivers a UI action
 //          to this user's running client UI, which connects or disconnects
-//          exactly as its own tray switch does (Drivetek Connect only; the
-//          stock client only takes "show"). No UI running: start the app,
-//          then retry the action once.
+//          exactly as its own tray switch does. No UI running: start the
+//          app, then retry the action once.
 //
-// <client> is drivetek-connect or pangolin-client (the stock app this is a
-// rebrand of); they share the protocol.
+// <client> is drivetek-connect-client, or drivetek-connect for a copy from
+// before 1.5, when the app had that name; they share the protocol.
 //
 //   exit   Exit nodes, as the tray's Exit Node menu: dtc-ctl status also reads
 //          the state Drivetek Connect's UI writes to
-//          $XDG_RUNTIME_DIR/drivetek-connect/exit-nodes.json, and selecting
-//          one is a UI action (exit:<id>, exit-none). Opening the panel asks
-//          the UI to reload the list (exit-refresh). Hidden for the stock
-//          client and for builds older than 0.19.0.4, which write no state.
+//          $XDG_RUNTIME_DIR/<client>/exit-nodes.json, and selecting one is a
+//          UI action (exit:<id>, exit-none). Opening the panel asks the UI to
+//          reload the list (exit-refresh). Hidden for builds older than
+//          0.19.0.4, which write no state.
 //   drop   The Drop section: bin/dtc-drop wraps pgdrop, the Taildrop
-//          stand-in over Pangolin (homelab repo, pangolin/drop/): an inbox per
+//          stand-in (the homelab repo's Drop server): an inbox per
 //          device, a send button for each other device (file chooser, then a
 //          notification) and the latest arrivals. Hidden without pgdrop.
 Panel {
@@ -49,7 +48,7 @@ Panel {
   readonly property int refreshMs: Math.max(5, Math.min(600, Number(setting("refreshIntervalSec", 10)) || 10)) * 1000
   readonly property string clientSetting: {
     var c = String(setting("client", "auto")).trim()
-    return c === "drivetek-connect" || c === "pangolin-client" ? c : "auto"
+    return c === "drivetek-connect-client" || c === "drivetek-connect" ? c : "auto"
   }
   readonly property bool brandColor: setting("brandColor", true) !== false
   readonly property string dropTool: decodeURIComponent(Qt.resolvedUrl("bin/dtc-drop").toString().replace(/^file:\/\//, ""))
@@ -407,7 +406,7 @@ Panel {
 
         PlainLine {
           visible: root.view.state === "no_client" && !root.checking
-          text: "Neither Drivetek Connect nor the Pangolin client has a background service running. Start it with: sudo systemctl enable --now drivetek-connect"
+          text: "Drivetek Connect's background service isn't running. Start it with: sudo systemctl enable --now drivetek-connect-client"
           color: root.dim
         }
 

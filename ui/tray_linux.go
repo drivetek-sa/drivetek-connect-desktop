@@ -63,7 +63,7 @@ func startLinuxTray() {
 	startShellBridge()
 
 	item, err := sni.New(sni.Options{
-		ID:    "drivetek-connect",
+		ID:    "drivetek-connect-client",
 		Title: config.AppName,
 		Activate: func(x, y int) {
 			logger.Debug("Tray: activate at %d,%d", x, y)

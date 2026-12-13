@@ -3,8 +3,8 @@
 //
 // parse(text) -> view
 //   state  "read_error"    the helper's output is not the JSON it promises
-//          "no_client"     neither /run/drivetek-connect nor /run/pangolin-client
-//                          has a daemon or a tunnel
+//          "no_client"     neither /run/drivetek-connect-client nor (before
+//                          1.5) /run/drivetek-connect has a daemon or a tunnel
 //          "daemon_down"   a tunnel socket answers but the daemon does not, or
 //                          the reverse with an error reading the tunnel
 //          "disconnected"  daemon up, no tunnel
@@ -19,8 +19,8 @@
 //   Strings from the server (site and org names, error text) are returned as
 //   is; Panel.qml renders them as plain text.
 //   exit: the exit-node state Drivetek Connect's UI writes for this widget
-//   (dtc-ctl's "exitNodes"): known is false without it (the stock client, or
-//   an older build); nodes are the org's usable exit nodes, active the one in
+//   (dtc-ctl's "exitNodes"): known is false without it (a build older than
+//   0.19.0.4); nodes are the org's usable exit nodes, active the one in
 //   use or 0 for none, changeable false while the tray's own menu is disabled.
 //
 // parseDrop(text) -> the Drop section, from `bin/dtc-drop status` (pgdrop):
@@ -29,8 +29,8 @@
 //   dir (where arrivals go), error.
 
 var CLIENT_NAMES = {
-  "drivetek-connect": "Drivetek Connect",
-  "pangolin-client": "Pangolin"
+  "drivetek-connect-client": "Drivetek Connect",
+  "drivetek-connect": "Drivetek Connect"
 }
 
 function str(v) { return typeof v === "string" ? v : "" }
@@ -128,7 +128,7 @@ function parse(text) {
   v.client = client
   v.clientName = CLIENT_NAMES[client] || client
   v.daemon = data.daemon === true
-  v.canControl = client === "drivetek-connect"
+  v.canControl = Object.prototype.hasOwnProperty.call(CLIENT_NAMES, client)
   if (v.canControl) v.exit = exitView(data.exitNodes)
 
   if (client === "") { v.state = "no_client"; return v }

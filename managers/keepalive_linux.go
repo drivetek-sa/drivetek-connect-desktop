@@ -22,7 +22,7 @@ import (
 )
 
 // Always-On keepalive (Drivetek). Always-On means "this user wants the tunnel
-// up". The daemon keeps it per user in /var/lib/drivetek-connect/keepalive/
+// up". The daemon keeps it per user in /var/lib/drivetek-connect-client/keepalive/
 // <uid>.json, so it survives daemon restarts and reboots, and it is on for a
 // user who never turned it off (config.DefaultAlwaysOn). While it is on and
 // the user has a graphical session, the daemon starts the UI when none is
@@ -30,7 +30,7 @@ import (
 // retrying with a backoff from 1 s to 2 min that never gives up for good.
 //
 // It is turned off (paused) by Disconnect or Quit in the app, or by
-// `drivetek-connect --keepalive pause`, and on again by Connect or
+// `drivetek-connect-client --keepalive pause`, and on again by Connect or
 // `--keepalive resume`.
 
 const (
@@ -671,7 +671,7 @@ func keepAliveRequest(conn io.ReadWriter, uid uint32, op byte) (KeepAliveStatus,
 	return st, err
 }
 
-const keepAliveUsage = `Usage: drivetek-connect --keepalive [status|pause|resume]
+const keepAliveUsage = `Usage: drivetek-connect-client --keepalive [status|pause|resume]
 
   status  show whether Always-On is on and what it is doing (the default)
   pause   turn Always-On off: nothing reconnects by itself until you connect
@@ -679,7 +679,7 @@ const keepAliveUsage = `Usage: drivetek-connect --keepalive [status|pause|resume
   resume  turn Always-On on: the app is started and connects if needed
 `
 
-// KeepAliveCommand runs `drivetek-connect --keepalive ...` and returns the
+// KeepAliveCommand runs `drivetek-connect-client --keepalive ...` and returns the
 // exit code. Under sudo it acts for the user who ran sudo.
 func KeepAliveCommand(args []string) int {
 	op := keepAliveOpStatus
@@ -722,7 +722,7 @@ func KeepAliveCommand(args []string) int {
 	}
 	switch op {
 	case keepAliveOpPause:
-		fmt.Println("Always-On paused. Drivetek Connect won't reconnect by itself until you connect in the app or run `drivetek-connect --keepalive resume`. The tunnel is left as it is.")
+		fmt.Println("Always-On paused. Drivetek Connect won't reconnect by itself until you connect in the app or run `drivetek-connect-client --keepalive resume`. The tunnel is left as it is.")
 	case keepAliveOpResume:
 		fmt.Println("Always-On resumed. Drivetek Connect starts and connects by itself when needed.")
 	}

@@ -65,11 +65,25 @@ func execElevatedManagerServiceInstaller() error {
 }
 
 func main() {
+	// Rename what an earlier version saved under the old names before the
+	// log opens, since the log is renamed too: the manager service renames
+	// the machine's files, the UI the user's own.
+	var migrated config.MigrationNotes
+	switch {
+	case len(os.Args) >= 2 && os.Args[1] == "/managerservice":
+		migrated = config.MigrateSystemNames()
+	case len(os.Args) == 1 || (len(os.Args) >= 5 && os.Args[1] == "/ui"):
+		migrated = config.MigrateUserNames()
+	}
+
 	// Setup logging first
 	setupLogging()
 
 	// Log version on startup
 	logger.Info("Drivetek Connect version %s starting", version.Display())
+	for _, note := range migrated {
+		logger.Info("Migration to the new names: %s", note)
+	}
 
 	// COM starts a new process to deliver a toast click (see ui.HandleToastActivation).
 	if ui.IsToastActivation(os.Args) {

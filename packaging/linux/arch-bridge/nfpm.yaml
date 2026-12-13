@@ -1,0 +1,67 @@
+# The Arch bridge package: how a copy from before 1.5 (package
+# drivetek-connect) moves to drivetek-connect-client. See README.md here.
+# "make package-linux" builds it after the real Arch package, which it
+# carries as REAL_PACKAGE. VERSION, GOARCH, BINARY and REAL_PACKAGE come from
+# the environment.
+name: drivetek-connect
+arch: ${GOARCH}
+platform: linux
+# Newer than every release named drivetek-connect (the last was 1.4), so
+# pacman takes it as an upgrade, and older than 1.5, so the real package's
+# conflicts=drivetek-connect<1.5 removes it.
+version: 1.4.99
+version_schema: none
+release: "1"
+maintainer: Drivetek <it@drivetek.sa>
+vendor: Drivetek
+homepage: https://github.com/t1nk333r/drivetek-connect-desktop
+license: AGPL-3.0-only
+description: |
+  Moves Drivetek Connect to its new package name, drivetek-connect-client
+  (Drivetek Connect ${VERSION}). Removed again once that package is installed.
+
+depends:
+  - gtk3
+  - webkit2gtk-4.1
+
+# The same files as packaging/linux/nfpm.yaml (keep the two lists alike), so
+# the app works even if the hand-over to the real package fails, plus the
+# real package.
+contents:
+  - src: ${BINARY}
+    dst: /usr/bin/drivetek-connect-client
+    expand: true
+    file_info:
+      mode: 0755
+  - src: packaging/linux/drivetek-connect-client.service
+    dst: /usr/lib/systemd/system/drivetek-connect-client.service
+  - src: packaging/linux/drivetek-connect-client.desktop
+    dst: /usr/share/applications/drivetek-connect-client.desktop
+  - src: packaging/linux/drivetek-connect-client-autostart.desktop
+    dst: /etc/xdg/autostart/drivetek-connect-client-autostart.desktop
+    type: config|noreplace
+  - src: packaging/linux/sa.drivetek.connect.policy
+    dst: /usr/share/polkit-1/actions/sa.drivetek.connect.policy
+  - src: packaging/linux/drivetek-connect-client.png
+    dst: /usr/share/icons/hicolor/256x256/apps/drivetek-connect-client.png
+  - src: packaging/linux/gnome-shell-extension/drivetek-connect@drivetek.sa/metadata.json
+    dst: /usr/share/gnome-shell/extensions/drivetek-connect@drivetek.sa/metadata.json
+  - src: packaging/linux/gnome-shell-extension/drivetek-connect@drivetek.sa/extension.js
+    dst: /usr/share/gnome-shell/extensions/drivetek-connect@drivetek.sa/extension.js
+  - src: packaging/linux/package-format/archlinux
+    dst: /usr/share/drivetek-connect-client/package-format
+  - src: ${REAL_PACKAGE}
+    dst: /usr/share/drivetek-connect-client/bridge/drivetek-connect-client.pkg.tar.zst
+    expand: true
+    file_info:
+      mode: 0644
+
+# No removal scripts: the hand-over removes this package while the service it
+# started keeps running.
+scripts:
+  postinstall: packaging/linux/arch-bridge/postinstall.sh
+
+archlinux:
+  packager: Drivetek <it@drivetek.sa>
+  scripts:
+    postupgrade: packaging/linux/arch-bridge/postinstall.sh

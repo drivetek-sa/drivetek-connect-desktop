@@ -1,7 +1,7 @@
 // node tests/model.test.js — no framework, exits non-zero on the first failure.
 //
 // Model.parse(text) reads `bin/dtc-ctl status` output. The tunnel fixture is
-// the shape OLM 0.4.2 serves on /run/pangolin-client/olm.sock (fields as
+// the shape OLM 0.4.2 serves on /run/drivetek-connect-client/olm.sock (fields as
 // measured on 11 Dec 2026; names and addresses replaced with examples).
 const assert = require("node:assert/strict")
 const model = require("../Model.js")
@@ -9,10 +9,10 @@ const model = require("../Model.js")
 // Object.assign, not object spread: Qt's V4 engine (tests/qjs-run.qml) has no spread.
 const peer = (siteId, name, extra = {}) => Object.assign({
   siteId, name, connected: true, rtt: 0, lastSeen: "2026-12-11T13:49:11.181190842+03:00",
-  endpoint: "pangolin.example.com", isRelay: true, isLocal: false, holepunchConnected: false,
+  endpoint: "p.example.com", isRelay: true, isLocal: false, holepunchConnected: false,
 }, extra)
 const tunnel = (extra = {}) => Object.assign({
-  connected: true, registered: true, terminated: false, version: "0.4.2", agent: "Pangolin Linux", orgId: "example",
+  connected: true, registered: true, terminated: false, version: "0.4.2", agent: "Drivetek Connect Linux", orgId: "example",
   peers: {
     "1": peer(1, "nas"),
     "3": peer(3, "build", { rtt: 2333292 }),
@@ -30,15 +30,15 @@ const tunnel = (extra = {}) => Object.assign({
   },
   error: null, exitNode: null,
 }, extra)
-const out = (o) => JSON.stringify(Object.assign({ client: "pangolin-client", daemon: true, tunnel: null, error: "" }, o))
+const out = (o) => JSON.stringify(Object.assign({ client: "drivetek-connect", daemon: true, tunnel: null, error: "" }, o))
 const parse = (o) => model.parse(out(o))
 
 // --- connected, the live shape ----------------------------------------------
 {
   const v = parse({ tunnel: tunnel() })
   assert.equal(v.state, "connected")
-  assert.equal(v.clientName, "Pangolin")
-  assert.equal(v.canControl, false, "stock client: no connect/disconnect from the bar")
+  assert.equal(v.clientName, "Drivetek Connect")
+  assert.equal(v.canControl, true, "a pre-1.5 client takes the same actions")
   assert.equal(v.org, "example")
   assert.equal(v.address, "10.99.16.10")
   assert.deepEqual(v.addresses, ["10.99.16.10/20"])
@@ -57,8 +57,8 @@ const parse = (o) => model.parse(out(o))
 }
 
 // --- Drivetek Connect can be driven from the bar -----------------------------
-assert.equal(parse({ client: "drivetek-connect", tunnel: tunnel() }).canControl, true)
-assert.equal(parse({ client: "drivetek-connect", tunnel: tunnel() }).clientName, "Drivetek Connect")
+assert.equal(parse({ client: "drivetek-connect-client", tunnel: tunnel() }).canControl, true)
+assert.equal(parse({ client: "drivetek-connect-client", tunnel: tunnel() }).clientName, "Drivetek Connect")
 
 // --- site paths and ordering --------------------------------------------------
 {
@@ -139,16 +139,17 @@ assert.equal(model.ago("0001-01-01T00:00:00Z", now), "", "Go's zero time")
 {
   const x = { org: "t1nk33r", running: true, changeable: true, locked: false, active: 11,
     nodes: [{ id: 11, name: "mullvad-exit" }, { id: 0, name: "bad" }, { id: 2.5, name: "bad" }, null, { id: 12 }] }
-  const v = model.parse(out({ client: "drivetek-connect", tunnel: tunnel(), exitNodes: x }))
+  const v = model.parse(out({ client: "drivetek-connect-client", tunnel: tunnel(), exitNodes: x }))
   assert.equal(v.exit.known, true)
   assert.equal(v.exit.active, 11)
   assert.equal(v.exit.changeable, true)
   assert.deepEqual(v.exit.nodes, [{ id: 11, name: "mullvad-exit" }, { id: 12, name: "exit node 12" }])
-  const stale = model.parse(out({ client: "drivetek-connect", exitNodes: Object.assign({}, x, { active: 99 }) }))
+  const stale = model.parse(out({ client: "drivetek-connect-client", exitNodes: Object.assign({}, x, { active: 99 }) }))
   assert.equal(stale.exit.active, 0, "an active ID that isn't listed reads as none")
-  assert.equal(model.parse(out({ client: "drivetek-connect" })).exit.known, false, "older build: no file")
-  assert.equal(model.parse(out({ client: "pangolin-client", exitNodes: x })).exit.known, false, "stock client can't select")
-  assert.equal(model.parse(out({ client: "drivetek-connect", exitNodes: [1] })).exit.known, false)
+  assert.equal(model.parse(out({ client: "drivetek-connect-client" })).exit.known, false, "older build: no file")
+  assert.equal(model.parse(out({ client: "drivetek-connect", exitNodes: x })).exit.known, true, "a pre-1.5 client selects too")
+  assert.equal(model.parse(out({ client: "unknown", exitNodes: x })).exit.known, false, "unknown client can't select")
+  assert.equal(model.parse(out({ client: "drivetek-connect-client", exitNodes: [1] })).exit.known, false)
   assert.equal(model.parse("garbage").exit.known, false)
 }
 

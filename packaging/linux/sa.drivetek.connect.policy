@@ -2,15 +2,16 @@
 <!DOCTYPE policyconfig PUBLIC
  "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
-<!-- Lets users outside the sudo and wheel groups install the Pangolin CLI
-     with an administrator's password. See managers/cli_installer_linux.go. -->
+<!-- Lets users outside the sudo and wheel groups install the Drivetek
+     Connect CLI with an administrator's password. See
+     managers/cli_installer_linux.go. -->
 <policyconfig>
-  <vendor>Fossorial, Inc.</vendor>
-  <vendor_url>https://pangolin.net</vendor_url>
-  <icon_name>drivetek-connect</icon_name>
+  <vendor>Drivetek</vendor>
+  <vendor_url>https://github.com/t1nk333r/drivetek-connect-desktop</vendor_url>
+  <icon_name>drivetek-connect-client</icon_name>
   <action id="sa.drivetek.connect.install-cli">
-    <description>Install the Pangolin CLI</description>
-    <message>Authentication is required to install the Pangolin CLI</message>
+    <description>Install the Drivetek Connect CLI</description>
+    <message>Authentication is required to install the Drivetek Connect CLI</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

@@ -14,22 +14,24 @@ import (
 	"github.com/t1nk333r/drivetek-connect-desktop/version"
 )
 
-const usage = `Usage: drivetek-connect [--autostart]
-       drivetek-connect --keepalive [status|pause|resume]
-       drivetek-connect --daemon
-       drivetek-connect --tunnel <config.json>
+const usage = `Usage: drivetek-connect-client [--autostart]
+       drivetek-connect-client --keepalive [status|pause|resume]
+       drivetek-connect-client --daemon
+       drivetek-connect-client --tunnel <config.json>
+
+SSH to a resource with the CLI: drivetek-connect ssh <resource>
 `
 
 // daemonUnavailableWarning is shown when the UI can't reach the daemon, with
 // the command to start the service under this system's init: systemd for the
 // packages, OpenRC or neither for the tar.gz's install.sh.
 func daemonUnavailableWarning() string {
-	start := "sudo systemctl enable --now drivetek-connect"
+	start := "sudo systemctl enable --now drivetek-connect-client"
 	if _, err := os.Stat("/run/systemd/system"); err != nil {
-		if _, err := os.Stat("/etc/init.d/drivetek-connect"); err == nil {
-			start = "sudo rc-update add drivetek-connect default\nsudo rc-service drivetek-connect start"
+		if _, err := os.Stat("/etc/init.d/drivetek-connect-client"); err == nil {
+			start = "sudo rc-update add drivetek-connect-client default\nsudo rc-service drivetek-connect-client start"
 		} else {
-			start = "sudo drivetek-connect --daemon"
+			start = "sudo drivetek-connect-client --daemon"
 		}
 	}
 	return "The Drivetek Connect background service isn't running, so Drivetek Connect can't connect " +
@@ -43,13 +45,28 @@ func main() {
 		os.Exit(managers.KeepAliveCommand(os.Args[2:]))
 	}
 
+	args := os.Args[1:]
+
+	// Move what an earlier version saved under the old names before the log
+	// opens, since the logs move too: the daemon moves the system's files,
+	// the UI the user's own.
+	var migrated config.MigrationNotes
+	switch {
+	case len(args) == 1 && args[0] == "--daemon" && os.Geteuid() == 0:
+		migrated = config.MigrateSystemNames()
+	case len(args) == 0 || (len(args) == 1 && args[0] == "--autostart"):
+		migrated = config.MigrateUserNames()
+	}
+
 	setupLogging()
 	logger.Info("Drivetek Connect version %s starting", version.Display())
+	for _, note := range migrated {
+		logger.Info("Migration to the new names: %s", note)
+	}
 
-	args := os.Args[1:]
 	switch {
 	case len(args) == 1 && args[0] == "--daemon":
-		// Run by the drivetek-connect systemd or OpenRC service.
+		// Run by the drivetek-connect-client systemd or OpenRC service.
 		if err := managers.Run(); err != nil {
 			logger.Fatal("Daemon failed: %v", err)
 		}
@@ -142,7 +159,7 @@ func waitForUpdateThenRestart() {
 }
 
 // reconnectedEnv marks a UI restarted by restartWhenDaemonReturns.
-const reconnectedEnv = "PANGOLIN_UI_RECONNECTED"
+const reconnectedEnv = "DRIVETEK_CONNECT_UI_RECONNECTED"
 
 // restartWhenDaemonReturns waits for the daemon to become reachable, then
 // starts this program again in place of this process so it attaches normally.

@@ -23,4 +23,4 @@ if not exist ..\dll\MicrosoftEdgeWebview2Setup.exe (
     curl.exe -L -o ..\dll\MicrosoftEdgeWebview2Setup.exe https://go.microsoft.com/fwlink/p/?LinkId=2124703 || exit /b 1
 )
 
-wix.exe build -arch x64 -ext WixToolset.Util.wixext -define Version=%MSIVERSION% -define BuildDir=..\build -define ProjectDir=.. -o ..\build\drivetek-connect-amd64-%VERSION%.msi ..\pangolin.wxs
+wix.exe build -arch x64 -ext WixToolset.Util.wixext -define Version=%MSIVERSION% -define BuildDir=..\build -define ProjectDir=.. -o ..\build\drivetek-connect-amd64-%VERSION%.msi ..\drivetek-connect.wxs

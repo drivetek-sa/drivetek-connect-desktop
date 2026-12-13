@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Get Pangolin - Linux desktop client installation script
+# Get Drivetek Connect - Linux desktop client installation script
 # Usage: curl -fsSL https://t1nk333r.github.io/drivetek-connect-desktop/get-linux.sh | sh
 #
 # Detects the distribution and CPU architecture, downloads the matching
@@ -21,7 +21,7 @@ YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
 # GitHub repository info. Drivetek Connect releases Windows and Linux together
-# from one tag (dtc-0.19.0.1). The release workflow publishes version.json,
+# from one tag (dtc-1.5). The release workflow publishes version.json,
 # with the latest version and each package's sha256, next to the update manifest.
 REPO="t1nk333r/drivetek-connect-desktop"
 TAG_PREFIX="dtc-"
@@ -62,7 +62,7 @@ download() {
 }
 
 # Fetch the latest release info (version and asset checksums) from the
-# Fossorial API into RELEASE_INFO. Returns 1 if it isn't available.
+# update channel's version.json into RELEASE_INFO. Returns 1 if it isn't available.
 RELEASE_INFO=""
 fetch_release_info() {
     if command -v curl >/dev/null 2>&1; then
@@ -226,7 +226,10 @@ install_package() {
             fi
             ;;
         arch)
-            $sudo_cmd pacman -U --noconfirm --needed "$file"
+            # --ask=4 lets pacman remove the package's name before 1.5
+            # (drivetek-connect), which it conflicts with; --noconfirm alone
+            # answers no.
+            $sudo_cmd pacman -U --noconfirm --needed --ask=4 "$file"
             ;;
         tar)
             install_tarball "$file" "$sudo_cmd"
@@ -338,7 +341,7 @@ main() {
 
     SUDO_CMD=$(get_sudo_cmd)
 
-    asset_name="drivetek-connect-${ARCH}-${VERSION}.${EXTENSION}"
+    asset_name="drivetek-connect-client-${ARCH}-${VERSION}.${EXTENSION}"
     download_url="https://github.com/${REPO}/releases/download/${TAG_PREFIX}${VERSION}/${asset_name}"
 
     # Readable by everyone so apt's unprivileged _apt user can open the file
@@ -362,12 +365,12 @@ main() {
     fi
     install_package "$FORMAT" "$package_file" "$SUDO_CMD"
 
-    if command -v drivetek-connect >/dev/null 2>&1 || [ -x /usr/bin/drivetek-connect ] ||
-        [ -x /usr/local/bin/drivetek-connect ]; then
+    if command -v drivetek-connect-client >/dev/null 2>&1 || [ -x /usr/bin/drivetek-connect-client ] ||
+        [ -x /usr/local/bin/drivetek-connect-client ]; then
         print_status "Drivetek Connect ${VERSION} installed successfully!"
         print_status "Open Drivetek Connect from your applications menu, then log in from the tray icon."
     else
-        print_error "Installation failed: drivetek-connect was not found after installing."
+        print_error "Installation failed: drivetek-connect-client was not found after installing."
         exit 1
     fi
 }

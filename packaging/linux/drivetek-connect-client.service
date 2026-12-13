@@ -1,23 +1,23 @@
 [Unit]
 Description=Drivetek Connect client background service
-Documentation=https://docs.pangolin.net
+Documentation=https://github.com/t1nk333r/drivetek-connect-desktop/blob/drivetek/DRIVETEK.md
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/drivetek-connect --daemon
+ExecStart=/usr/bin/drivetek-connect-client --daemon
 Restart=on-failure
 RestartSec=2
 # SIGTERM goes to the daemon only, which stops each tunnel cleanly so DNS and
 # routes are restored; anything left is killed when the timeout runs out.
 KillMode=mixed
 TimeoutStopSec=45
-RuntimeDirectory=drivetek-connect
+RuntimeDirectory=drivetek-connect-client
 RuntimeDirectoryMode=0755
-StateDirectory=drivetek-connect
+StateDirectory=drivetek-connect-client
 StateDirectoryMode=0700
-LogsDirectory=drivetek-connect
+LogsDirectory=drivetek-connect-client
 LogsDirectoryMode=0755
 
 [Install]

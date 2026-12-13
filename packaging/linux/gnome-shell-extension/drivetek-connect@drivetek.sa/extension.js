@@ -1,8 +1,8 @@
-// The Pangolin client's top bar button for GNOME Shell.
+// Drivetek Connect's top bar button for GNOME Shell.
 //
 // GNOME has no tray of its own, and the AppIndicator extension only opens an
-// app's popup on a double click. This button talks to the running Pangolin
-// client over D-Bus (sa.drivetek.Connect): a left click opens Pangolin's
+// app's popup on a double click. This button talks to the running Drivetek
+// Connect client over D-Bus (sa.drivetek.Connect): a left click opens its
 // popup beside it, a right click offers Quit. While this extension runs, it
 // owns sa.drivetek.Connect.ShellExtension so the client hides its regular
 // tray icon. It also tells the client about clicks on the desktop
@@ -41,7 +41,7 @@ const ClientProxy = Gio.DBusProxy.makeProxyWrapper(`
   </interface>
 </node>`);
 
-export default class PangolinExtension extends Extension {
+export default class DrivetekConnectExtension extends Extension {
     enable() {
         this._ownId = Gio.bus_own_name(Gio.BusType.SESSION, EXTENSION_NAME,
             Gio.BusNameOwnerFlags.NONE, null, null, null);
@@ -104,7 +104,7 @@ export default class PangolinExtension extends Extension {
         quit.connect('activate', () => this._proxy?.QuitAsync().catch(logError));
         button.menu.addMenuItem(quit);
 
-        // A left click opens Pangolin's own popup; a right click opens the
+        // A left click opens the client's own popup; a right click opens the
         // Quit menu. GNOME 49 and later handle clicks with a ClickGesture,
         // which is replaced; older versions handle them in vfunc_event,
         // which the event signal runs ahead of.
@@ -159,7 +159,7 @@ export default class PangolinExtension extends Extension {
         this._watchClicks(visible);
     }
 
-    // While the popup is open, a press anywhere outside Pangolin's windows and
+    // While the popup is open, a press anywhere outside the client's windows and
     // outside this button closes it.
     _watchClicks(watch) {
         if (watch && !this._stageId) {
@@ -189,8 +189,8 @@ export default class PangolinExtension extends Extension {
     _insideClient(x, y) {
         return global.get_window_actors().some(actor => {
             const win = actor.meta_window;
-            // X11 reports the class as "Pangolin-client" and the instance as
-            // "drivetek-connect".
+            // X11 reports the class as "Drivetek-connect" and the instance as
+            // "drivetek-connect" (the client's ProgramName, ui/app_linux.go).
             const wmClass = (win?.get_wm_class_instance?.() || win?.get_wm_class() || '').toLowerCase();
             if (!win || win.minimized || wmClass !== CLIENT_WM_CLASS)
                 return false;
