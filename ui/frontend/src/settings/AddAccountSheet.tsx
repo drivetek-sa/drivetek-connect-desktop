@@ -7,14 +7,15 @@ import { report, urls, useEvent } from "../lib";
 // server, approve the code in the browser, done. Renewing an account skips the
 // server choice.
 
-const cloudHostname = "https://app.pangolin.net";
+// Drivetek's server (config.DefaultHostname), offered in place of Pangolin Cloud.
+const drivetekHostname = "https://p.aloqaili.xyz";
 // Steps cross-fade with a blur and the sheet eases to its new height, like the
 // macOS sheet's `.smooth(duration: 0.3)`.
 const stepMs = 300;
 // Closest to the macOS app's SF Mono on Windows 11, then older fallbacks.
 const codeFont = '"Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace';
 
-type Server = "cloud" | "selfHosted";
+type Server = "drivetek" | "selfHosted";
 
 /** Trims, adds https:// when there is no scheme, and strips surrounding slashes. */
 function normalizeServerURL(text: string): string | null {
@@ -27,7 +28,7 @@ function normalizeServerURL(text: string): string | null {
 
 export function AddAccountSheet({ renewHostname, onClose }: { renewHostname: string; onClose: () => void }) {
   const [view, setView] = useState<LoginView | null>(null);
-  const [server, setServer] = useState<Server>("cloud");
+  const [server, setServer] = useState<Server>("drivetek");
   const [serverURL, setServerURL] = useState("");
   const [copied, setCopied] = useState(false);
   const session = useRef(0);
@@ -62,7 +63,7 @@ export function AddAccountSheet({ renewHostname, onClose }: { renewHostname: str
   const renewing = view?.renewing ?? !!renewHostname;
   const host = view?.host ?? "the server";
   const normalizedURL = normalizeServerURL(serverURL);
-  const canContinue = server === "cloud" || normalizedURL !== null;
+  const canContinue = server === "drivetek" || normalizedURL !== null;
 
   // The sheet closes itself shortly after logging in.
   useEffect(() => {
@@ -73,7 +74,7 @@ export function AddAccountSheet({ renewHostname, onClose }: { renewHostname: str
 
   const continueLogin = () => {
     if (!canContinue) return;
-    report(LoginService.Start(server === "cloud" ? cloudHostname : normalizedURL!));
+    report(LoginService.Start(server === "drivetek" ? drivetekHostname : normalizedURL!));
   };
   const copyCode = () => {
     report(LoginService.CopyCode());
@@ -90,13 +91,13 @@ export function AddAccountSheet({ renewHostname, onClose }: { renewHostname: str
     case "server":
       content = (
         <div className="flex flex-col gap-4">
-          <Header title="Add Account" subtitle="Log in to Pangolin Cloud or to your own Pangolin server." />
+          <Header title="Add Account" subtitle="Log in to Drivetek or to your own Pangolin server." />
           <div role="radiogroup" aria-label="Server" className="flex flex-col gap-1">
             <Radio
-              checked={server === "cloud"}
-              onSelect={() => setServer("cloud")}
-              title="Pangolin Cloud"
-              detail="app.pangolin.net"
+              checked={server === "drivetek"}
+              onSelect={() => setServer("drivetek")}
+              title="Drivetek"
+              detail="p.aloqaili.xyz"
             />
             <Radio
               checked={server === "selfHosted"}

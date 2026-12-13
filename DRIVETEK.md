@@ -2,7 +2,7 @@
 
 A rebranded build of the [Pangolin client for Windows and Linux](https://github.com/fosrl/windows-linux)
 (AGPL-3.0, © Fossorial, Inc.) for Drivetek's self-hosted Pangolin at
-`pangolin.aloqaili.xyz`. The `drivetek` branch carries the rebrand on top of
+`p.aloqaili.xyz`. The `drivetek` branch carries the rebrand on top of
 upstream; `main` follows upstream. The Android and Apple builds are the sibling
 forks `drivetek-connect-android` and `drivetek-connect-apple`.
 
@@ -53,14 +53,19 @@ forks `drivetek-connect-android` and `drivetek-connect-apple`.
   the app's session (`sshcmd/`, `docs/dev/linux.md`). Windows still copies
   `pangolin ssh`: `DrivetekConnect.exe` is a GUI program and can't hold a
   terminal session.
+- The built-in server is Drivetek's, `https://p.aloqaili.xyz`
+  (`config.DefaultHostname`), in place of Pangolin Cloud. Add Account offers
+  "Drivetek" (the default) or "Self-hosted" with a URL; Pangolin Cloud is gone
+  from the choices but can still be typed as a self-hosted URL. Accounts saved
+  under the server's earlier name, `pangolin.aloqaili.xyz`, count as Drivetek
+  (`config.IsDefaultServer`): its API still answers on that name.
 
 Unchanged, so the server sees a stock client: the device-auth application name
 ("Pangolin Windows Client" / "Pangolin Linux Client"), the tunnel agent, the
-HTTP user agent (`pangolin-windows-<version>`), the default server
-`app.pangolin.net` (sign in with "your own server"), the config file name
+HTTP user agent (`pangolin-windows-<version>`), the config file name
 `pangolin.json` and the DPAPI and keyring entry names. Links to Pangolin's
-documentation, terms and privacy policy, and the "Pangolin CLI", "Pangolin
-Cloud" and "Pangolin server" wording, also stay: they name Pangolin's products.
+documentation, terms and privacy policy, and the "Pangolin CLI" and "Pangolin
+server" wording, also stay: they name Pangolin's products.
 
 **Trade-off:** the stock Pangolin CLI hard-codes the stock app's directories,
 binary, sockets and pipes, so its companion mode (signing in with the app's

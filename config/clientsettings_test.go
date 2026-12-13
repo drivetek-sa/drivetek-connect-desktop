@@ -137,3 +137,22 @@ func TestResetOrgConfigRemovesEmptySection(t *testing.T) {
 		t.Error("an org with nothing left should be removed")
 	}
 }
+
+func TestIsDefaultServer(t *testing.T) {
+	for _, tc := range []struct {
+		hostname string
+		want     bool
+	}{
+		{"https://p.aloqaili.xyz", true},
+		{"https://p.aloqaili.xyz/", true},
+		{" HTTPS://P.ALOQAILI.XYZ ", true},
+		{"https://pangolin.aloqaili.xyz", true},
+		{"https://app.pangolin.net", false},
+		{"https://pangolin.example.com", false},
+		{"", false},
+	} {
+		if got := IsDefaultServer(tc.hostname); got != tc.want {
+			t.Errorf("IsDefaultServer(%q) = %v, want %v", tc.hostname, got, tc.want)
+		}
+	}
+}

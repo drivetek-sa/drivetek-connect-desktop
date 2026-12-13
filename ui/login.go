@@ -10,10 +10,9 @@ import (
 	"time"
 
 	"github.com/fosrl/newt/logger"
+	"github.com/fosrl/windows-linux/config"
 	"github.com/fosrl/windows-linux/managers"
 )
-
-const cloudHostname = "https://app.pangolin.net"
 
 // Steps of the add-account sheet in Settings > Accounts, as in the macOS
 // app's AddAccountSheet.
@@ -165,7 +164,7 @@ func loginOpen(renewHostname string) LoginView {
 
 	s := &loginSession{}
 	if accountManager != nil {
-		if active, _ := accountManager.ActiveAccount(); active != nil && active.Hostname != cloudHostname {
+		if active, _ := accountManager.ActiveAccount(); active != nil && !config.IsDefaultServer(active.Hostname) {
 			// Offer the current server for another self-hosted account.
 			s.serverURL = active.Hostname
 		}
@@ -183,7 +182,7 @@ func loginOpen(renewHostname string) LoginView {
 		}
 	}
 	if autoStart != "" {
-		s.selfHosted = autoStart != cloudHostname
+		s.selfHosted = !config.IsDefaultServer(autoStart)
 		if s.selfHosted {
 			s.serverURL = autoStart
 		}

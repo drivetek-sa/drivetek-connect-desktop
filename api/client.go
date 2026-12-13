@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fosrl/newt/logger"
+	"github.com/fosrl/windows-linux/config"
 	"github.com/fosrl/windows-linux/version"
 )
 
@@ -150,9 +151,9 @@ func (c *APIClient) SetOnUnauthorized(fn func()) {
 func normalizeBaseURL(urlStr string) string {
 	normalized := strings.TrimSpace(urlStr)
 
-	// If empty, return default
+	// If empty, use Drivetek's server
 	if normalized == "" {
-		return "https://app.pangolin.net"
+		return config.DefaultHostname
 	}
 
 	// Add https:// if no scheme

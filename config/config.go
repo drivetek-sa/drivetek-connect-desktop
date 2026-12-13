@@ -17,7 +17,7 @@ const (
 	// ProgramData and AppData directories, so this copy installs beside Pangolin.
 	AppName                             = "Drivetek Connect"
 	AppID                               = "DrivetekConnect"
-	DefaultHostname                     = "https://app.pangolin.net"
+	DefaultHostname                     = "https://p.aloqaili.xyz" // Drivetek's server, in place of Pangolin Cloud
 	ConfigFileName                      = "pangolin.json"
 	LogLevel                            = "info"
 	DefaultDNSOverride                  = true
@@ -1013,4 +1013,15 @@ func GetFriendlyDeviceName() string {
 		return version.OSDisplayName + " Laptop"
 	}
 	return version.OSDisplayName + " Desktop"
+}
+
+// formerDefaultHostname is the Drivetek server's earlier name. Its API still
+// answers, so accounts saved under it keep working.
+const formerDefaultHostname = "https://pangolin.aloqaili.xyz"
+
+// IsDefaultServer reports whether hostname is Drivetek's built-in server,
+// under its current or its earlier name.
+func IsDefaultServer(hostname string) bool {
+	h := strings.TrimRight(strings.TrimSpace(hostname), "/")
+	return strings.EqualFold(h, DefaultHostname) || strings.EqualFold(h, formerDefaultHostname)
 }
