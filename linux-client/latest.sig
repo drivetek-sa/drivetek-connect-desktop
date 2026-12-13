@@ -1,8 +1,8 @@
 untrusted comment: verify with release.pub
-RWRhBJ/PlCahGnPeg2QxsLhQgk0977LOMakMI+sTAEqcGVueF+1vue59u4FmHRTuKeNfiUURHGgOLOO6/F08zuP4UWqtRK7/oAw=
-51a376403f2961ecfd8ef86e95bd9b90e86dfa1acb9c4d8c403011be7834327b  drivetek-connect-amd64-1.0.deb  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-1.0/drivetek-connect-amd64-1.0.deb
-c00cd9f68dc9c26a72635c4e0cff879b8b3b0213a92448152c2febfb1030865b  drivetek-connect-arm64-1.0.deb  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-1.0/drivetek-connect-arm64-1.0.deb
-fbb351e78ef01880f2205777b05693a0a093e67abd8627e9827dd5bea34dcaf1  drivetek-connect-amd64-1.0.rpm  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-1.0/drivetek-connect-amd64-1.0.rpm
-0c5891c6bde4476e9db770b00359b0c6f4e9aa4aaf17d59585de2d70179f5747  drivetek-connect-arm64-1.0.rpm  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-1.0/drivetek-connect-arm64-1.0.rpm
-3625dd409fbe444281ec3ec04c8f75f657c8b5e51bf72f7e5fb59f9ef81e3bd5  drivetek-connect-amd64-1.0.pkg.tar.zst  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-1.0/drivetek-connect-amd64-1.0.pkg.tar.zst
-0d64ab6f946d22458027ef82ec666faa546eeb5b870b06ead227c752e54dc374  drivetek-connect-arm64-1.0.pkg.tar.zst  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-1.0/drivetek-connect-arm64-1.0.pkg.tar.zst
+RWRhBJ/PlCahGhanaHc18iNMpibS/oPvabwAJpgVD0li+wMTdKWH/O5adAwmBSrPb6TH8x5NeRfD2PpHHOGwVLsa7N+Ghb2Pgwk=
+5bf4651acdb0b066f0384e4619e95e22ee12f4c51b9e366208beffdcbd3b6ee0  drivetek-connect-amd64-1.1.deb  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-1.1/drivetek-connect-amd64-1.1.deb
+903cb3580e70ef16773482c2c229e42bec6923678748c0cfb41ac4718a7fc8b3  drivetek-connect-arm64-1.1.deb  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-1.1/drivetek-connect-arm64-1.1.deb
+d72dd0acb4f22dc859a879214e8292ef788cce73f5e28d0e270b06067cbb57dc  drivetek-connect-amd64-1.1.rpm  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-1.1/drivetek-connect-amd64-1.1.rpm
+3babb5577802ff0eab8a754eddf8c64c6dbd16f1fbbe99c61a04055ecae066f4  drivetek-connect-arm64-1.1.rpm  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-1.1/drivetek-connect-arm64-1.1.rpm
+60995eed9cd00648a1fd089bfcfed7c61f377878d59ab0a4c6e6f591216dd949  drivetek-connect-amd64-1.1.pkg.tar.zst  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-1.1/drivetek-connect-amd64-1.1.pkg.tar.zst
+85ecf49b72cd4fd66dacb61141b0fea1a60154d4c1c7009cad244bfde6925bc0  drivetek-connect-arm64-1.1.pkg.tar.zst  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-1.1/drivetek-connect-arm64-1.1.pkg.tar.zst
