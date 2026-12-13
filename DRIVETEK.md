@@ -42,6 +42,11 @@ forks `drivetek-connect-android` and `drivetek-connect-apple`.
   Upstream never refreshes a site's `lastSeen` and RTT while the client reaches
   it on a local (LAN) endpoint, so the status showed it frozen at the moment it
   went local.
+- On Linux a package upgrade outside the app (`pacman -U`, apt, dnf) or a
+  service restart reconnects. Upstream's daemon forgets Always-On when it
+  stops, so the tunnel stayed down until someone opened the app. The daemon now
+  saves the open UIs and Always-On users at stop and restores them in the same
+  boot (`managers/restartstate_linux.go`, `docs/dev/linux.md`).
 
 Unchanged, so the server sees a stock client: the device-auth application name
 ("Pangolin Windows Client" / "Pangolin Linux Client"), the tunnel agent, the

@@ -37,8 +37,19 @@ user session ── pangolin-client           (UI, GDK_BACKEND=x11, attaches to 
 (0755), removes a stale socket, listens, then: `loadStagedUpdate()`, tries to
 install a staged update before anything else (UIs that connect meanwhile get
 `attachUpdating`), relaunches UIs recorded before an update, and starts the
-update checker. On SIGTERM/SIGINT: refuse new attaches, notify UIs
-(ManagerStopping), stop all tunnel processes (parallel), exit. The systemd unit
+update checker. On SIGTERM/SIGINT: refuse new attaches, save the restart state,
+notify UIs (ManagerStopping), stop all tunnel processes (parallel), exit.
+
+Restart state (`managers/restartstate_linux.go`, Drivetek): a package upgrade
+outside the app (`pacman -U`, apt, dnf) or `systemctl restart` stops the daemon,
+which closes the UIs and stops their tunnels, and Always-On only lives in the
+daemon's memory. So at SIGTERM the daemon writes the open UIs' and Always-On
+users' UIDs, with the boot ID, to `/var/lib/drivetek-connect/restart-state.json`.
+The next daemon in the same boot restores Always-On before accepting attaches
+and reopens those UIs (with the updater's list, for signed-in users only), and
+each UI resumes its tunnel through `resumeAlwaysOn`. A state from an earlier
+boot is ignored, and package removal deletes it. Upgrading *to* the first
+version with this still drops the tunnel, since the old daemon saves nothing. The systemd unit
 uses `KillMode=mixed` + `TimeoutStopSec=45` so only the daemon gets SIGTERM and
 can stop tunnels cleanly (restoring DNS/routes).
 

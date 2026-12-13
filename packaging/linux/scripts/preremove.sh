@@ -10,6 +10,8 @@ if [ -d /run/systemd/system ]; then
     systemctl disable --now drivetek-connect.service >/dev/null 2>&1 || true
     # Tells postinstall.sh that a later install is a reinstall, not an upgrade.
     mkdir -p -m 0700 /var/lib/drivetek-connect && touch /var/lib/drivetek-connect/.removed
+    # The stopped daemon saved who was connected; a reinstall must not reconnect them.
+    rm -f /var/lib/drivetek-connect/restart-state.json
 fi
 # With the service stopped, take the DNS block page CA out of the system trust
 # store and browser policies, and delete its key.

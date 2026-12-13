@@ -97,6 +97,10 @@ func Run() error {
 		return err
 	}
 
+	// Before any UI can attach: a UI that starts now must see the restored
+	// Always-On to resume its tunnel.
+	reopenUIs := restoreRestartState()
+
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
 
@@ -117,8 +121,8 @@ func Run() error {
 	// any UI starts, as the Windows service does; UIs that start meanwhile wait.
 	loadStagedUpdate()
 	go func() {
-		if !installStagedUpdate(0, false, func([]uint32) { restartUIsAfterUpdate() }) {
-			restartUIsAfterUpdate()
+		if !installStagedUpdate(0, false, func([]uint32) { restartUIsAfterUpdate(reopenUIs) }) {
+			restartUIsAfterUpdate(reopenUIs)
 		}
 	}()
 	go checkForUpdates()
@@ -128,6 +132,7 @@ func Run() error {
 	attachedUIsLock.Lock()
 	daemonStopping = true
 	attachedUIsLock.Unlock()
+	saveRestartState()
 	listener.Close()
 	IPCServerNotifyManagerStopping()
 	stopAllTunnelProcesses()
@@ -438,11 +443,21 @@ func prepareUpdateRestart() {
 }
 
 // restartUIsAfterUpdate reopens the UIs that were open when an update
-// started, once the updated daemon is running.
-func restartUIsAfterUpdate() {
+// started, and the extra ones the restart state asks for (see
+// restartstate_linux.go), once the updated daemon is running.
+func restartUIsAfterUpdate(extra []uint32) {
 	uids, _ := updater.TakeUIRelaunchAfterUpdate()
-	for _, uid := range uids {
+	defer func() {
+		pendingRestartUIsLock.Lock()
+		pendingRestartUIs = nil
+		pendingRestartUIsLock.Unlock()
+	}()
+	for _, uid := range sortedUIDs(append(uids, extra...)) {
 		if uiAttached(uid) {
+			continue
+		}
+		if !userSignedIn(uid) {
+			logger.Info("Not reopening the UI for uid %d: not signed in", uid)
 			continue
 		}
 		if err := launchUIForUser(uid); err != nil {
