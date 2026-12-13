@@ -28,6 +28,11 @@ const (
 	DefaultAutoDownloadUpdatesEnabled   = false
 	DefaultUpdateCheckIntervalSeconds   = 86400
 	MinUpdateCheckIntervalSeconds       = 3600
+
+	// DefaultAlwaysOn is Always-On for a user who never turned it off
+	// (Drivetek; upstream has none). Only the Linux daemon uses it: it keeps
+	// such a user's tunnel up whenever they are signed in to the desktop.
+	DefaultAlwaysOn = true
 )
 
 // Config represents the per-user application configuration stored under

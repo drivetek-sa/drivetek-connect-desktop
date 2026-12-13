@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"sync/atomic"
 	"time"
 
 	"github.com/fosrl/newt/logger"
@@ -14,34 +15,47 @@ const (
 	startupRetryMaxDelay     = 5 * time.Minute
 )
 
+// quietRepeatedConnectErrors is set while the keepalive, not the user, is
+// connecting: a tunnel error that is already shown is then not notified
+// again, since the keepalive retries every couple of minutes.
+var quietRepeatedConnectErrors atomic.Bool
+
+// alwaysOnEnabled reports this user's Always-On. The manager holds it (and on
+// Linux saves it, and `drivetek-connect --keepalive` can change it from a
+// shell), so it is asked each time; the last known value covers a lost
+// manager connection.
 func alwaysOnEnabled() bool {
+	enabled, err := managers.IPCClientAlwaysOnState()
 	alwaysOnMutex.Lock()
 	defer alwaysOnMutex.Unlock()
+	if err == nil {
+		alwaysOn = enabled
+	}
 	return alwaysOn
 }
 
+// setAlwaysOn tells the manager this user's Always-On. It is always sent,
+// since the manager's value may have changed without this UI knowing.
 func setAlwaysOn(enabled bool) {
 	alwaysOnMutex.Lock()
-	changed := alwaysOn != enabled
 	alwaysOn = enabled
 	alwaysOnMutex.Unlock()
-	if !changed {
-		return
-	}
 	if err := managers.IPCClientSetAlwaysOn(enabled); err != nil {
 		logger.Error("Failed to tell the manager Always-On is %v: %v", enabled, err)
 	}
 }
 
-// handleAlwaysOnStopped runs when the tunnel reaches Stopped. A user or
-// error shutdown clears Always-On. A lost tunnel reconnects while Always-On is set.
+// handleAlwaysOnStopped runs when the tunnel reaches Stopped. Only the user
+// turns Always-On off (Disconnect, Quit, signing out, or
+// `drivetek-connect --keepalive pause`); a tunnel that stops for any other
+// reason is reconnected while it is on. A lost tunnel reconnects at once; one
+// stopped by an error is left to the daemon's keepalive, which retries with a
+// growing delay (Linux).
 func handleAlwaysOnStopped() {
 	if tunnelManager == nil {
 		return
 	}
 	switch tunnelManager.TakeStopReason() {
-	case tunnel.StopReasonError, tunnel.StopReasonUser:
-		setAlwaysOn(false)
 	case tunnel.StopReasonLost:
 		if !alwaysOnEnabled() {
 			return
@@ -57,10 +71,67 @@ func reconnectAlwaysOn() {
 	logger.Info("Always-On: reconnecting after the tunnel dropped")
 	if err := tunnelManager.Connect(); err != nil {
 		logger.Error("Always-On reconnect failed: %v", err)
-		setAlwaysOn(false)
 		notifyConnectionError(err, "Connection Failed")
 		publish()
 	}
+}
+
+// keepAliveConnect answers the daemon's keepalive (UIActionKeepAliveConnect):
+// it connects if Always-On is on, the app is set up and signed in, and the
+// tunnel is stopped, and otherwise does nothing. A failure is logged and
+// shown in the app but not notified, since the daemon asks again; the same
+// error notification would otherwise repeat every couple of minutes.
+func keepAliveConnect() {
+	am := authManager
+	switch {
+	case tunnelManager == nil || am == nil:
+		return
+	case !alwaysOnEnabled():
+		logger.Info("Keepalive: Always-On is paused; not connecting")
+		return
+	case onboardingNeeded():
+		logger.Info("Keepalive: setup is not finished; not connecting")
+		return
+	case !am.IsAuthenticated():
+		logger.Info("Keepalive: not signed in; not connecting")
+		return
+	case !tunnelIsStopped():
+		// The daemon sees no tunnel process. If this UI still shows one
+		// starting or up, it died unnoticed: stopping it as lost makes
+		// handleAlwaysOnStopped reconnect.
+		tunnelManager.StopIfTunnelGone()
+		return
+	}
+	if am.IsServerDown() {
+		_ = am.CheckHealthAndSetState()
+		if am.IsServerDown() {
+			logger.Info("Keepalive: server unreachable; not connecting yet")
+			return
+		}
+		// As in waitForServer: the account wasn't loaded while it was down.
+		if err := am.Initialize(); err != nil {
+			logger.Error("Keepalive: failed to reload account: %v", err)
+		}
+		publish()
+	}
+	if !am.IsAuthenticated() || am.SessionExpired() || am.CurrentOrg() == nil {
+		logger.Info("Keepalive: not signed in or no organization selected; not connecting")
+		return
+	}
+	if !tunnelIsStopped() {
+		return
+	}
+	logger.Info("Keepalive: the tunnel is down; connecting")
+	quietRepeatedConnectErrors.Store(true)
+	if err := tunnelManager.Connect(); err != nil {
+		logger.Error("Keepalive connect failed: %v", err)
+		message := err.Error()
+		if connErr, ok := err.(*tunnel.ConnectionError); ok {
+			message = connErr.Message
+		}
+		setConnectionError(message)
+	}
+	publish()
 }
 
 func tunnelIsStopped() bool {
@@ -147,7 +218,6 @@ func resumeAlwaysOn(am *auth.AuthManager) {
 	}
 	if err := tunnelManager.Connect(); err != nil {
 		logger.Error("Always-On resume failed: %v", err)
-		setAlwaysOn(false)
 		notifyConnectionError(err, "Connection Failed")
 		publish()
 	}
@@ -187,9 +257,6 @@ func autoConnect(am *auth.AuthManager) {
 
 	if err := tunnelManager.Connect(); err != nil {
 		logger.Error("Auto-connect failed: %v", err)
-		if stopped := tunnelManager.State(); stopped == tunnel.StateStopped || stopped == tunnel.StateStopping {
-			setAlwaysOn(false)
-		}
 		notifyConnectionError(err, "Connection Failed")
 		publish()
 	}

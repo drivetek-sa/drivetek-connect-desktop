@@ -88,7 +88,8 @@ serialized by `rpcMutex` on the client.
 Methods today: Quit, UpdateState, Update, StartTunnel, StopTunnel,
 StopAllTunnels, IsCLIInstalled, InstallCLI, Get/Save/DeleteUserSecrets,
 GetDevicePosture, CheckForUpdates, SetAlwaysOn, AlwaysOnEnabled, UpdateVersion,
-AutoDownloadUpdatesTurnedOn.
+AutoDownloadUpdatesTurnedOn. The UI asks AlwaysOnEnabled whenever it needs
+the value, since the Linux daemon saves it and `--keepalive` can change it.
 
 Notifications: ManagerStopping, UpdateFound, UpdateProgress, TunnelStateChange,
 UIAction (carries a session ID; only the UI whose `currentSessionID()` matches
@@ -127,7 +128,9 @@ Side channels outside the gob IPC:
 
 Only one tunnel name is used in practice: `tunnel.DefaultTunnelName = "olm"`.
 
-Quitting from the tray (`quit()` in `ui/actions.go`) clears Always-On, calls
+Quitting from the tray (`quit()` in `ui/actions.go`) clears Always-On (on
+Linux that is the saved "pause" the keepalive honours, see
+[linux.md](linux.md#always-on-keepalive-drivetek-managerskeepalive_linuxgo)), calls
 IPC `StopAllTunnels`, then exits; it does **not** use the IPC `Quit` method
 (legacy, see windows.md). If the UI goes away any other way (crash, killed,
 update restart), the tunnel keeps running in the manager and the next UI

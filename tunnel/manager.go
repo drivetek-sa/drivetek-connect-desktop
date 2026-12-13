@@ -471,6 +471,30 @@ func (tm *Manager) AdoptRunningTunnel(orgID string) bool {
 	return true
 }
 
+// StopIfTunnelGone stops a tunnel this UI shows as starting or up when the
+// tunnel process has gone (its API doesn't answer), as a lost connection, so
+// Always-On reconnects it. Status polling only notices a dead tunnel once it
+// was running, so one that died while starting would otherwise show as
+// starting for good. A connect that hasn't started the tunnel process yet
+// (no status polling) is left alone. It reports whether it stopped the tunnel.
+// (Drivetek: used by the daemon's keepalive.)
+func (tm *Manager) StopIfTunnelGone() bool {
+	tm.mu.RLock()
+	state, polling := tm.currentState, tm.pollingActive
+	tm.mu.RUnlock()
+	if state == StateStopped || state == StateStopping || !polling {
+		return false
+	}
+	if _, err := tm.GetOLMStatus(); err == nil {
+		return false
+	}
+	logger.Info("Tunnel shows as %s but its process is gone; stopping it as lost", state)
+	if err := tm.disconnect(StopReasonLost); err != nil {
+		logger.Error("Failed to stop the lost tunnel: %v", err)
+	}
+	return true
+}
+
 // Disconnect stops the tunnel because the user asked to.
 func (tm *Manager) Disconnect() error {
 	return tm.disconnect(StopReasonUser)

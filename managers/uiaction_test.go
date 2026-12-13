@@ -10,6 +10,7 @@ func TestUIActionValues(t *testing.T) {
 		UIActionExitNodeNone:     5,
 		UIActionRefreshExitNodes: 6,
 		UIActionDropReceiveNow:   7,
+		UIActionKeepAliveConnect: 8,
 		UIActionDropSendBase:     32768,
 		UIActionExitNodeBase:     65536,
 	}

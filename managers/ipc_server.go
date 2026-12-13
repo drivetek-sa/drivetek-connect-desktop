@@ -53,28 +53,49 @@ type ManagerService struct {
 	session uint32
 }
 
-func setUserAlwaysOn(sid string, enabled bool) {
+// Where a user's Always-On value came from, for --keepalive status.
+const (
+	keepAliveSourceDefault = "default"
+	keepAliveSourceApp     = "app"
+	keepAliveSourceShell   = "shell"
+	keepAliveSourceSignOut = "sign-out"
+	keepAliveSourceRestart = "restart"
+)
+
+// setUserAlwaysOn sets a user's Always-On. source says who changed it
+// ("app", "shell", ...); on Linux the value is saved (alwaysOnChanged).
+func setUserAlwaysOn(sid string, enabled bool, source string) {
 	if sid == "" {
 		return
 	}
 	alwaysOnUsersLock.Lock()
 	defer alwaysOnUsersLock.Unlock()
-	if enabled {
-		alwaysOnUsers[sid] = true
-	} else {
-		delete(alwaysOnUsers, sid)
-	}
+	alwaysOnUsers[sid] = enabled
+	alwaysOnChanged(sid, enabled, source)
 }
 
+// userAlwaysOn reports a user's Always-On. A user the manager has not heard
+// about since it started gets alwaysOnDefault: the saved value on Linux, off
+// on Windows.
 func userAlwaysOn(sid string) bool {
+	if sid == "" {
+		return false
+	}
 	alwaysOnUsersLock.Lock()
 	defer alwaysOnUsersLock.Unlock()
-	return alwaysOnUsers[sid]
+	enabled, ok := alwaysOnUsers[sid]
+	if !ok {
+		enabled = alwaysOnDefault(sid)
+		alwaysOnUsers[sid] = enabled
+	}
+	return enabled
 }
 
 func (s *ManagerService) SetAlwaysOn(enabled bool) {
-	setUserAlwaysOn(s.clientUserKey, enabled)
-	logger.Info("Always-On for %s: %v", s.clientUserKey, enabled)
+	if userAlwaysOn(s.clientUserKey) != enabled {
+		logger.Info("Always-On for %s: %v", s.clientUserKey, enabled)
+	}
+	setUserAlwaysOn(s.clientUserKey, enabled, keepAliveSourceApp)
 }
 
 func (s *ManagerService) AlwaysOnEnabled() bool {

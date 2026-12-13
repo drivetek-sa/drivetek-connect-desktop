@@ -42,14 +42,17 @@ notify UIs (ManagerStopping), stop all tunnel processes (parallel), exit.
 
 Restart state (`managers/restartstate_linux.go`, Drivetek): a package upgrade
 outside the app (`pacman -U`, apt, dnf) or `systemctl restart` stops the daemon,
-which closes the UIs and stops their tunnels, and Always-On only lives in the
-daemon's memory. So at SIGTERM the daemon writes the open UIs' and Always-On
+which closes the UIs and stops their tunnels. So at SIGTERM the daemon writes the open UIs' and Always-On
 users' UIDs, with the boot ID, to `/var/lib/drivetek-connect/restart-state.json`.
 The next daemon in the same boot restores Always-On before accepting attaches
 and reopens those UIs (with the updater's list, for signed-in users only), and
 each UI resumes its tunnel through `resumeAlwaysOn`. A state from an earlier
-boot is ignored, and package removal deletes it. Upgrading *to* the first
-version with this still drops the tunnel, since the old daemon saves nothing. The systemd unit
+boot is ignored, and package removal deletes it. Always-On itself is now
+saved per user (keepalive, below), so the restart state's Always-On list only
+matters when upgrading from the version that kept it in memory: a user whose
+UI was open with it off keeps it off. The restart state reopens UIs at once;
+the keepalive covers everything else (another boot, a UI that failed to
+reopen, a crash). The systemd unit
 uses `KillMode=mixed` + `TimeoutStopSec=45` so only the daemon gets SIGTERM and
 can stop tunnels cleanly (restoring DNS/routes).
 
@@ -63,10 +66,13 @@ Every connection: 10s deadline, `SO_PEERCRED` gives uid + pid, then one request 
 | `A` + u32 LE action | ask this uid's UI to do a `UIAction` (e.g. `UIActionShow`) | `0` delivered, `1` no UI |
 | `S` + u32 LE uid + CLI secrets request | CLI companion mode | see `managers/cli_secrets.go`; uid must equal the caller's unless caller is root (CLI under sudo sends `SUDO_UID`) |
 | `Q` | is an update installing? | `0` ready, `1` still installing |
+| `K` + u32 LE uid + op (`s` status, `p` pause, `r` resume) | `drivetek-connect --keepalive` (Drivetek) | u8 status (`0` OK, `1` error), u32 LE length, `KeepAliveStatus` JSON or error text; uid rule as `S` |
 
 One UI per UID (`attachedUIs`). A second launch gets `attachAlreadyRunning`,
 and `main_linux.go` then sends `A UIActionShow` so the running UI shows a
-window, then exits. The attach records a polkit subject (`pid,start-time,uid`)
+window, then exits. A second copy started by the daemon (env
+`DRIVETEK_CONNECT_STARTED_BY_DAEMON=1`) or by `--autostart` exits without
+showing the window. The attach records a polkit subject (`pid,start-time,uid`)
 for later authorization prompts.
 
 If the socket can't be reached, the UI still starts but shows a warning with
@@ -91,12 +97,61 @@ When the UI's IPC connection closes (`IPCServerListen` returns `done`):
    the daemon isn't stopping, wait 2s, check `loginctl show-user <uid>
    --property=State` is `active`/`online` (so sign-out/crash-at-logout doesn't
    count as quit), and no other UI is attached → install silently.
-3. Otherwise `relaunchUIIfAlwaysOn`: if Always-On is set for the uid, relaunch
-   after 1s via `systemd-run --user --machine=<user>@.host --collect
-   --unit=pangolin-client-ui-<ts> <exe>`. More than 5 relaunches in a minute →
-   give up and clear Always-On. A relaunch failure also clears it.
+3. Otherwise `keepAliveUIDetached`: after 1s, wake the Always-On keepalive
+   (below), which starts the UI again if Always-On is on.
 
 The UI's Quit clears Always-On first, so a quit doesn't trigger a relaunch.
+
+### Always-On keepalive (Drivetek, `managers/keepalive_linux.go`)
+
+Added 2026-12-13 after Luna lost its tunnel for hours: the daemon was
+restarted at 01:10, the UI exited with it, the in-memory Always-On was gone,
+and nothing started the UI again (the restart state above fixes that one
+case). Upstream also gave up after 5 relaunches in a minute or one failed
+launch and cleared Always-On, and a tunnel stopped by an error stayed down.
+
+- **Saved per user.** `/var/lib/drivetek-connect/keepalive/<uid>.json`
+  (`{"alwaysOn","source","changed"}`, root, 0600). `userAlwaysOn` reads it the
+  first time the daemon is asked about a uid; `setUserAlwaysOn` writes it when
+  the value changes. A uid with no file gets `config.DefaultAlwaysOn` (true).
+  The file is created on a user's first UI attach, so only users who have
+  opened the app are looked after.
+- **Who turns it off:** only the user. Disconnect (tray, window or bar
+  widget), Quit, removing the active account, or `--keepalive pause`. Connect
+  and `--keepalive resume` turn it on. A failed connect, an error stop or a
+  lost tunnel no longer clear it (they did upstream).
+- **Loop:** every 5s (and at once after a detach, a resume or a Connect),
+  for each uid with a file or an attached UI, while Always-On is on and the
+  daemon is not stopping or installing an update:
+  - UI attached, a tunnel this uid started is running → nothing. After it has
+    been up for 1 min the failure count resets.
+  - UI attached, no tunnel (and no other user's) for 20s → send
+    `UIActionKeepAliveConnect` (8). The UI (`keepAliveConnect` in
+    `ui/alwayson.go`) connects quietly if it is set up, signed in, has an org
+    and the server answers; otherwise it does nothing. A connect error goes
+    to the status view, and a tunnel error already on screen isn't notified
+    again (`quietRepeatedConnectErrors`), since this repeats. If the UI still
+    shows the tunnel starting or up, `tunnel.Manager.StopIfTunnelGone` checks
+    the OLM API and, if it doesn't answer, stops it as lost so the UI's own
+    reconnect runs (status polling only notices a dead tunnel once it reached
+    Running, so one that died while starting showed "connecting" for good).
+  - No UI, the user has an active X11/Wayland session (`loginctl show-user`
+    `Display` → `show-session` `Type`) for 15s → `launchUIForUser`
+    (`systemd-run --user --machine=<user>@.host --collect
+    --unit=drivetek-connect-ui-<ms> --setenv=DRIVETEK_CONNECT_STARTED_BY_DAEMON=1
+    <exe>`). Not attached 15s later, or systemd-run failed → retry later.
+    The 15s grace lets the autostart entry or the post-update relaunch win.
+  - No graphical session → wait (logged once).
+  Each try counts a failure; the next try waits 1s, doubling to a 2 min cap,
+  forever. Every try and every give-up-for-now is logged with the wait.
+- The UI still reconnects at once on a lost tunnel (`StopReasonLost`); the
+  daemon's 20s grace leaves room for that, an account switch, or a connect
+  in progress.
+- **Shell:** `drivetek-connect --keepalive [status|pause|resume]` (`K`
+  request; under sudo it acts for `SUDO_UID`). Pause leaves the tunnel as it
+  is; it only stops anything bringing it back.
+- Windows is unchanged: Always-On stays in memory and off by default
+  (`keepalive_windows.go`), but connect failures no longer clear it there either.
 
 ## Admin rights
 

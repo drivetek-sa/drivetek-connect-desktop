@@ -129,10 +129,20 @@ func readRestartState(path, bootID string) (uis, alwaysOn []uint32) {
 // restoreRestartState restores Always-On from the state the last daemon saved
 // and returns the UIs to reopen. Call it before UIs can attach, so a UI that
 // starts meanwhile sees Always-On and resumes its tunnel.
+//
+// Always-On is also saved per user (keepalive_linux.go), so this only adds
+// something after an upgrade from a version that kept it in memory: a user
+// whose UI was open with Always-On off keeps it off instead of getting the
+// default (on).
 func restoreRestartState() []uint32 {
 	uis, alwaysOn := readRestartState(restartStateFile, currentBootID())
 	for _, uid := range alwaysOn {
-		setUserAlwaysOn(strconv.FormatUint(uint64(uid), 10), true)
+		setUserAlwaysOn(strconv.FormatUint(uint64(uid), 10), true, keepAliveSourceRestart)
+	}
+	for _, uid := range uis {
+		if !slices.Contains(alwaysOn, uid) {
+			saveAlwaysOnIfUnset(uid, false, keepAliveSourceRestart)
+		}
 	}
 	reopen := sortedUIDs(append(uis, alwaysOn...))
 	if len(reopen) > 0 {

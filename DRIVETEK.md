@@ -76,6 +76,33 @@ session) does not find Drivetek Connect. The CLI still works with its own
 sign-in, and on Linux `drivetek-connect ssh` covers its SSH command. The AUR files (`packaging/linux/aur/`, `aur.yml`) are upstream's and
 unused.
 
+## Always-On keepalive
+
+The tunnel comes back by itself, as `tailscale-keepalive` did for Tailscale,
+unless you paused it (Linux):
+
+- Always-On is on by default and saved per user by the daemon
+  (`/var/lib/drivetek-connect/keepalive/<uid>.json`), so a daemon restart, an
+  update or a reboot doesn't lose it.
+- While it is on and you are signed in to the desktop, the daemon starts the
+  app if it isn't running and asks it to connect if your tunnel has been down
+  for 20 s, retrying from 1 s up to every 2 minutes, without giving up.
+- Disconnect or Quit in the app (or the bar widget's disconnect), or signing
+  out of the account, pauses it until you connect again. From a shell:
+
+  ```sh
+  drivetek-connect --keepalive          # status
+  drivetek-connect --keepalive pause    # nothing reconnects until you connect or resume
+  drivetek-connect --keepalive resume   # start the app and connect if needed
+  ```
+
+  Pause leaves a running tunnel up; disconnect in the app to take it down.
+- The log (`/var/log/drivetek-connect/pangolin.log`) has an `Always-On:` line
+  for every try and every wait.
+
+Details: [docs/dev/linux.md](docs/dev/linux.md#always-on-keepalive-drivetek-managerskeepalive_linuxgo).
+Windows keeps upstream's behaviour.
+
 ## Omarchy bar widget
 
 `omarchy-plugin/` is a haseen/Omarchy bar widget (`t1nk33r.drivetek-connect`,

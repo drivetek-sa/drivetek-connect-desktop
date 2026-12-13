@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -39,6 +40,10 @@ const (
 	// daemonRequestUpdateStatus asks whether an update is being installed, for
 	// a UI told attachUpdating. Reply: 0 ready, 1 still installing.
 	daemonRequestUpdateStatus byte = 'Q'
+	// daemonRequestKeepAlive serves `drivetek-connect --keepalive`. It is
+	// followed by a uint32 UID and an operation byte (keepalive_linux.go);
+	// the UID rule is daemonRequestCLISecrets's.
+	daemonRequestKeepAlive byte = 'K'
 )
 
 // Replies to daemonRequestAttachUI.
@@ -126,6 +131,7 @@ func Run() error {
 		}
 	}()
 	go checkForUpdates()
+	startKeepAlive()
 
 	sig := <-signals
 	logger.Info("Drivetek Connect daemon stopping on %v", sig)
@@ -185,6 +191,21 @@ func handleDaemonConn(conn *net.UnixConn) {
 			return
 		}
 		serveCLISecrets(conn, strconv.FormatUint(uint64(forUID), 10))
+	case daemonRequestKeepAlive:
+		var forUID uint32
+		if err := binary.Read(conn, binary.LittleEndian, &forUID); err != nil {
+			return
+		}
+		var op [1]byte
+		if _, err := io.ReadFull(conn, op[:]); err != nil {
+			return
+		}
+		if uid != 0 && forUID != uid {
+			logger.Error("Daemon: uid %d asked to change Always-On for uid %d", uid, forUID)
+			writeKeepAliveReply(conn, 1, []byte("permission denied"))
+			return
+		}
+		serveKeepAlive(conn, forUID, op[0])
 	default:
 		logger.Error("Daemon: unknown request %q from uid %d", request[0], uid)
 	}
@@ -270,6 +291,7 @@ func attachUI(conn *net.UnixConn, uid uint32, pid int32) {
 
 	key := strconv.FormatUint(uint64(uid), 10)
 	logger.Info("UI attached for uid %d", uid)
+	keepAliveNoteAttached(uid)
 	done := IPCServerListen(pipes.ourReader, pipes.ourWriter, pipes.ourEvents, tokenForUID(uid), key, uid)
 	go func() {
 		<-done
@@ -277,7 +299,7 @@ func attachUI(conn *net.UnixConn, uid uint32, pid int32) {
 		detach()
 		logger.Info("UI detached for uid %d", uid)
 		if !installStagedUpdateAfterQuit(uid, key) {
-			relaunchUIIfAlwaysOn(uid, key)
+			keepAliveUIDetached(uid)
 		}
 	}()
 }
@@ -351,62 +373,9 @@ func closeFiles(files ...*os.File) {
 func (p *ipcPipes) closeOurs()   { closeFiles(p.ourReader, p.ourWriter, p.ourEvents) }
 func (p *ipcPipes) closeTheirs() { closeFiles(p.theirReader, p.theirWriter, p.theirEvents) }
 
-// Always-On keeps the UI running, as on Windows: if the UI goes away while
-// Always-On is set (Quit clears it first), it is started again in the
-// user's session. A run of quick failures gives up and clears Always-On.
-const (
-	alwaysOnRelaunchDelay   = time.Second
-	alwaysOnRelaunchWindow  = time.Minute
-	alwaysOnRelaunchMaxRuns = 5
-)
-
-var (
-	relaunchTimes     = make(map[uint32][]time.Time)
-	relaunchTimesLock sync.Mutex
-)
-
-func relaunchUIIfAlwaysOn(uid uint32, key string) {
-	attachedUIsLock.Lock()
-	stopping := daemonStopping
-	attachedUIsLock.Unlock()
-	if stopping || !userAlwaysOn(key) {
-		return
-	}
-
-	relaunchTimesLock.Lock()
-	now := time.Now()
-	recent := relaunchTimes[uid][:0]
-	for _, t := range relaunchTimes[uid] {
-		if now.Sub(t) < alwaysOnRelaunchWindow {
-			recent = append(recent, t)
-		}
-	}
-	tooMany := len(recent) >= alwaysOnRelaunchMaxRuns
-	if !tooMany {
-		recent = append(recent, now)
-	}
-	relaunchTimes[uid] = recent
-	relaunchTimesLock.Unlock()
-	if tooMany {
-		logger.Error("Always-On: UI for uid %d keeps exiting, giving up", uid)
-		setUserAlwaysOn(key, false)
-		return
-	}
-
-	time.Sleep(alwaysOnRelaunchDelay)
-	if uiAttached(uid) {
-		return
-	}
-	if err := launchUIForUser(uid); err != nil {
-		logger.Error("Always-On: failed to restart the UI for uid %d: %v", uid, err)
-		setUserAlwaysOn(key, false)
-		return
-	}
-	logger.Info("Always-On: restarted the UI for uid %d", uid)
-}
-
 // launchUIForUser starts the UI as a transient unit in the user's systemd
-// instance, which carries their graphical session's environment.
+// instance, which carries their graphical session's environment. The UI is
+// told the daemon started it, so it exits quietly if one is already running.
 func launchUIForUser(uid uint32) error {
 	u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
 	if err != nil {
@@ -417,8 +386,8 @@ func launchUIForUser(uid uint32) error {
 		return err
 	}
 	out, err := exec.Command("systemd-run", "--user", "--machine="+u.Username+"@.host",
-		"--collect", "--quiet", "--unit=drivetek-connect-ui-"+strconv.FormatInt(time.Now().Unix(), 10),
-		exe).CombinedOutput()
+		"--collect", "--quiet", "--unit=drivetek-connect-ui-"+strconv.FormatInt(time.Now().UnixMilli(), 10),
+		"--setenv="+KeepAliveLaunchEnv+"=1", exe).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, out)
 	}

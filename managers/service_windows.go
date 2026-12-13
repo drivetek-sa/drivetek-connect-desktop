@@ -186,7 +186,7 @@ func (service *managerService) Execute(args []string, r <-chan svc.ChangeRequest
 			alive := aliveSessions[session]
 			procsLock.Unlock()
 			if !alive {
-				setUserAlwaysOn(clientWindowsSID, false)
+				setUserAlwaysOn(clientWindowsSID, false, keepAliveSourceSignOut)
 				return
 			}
 			if stoppingManager {
@@ -267,7 +267,7 @@ func (service *managerService) Execute(args []string, r <-chan svc.ChangeRequest
 
 			if stoppingManager || !stillAlive || !userAlwaysOn(clientWindowsSID) {
 				if !stillAlive {
-					setUserAlwaysOn(clientWindowsSID, false)
+					setUserAlwaysOn(clientWindowsSID, false, keepAliveSourceSignOut)
 				}
 				// The user quit Pangolin (not a logoff or manager stop): install a
 				// silently downloaded update once no other session's UI is running.

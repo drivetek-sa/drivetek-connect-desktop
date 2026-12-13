@@ -111,6 +111,9 @@ func deleteAccount(userID string) {
 		setConnectionError("")
 		setLoggingOut(true)
 		defer setLoggingOut(false)
+		// Signing out pauses Always-On until the next Connect, so the
+		// keepalive doesn't connect the next account by itself.
+		setAlwaysOn(false)
 		logger.Info("Stopping tunnel before removing the active account")
 		if err := managers.IPCClientStopTunnel(); err != nil {
 			logger.Error("Failed to stop tunnel before removing account: %v", err)

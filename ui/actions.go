@@ -113,10 +113,12 @@ func toggleConnection() {
 		setConnectionError("")
 		publish()
 		openStatusTabOnConnect()
+		// Connect turns Always-On on and it stays on if this attempt fails,
+		// so the keepalive keeps trying until the user disconnects.
 		setAlwaysOn(true)
+		quietRepeatedConnectErrors.Store(false)
 		if err := tunnelManager.Connect(); err != nil {
 			logger.Error("Failed to start tunnel: %v", err)
-			setAlwaysOn(false)
 			setPendingTunnel(nil)
 			notifyConnectionError(err, "Connection Failed")
 		}
@@ -128,6 +130,7 @@ func toggleConnection() {
 		off := false
 		setPendingTunnel(&off)
 		publish()
+		// Disconnect pauses Always-On until the next Connect.
 		setAlwaysOn(false)
 		if err := tunnelManager.Disconnect(); err != nil {
 			logger.Error("Failed to stop tunnel: %v", err)
@@ -272,7 +275,9 @@ func logout() {
 	deleteAccount(accountManager.ActiveUserID)
 }
 
-// quit stops any active tunnels and exits the UI process. The manager service keeps running.
+// quit stops any active tunnels and exits the UI process. The manager service
+// keeps running. Quitting pauses Always-On until the next Connect, so the
+// daemon doesn't start the app again.
 func quit() {
 	setAlwaysOn(false)
 	_ = managers.IPCClientStopAllTunnels() // ignore errors (e.g. no manager connection)

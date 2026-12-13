@@ -22,6 +22,11 @@ const (
 	// UIActionDropReceiveNow collects this device's Drop inbox and refreshes
 	// the inbox list in drop.json at once, without waiting for the next poll.
 	UIActionDropReceiveNow
+	// UIActionKeepAliveConnect is sent by the daemon's Always-On keepalive
+	// when this user's tunnel has been down for a while. The UI connects
+	// quietly if it can (signed in, set up, tunnel stopped) and does nothing
+	// otherwise; the daemon asks again later with a growing delay.
+	UIActionKeepAliveConnect
 )
 
 // UIActionDropSendBase plus an index into drop.json's "inboxes" asks the UI

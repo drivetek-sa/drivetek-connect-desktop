@@ -46,6 +46,8 @@ func registerIPCCallbacks() {
 			go refreshExitNodes()
 		case managers.UIActionDropReceiveNow:
 			dropRefreshSoon()
+		case managers.UIActionKeepAliveConnect:
+			go keepAliveConnect()
 		default:
 			if id, ok := action.ExitNodeID(); ok {
 				go selectExitNode(strconv.Itoa(id))
@@ -73,8 +75,13 @@ func registerIPCCallbacks() {
 		if message == "" {
 			message = fmt.Sprintf("Error code: %s", err.Code)
 		}
+		stateMu.RLock()
+		repeated := message == connectionError
+		stateMu.RUnlock()
 		setConnectionError(message)
-		showConnectionErrorNotification("Connection Error", message)
+		if !repeated || !quietRepeatedConnectErrors.Load() {
+			showConnectionErrorNotification("Connection Error", message)
+		}
 		publish()
 	})
 }

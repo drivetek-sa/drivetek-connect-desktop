@@ -115,7 +115,7 @@ on disk and the next daemon start installs them.
 | User quits Pangolin | UI exits, session still alive, Always-On off, no other session's UI → silent msiexec | UI detaches, Always-On off, after 2s `loginctl` says user active/online, no other UI attached → silent install |
 | UI launch | `goStartProcess`: no other UI → install with msiexec progress on that desktop instead of launching; new service launches the UI | attach replies `attachUpdating` (3); UI runs `ui.RunInstallingUpdate` ("Updating Pangolin…" window), polls `Q` every 2s (≤15 min), then `syscall.Exec`s itself so the new binary runs |
 | Manager start (boot) | install before launching any UI | install before any attach succeeds |
-| Always-On relaunch | relaunch path installs first | relaunch goes through the attach path |
+| Always-On relaunch | relaunch path installs first | keepalive launch goes through the attach path |
 | Sign-out / reboot / shutdown | never | never (logind check; shutdown check) |
 | Manual "Install Update" | admin (UAC token) | admin (root/sudo/wheel/admin) if nothing staged; **anyone** if staged (same as quitting) |
 

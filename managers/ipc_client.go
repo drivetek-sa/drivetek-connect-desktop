@@ -542,20 +542,27 @@ func IPCClientSetAlwaysOn(enabled bool) error {
 }
 
 func IPCClientAlwaysOn() bool {
+	enabled, err := IPCClientAlwaysOnState()
+	if err != nil && !errors.Is(err, errIPCNotConnected) {
+		logger.Error("Always-On: failed to query manager: %v", err)
+	}
+	return enabled
+}
+
+// IPCClientAlwaysOnState asks the manager for this user's Always-On.
+func IPCClientAlwaysOnState() (bool, error) {
 	rpcMutex.Lock()
 	defer rpcMutex.Unlock()
 
 	if rpcEncoder == nil {
-		return false
+		return false, errIPCNotConnected
 	}
 	if err := rpcEncoder.Encode(AlwaysOnEnabledMethodType); err != nil {
-		logger.Error("Always-On: failed to query manager: %v", err)
-		return false
+		return false, err
 	}
 	var enabled bool
 	if err := rpcDecoder.Decode(&enabled); err != nil {
-		logger.Error("Always-On: failed to read manager response: %v", err)
-		return false
+		return false, err
 	}
-	return enabled
+	return enabled, nil
 }

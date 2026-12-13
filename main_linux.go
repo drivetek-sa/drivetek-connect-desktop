@@ -17,6 +17,7 @@ import (
 
 const usage = `Usage: drivetek-connect [--autostart]
        drivetek-connect ssh [user@]<resource> [ssh options] [command]
+       drivetek-connect --keepalive [status|pause|resume]
        drivetek-connect --daemon
        drivetek-connect --tunnel <config.json>
 `
@@ -38,6 +39,12 @@ func daemonUnavailableWarning() string {
 }
 
 func main() {
+	// --keepalive is a quick shell command: it only talks to the daemon, so
+	// it doesn't open the UI's log file.
+	if len(os.Args) >= 2 && os.Args[1] == "--keepalive" {
+		os.Exit(managers.KeepAliveCommand(os.Args[2:]))
+	}
+
 	setupLogging()
 	logger.Info("Drivetek Connect version %s starting", version.Display())
 
@@ -89,6 +96,12 @@ func main() {
 	var warning string
 	reader, writer, events, err := managers.AttachUI()
 	switch {
+	case errors.Is(err, managers.ErrUIAlreadyRunning) &&
+		(os.Getenv(managers.KeepAliveLaunchEnv) != "" || (len(args) == 1 && args[0] == "--autostart")):
+		// Started by the daemon's Always-On or at sign-in, not by the user:
+		// don't pop up the running copy's window.
+		logger.Info("Drivetek Connect is already running; exiting")
+		return
 	case errors.Is(err, managers.ErrUIAlreadyRunning):
 		logger.Info("Drivetek Connect is already running; asking it to show itself")
 		managers.RequestUIAction(managers.UIActionShow)
