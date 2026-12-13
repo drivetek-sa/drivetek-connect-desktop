@@ -42,6 +42,9 @@ forks `drivetek-connect-android` and `drivetek-connect-apple`.
   Upstream never refreshes a site's `lastSeen` and RTT while the client reaches
   it on a local (LAN) endpoint, so the status showed it frozen at the moment it
   went local.
+- The tunnel reports its agent as "Drivetek Connect Linux" / "Drivetek Connect
+  Windows" (upstream "Pangolin Linux" / "Pangolin Windows"), which the Pangolin
+  dashboard shows as the client's Agent (owner's request, 13 Dec 2026).
 - On Linux a package upgrade outside the app (`pacman -U`, apt, dnf) or a
   service restart reconnects. Upstream's daemon forgets Always-On when it
   stops, so the tunnel stayed down until someone opened the app. The daemon now
@@ -61,7 +64,7 @@ forks `drivetek-connect-android` and `drivetek-connect-apple`.
   (`config.IsDefaultServer`): its API still answers on that name.
 
 Unchanged, so the server sees a stock client: the device-auth application name
-("Pangolin Windows Client" / "Pangolin Linux Client"), the tunnel agent, the
+("Pangolin Windows Client" / "Pangolin Linux Client"), the
 HTTP user agent (`pangolin-windows-<version>`), the config file name
 `pangolin.json` and the DPAPI and keyring entry names. Links to Pangolin's
 documentation, terms and privacy policy, and the "Pangolin CLI" and "Pangolin

@@ -34,7 +34,8 @@ func (s *tunnelService) buildTunnel(config Config) error {
 		EnableAPI:  true,
 		SocketPath: OLMSocketPath,
 		Version:    version.Reported(),
-		Agent:      "Pangolin " + version.OSDisplayName,
+		// Drivetek: the dashboard shows this as the client's Agent.
+		Agent:      configpkg.AppName + " " + version.OSDisplayName,
 		OlmVersion: version.OlmVersionOverride,
 		OnConnected: func() {
 			logger.Info("Tunnel: OLM connected")
