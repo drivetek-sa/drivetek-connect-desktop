@@ -193,7 +193,7 @@ func (am *AuthManager) LoginWithDeviceAuth(ctx context.Context, hostnameOverride
 	deviceName := config.GetFriendlyDeviceName()
 
 	// Start device auth
-	startResponse, err := loginClient.StartDeviceAuth("Pangolin "+version.OSDisplayName+" Client", &deviceName)
+	startResponse, err := loginClient.StartDeviceAuth(config.AppName+" "+version.OSDisplayName+" Client", &deviceName)
 	if err != nil {
 		am.mu.Lock()
 		if apiErr, ok := err.(*api.APIError); ok {

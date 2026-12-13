@@ -2,11 +2,11 @@ import { useEffect, useState, type ReactNode } from "react";
 import { OnboardingService, type OnboardingState } from "@bindings";
 import { Button, cx, openExternal } from "../components/controls";
 import { isLinux, report, urls, useEvent } from "../lib";
-import logoLight from "../assets/pangolin_logo_light.png";
-import logoDark from "../assets/pangolin_logo_dark.png";
+import logoLight from "../assets/drivetek_logo_light.png";
+import logoDark from "../assets/drivetek_logo_dark.png";
 import trayIcon from "../assets/tray_icon.png";
 
-// Pangolin Setup, as in the macOS app's MacOnboardingFlowView: welcome →
+// Drivetek Connect Setup, as in the macOS app's MacOnboardingFlowView: welcome →
 // privacy, then "You're All Set" when there is no account yet. The macOS
 // system extension and VPN configuration pages have no Windows counterpart.
 
@@ -168,7 +168,7 @@ function WelcomePage() {
       <div className="flex-1" />
       <div className="flex gap-1 pt-2 text-[10px]">
         <span className="text-mac-secondary">New to Drivetek Connect?</span>
-        <Link href={urls.howItWorks}>Learn more.</Link>
+        <Link href={urls.docs}>Learn more.</Link>
       </div>
       <div className="h-4 shrink-0" />
     </div>
@@ -191,16 +191,12 @@ function PrivacyPage() {
           </p>
           <p>Your traffic is end-to-end encrypted and is never readable by us or anyone outside your network.</p>
           <p>
-            If you're using a self-hosted Pangolin server, all data remains on your server and is never sent to our
-            servers.
+            With Drivetek's server or your own self-hosted server, all data remains on that server and is never sent
+            anywhere else.
           </p>
         </div>
       </Body>
       <div className="flex-1" />
-      <p className="px-4 pt-2 text-center text-[10px] text-mac-secondary">
-        By continuing, you agree to our <Link href={urls.terms}>Terms of Service</Link> and{" "}
-        <Link href={urls.privacy}>Privacy Policy</Link>.
-      </p>
       <div className="h-4 shrink-0" />
     </div>
   );

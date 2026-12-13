@@ -2,8 +2,6 @@ package ui
 
 import (
 	"context"
-	"strings"
-	"time"
 
 	"github.com/t1nk333r/drivetek-connect-desktop/version"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -120,13 +118,12 @@ func (AccountsService) Remove(userID string) { deleteAccount(userID) }
 // AppInfo is static information shown in the About tab.
 type AppInfo struct {
 	Version string `json:"version"`
-	Year    int    `json:"year"`
 }
 
 // AppService holds small helpers shared by all windows.
 type AppService struct{}
 
-func (AppService) Info() AppInfo { return AppInfo{Version: version.Display(), Year: time.Now().Year()} }
+func (AppService) Info() AppInfo { return AppInfo{Version: version.Display()} }
 
 // PixelRatio is called by each window when its page loads and whenever its
 // devicePixelRatio changes, so content is scaled once (see windowPixelRatio).
@@ -135,8 +132,9 @@ func (AppService) PixelRatio(ctx context.Context, ratio float64) {
 	windowPixelRatio(w, ratio)
 }
 func (AppService) OpenURL(url string) {
-	// Only the fixed docs and legal links are opened from the frontend.
-	if strings.HasPrefix(url, "https://docs.pangolin.net/") || strings.HasPrefix(url, "https://pangolin.net/") {
+	// Only the fixed links in ui/frontend/src/lib.ts are opened from the frontend.
+	switch url {
+	case urlDocs, urlSource, urlUpstream:
 		openURL(url)
 	}
 }

@@ -13,14 +13,13 @@ export function report(p: Promise<unknown>) {
   p.catch((err) => console.error(err));
 }
 
+// The links the app opens. AppService.OpenURL (ui/services.go) opens only
+// these.
 export const urls = {
-  docs: "https://docs.pangolin.net/",
-  howItWorks: "https://docs.pangolin.net/about/how-pangolin-works",
-  terms: "https://pangolin.net/tos",
-  privacy: "https://pangolin.net/privacy",
-  configureClient: "https://docs.pangolin.net/manage/clients/platforms",
-  // Drivetek Connect is an AGPL-3.0 rebuild of the Pangolin client; this is its source.
-  source: "https://github.com/t1nk333r/drivetek-connect-desktop"
+  docs: "https://github.com/t1nk333r/drivetek-connect-desktop/blob/drivetek/DRIVETEK.md",
+  // This app's source (AGPL-3.0), and the upstream project it is based on.
+  source: "https://github.com/t1nk333r/drivetek-connect-desktop",
+  upstream: "https://github.com/fosrl/windows-linux"
 };
 
 /** True in the Linux build (WebKitGTK), false on Windows (WebView2). */

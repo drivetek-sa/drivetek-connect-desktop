@@ -14,60 +14,89 @@ import (
 	"time"
 )
 
-// The CLI install on each platform asks the Fossorial API for the latest CLI
-// version and its assets' checksums, as the CLI's install script (get-cli.sh)
-// does, then downloads the asset from that version's GitHub release.
+// The CLI install on each platform takes the latest release of the
+// Drivetek Connect CLI (github.com/t1nk333r/drivetek-connect-cli, binary
+// drivetek-connect) from GitHub, checked against the release's SHA256SUMS,
+// as the CLI's own install script does.
 const (
-	cliReleaseAPIURL      = "https://api.fossorial.io/api/v1/versions/cli"
-	cliReleaseDownloadURL = "https://github.com/fosrl/cli/releases/download"
+	cliReleaseAPIURL      = "https://api.github.com/repos/t1nk333r/drivetek-connect-cli/releases/latest"
+	cliReleaseDownloadURL = "https://github.com/t1nk333r/drivetek-connect-cli/releases/download"
+	cliChecksumsAssetName = "SHA256SUMS"
 	cliInstallerUserAgent = "drivetek-connect-cli-installer"
+	maxChecksumsSize      = 64 * 1024
 )
 
-// cliVersionPattern matches the release versions get-cli.sh accepts, so a
-// version can't change the shape of the download URL.
-var cliVersionPattern = regexp.MustCompile(`^[0-9A-Za-z.+-]+$`)
+// cliTagPattern matches release tags, so a tag can't change the shape of the
+// download URL.
+var cliTagPattern = regexp.MustCompile(`^[0-9A-Za-z.+-]+$`)
 
 type cliRelease struct {
-	Version      string
+	Version      string // the release tag
 	AssetDigests map[string]string
 }
 
-type cliReleaseResponse struct {
-	Data struct {
-		LatestVersion string            `json:"latestVersion"`
-		AssetDigests  map[string]string `json:"assetDigests"`
-	} `json:"data"`
+func getLatestCLIRelease() (*cliRelease, error) {
+	client := &http.Client{Timeout: 15 * time.Second}
+	data, err := cliGet(client, cliReleaseAPIURL, "application/vnd.github+json", 256*1024)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get the latest CLI release: %w", err)
+	}
+	var body struct {
+		TagName string `json:"tag_name"`
+	}
+	if err := json.Unmarshal(data, &body); err != nil {
+		return nil, fmt.Errorf("failed to decode the CLI release: %w", err)
+	}
+	if !cliTagPattern.MatchString(body.TagName) {
+		return nil, fmt.Errorf("the latest CLI release has an invalid tag %q", body.TagName)
+	}
+	sums, err := cliGet(client, fmt.Sprintf("%s/%s/%s", cliReleaseDownloadURL, body.TagName, cliChecksumsAssetName),
+		"application/octet-stream", maxChecksumsSize)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get the CLI's checksums: %w", err)
+	}
+	return &cliRelease{Version: body.TagName, AssetDigests: parseSHA256Sums(string(sums))}, nil
 }
 
-func getLatestCLIRelease() (*cliRelease, error) {
-	req, err := http.NewRequest(http.MethodGet, cliReleaseAPIURL, nil)
+// cliGet fetches url, refusing more than limit bytes.
+func cliGet(client *http.Client, url, accept string, limit int64) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create release request: %w", err)
+		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", cliInstallerUserAgent)
-
-	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get the latest CLI version: %w", err)
+		return nil, err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return nil, fmt.Errorf("CLI version API returned %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("%s returned %d: %s", url, resp.StatusCode, string(body))
 	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s is larger than %d bytes", url, limit)
+	}
+	return data, nil
+}
 
-	var body cliReleaseResponse
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return nil, fmt.Errorf("failed to decode the CLI version response: %w", err)
+// parseSHA256Sums reads sha256sum's output format: "<hex>  <name>" per line,
+// with "*" before the name in binary mode.
+func parseSHA256Sums(text string) map[string]string {
+	digests := make(map[string]string)
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		digests[strings.TrimPrefix(fields[1], "*")] = strings.ToLower(fields[0])
 	}
-	version := strings.TrimPrefix(body.Data.LatestVersion, "v")
-	if !cliVersionPattern.MatchString(version) {
-		return nil, fmt.Errorf("CLI version API returned an invalid version %q", body.Data.LatestVersion)
-	}
-	return &cliRelease{Version: version, AssetDigests: body.Data.AssetDigests}, nil
+	return digests
 }
 
 // asset returns the download URL and published sha256 of the release asset

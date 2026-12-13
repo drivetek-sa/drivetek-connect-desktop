@@ -1,15 +1,15 @@
 // Package drop talks to a Drop server: dufs serving one inbox folder per
-// device, published as an org's private Pangolin resource named "drop". It is
+// device, published as an org's private resource named "drop". It is
 // a Taildrop stand-in: a device sends a file to another device's inbox, and
 // each device collects its own inbox. The protocol matches the pgdrop command
-// line tool (homelab repo, pangolin/drop/), so the two interoperate:
+// line tool (the homelab repo's Drop server), so the two interoperate:
 //
 //   - list: GET /<inbox>/?json (dufs JSON); the inboxes are the folders of /.
 //   - send: never overwrite. Pick a free name ("name (2).ext" on a clash,
 //     checked with HEAD), PUT /<inbox>/.<name>.part, then MOVE it to the name.
 //   - receive: see Collect.
 //
-// The server has no login of its own: only connected Pangolin clients reach it.
+// The server has no login of its own: only connected clients of the org reach it.
 package drop
 
 import (

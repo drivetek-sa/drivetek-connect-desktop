@@ -37,10 +37,10 @@ func TestCheckELF(t *testing.T) {
 }
 
 // TestInstallCLI downloads the real CLI release, so it only runs with
-// PANGOLIN_TEST_CLI_DOWNLOAD=1.
+// DRIVETEK_CONNECT_TEST_CLI_DOWNLOAD=1.
 func TestInstallCLI(t *testing.T) {
-	if os.Getenv("PANGOLIN_TEST_CLI_DOWNLOAD") != "1" {
-		t.Skip("set PANGOLIN_TEST_CLI_DOWNLOAD=1 to download the CLI")
+	if os.Getenv("DRIVETEK_CONNECT_TEST_CLI_DOWNLOAD") != "1" {
+		t.Skip("set DRIVETEK_CONNECT_TEST_CLI_DOWNLOAD=1 to download the CLI")
 	}
 	cliInstallDir = t.TempDir()
 	if err := InstallCLI(0); err == nil {
@@ -65,19 +65,19 @@ func TestInstallCLI(t *testing.T) {
 
 // TestPolkitAuthorize checks a running process against the CLI install
 // action. It needs polkit and the policy installed, so it only runs with
-// PANGOLIN_TEST_POLKIT_PID and PANGOLIN_TEST_POLKIT_UID set; the result must
-// be nil when PANGOLIN_TEST_POLKIT_WANT is "ok", or else contain it.
+// DRIVETEK_CONNECT_TEST_POLKIT_PID and DRIVETEK_CONNECT_TEST_POLKIT_UID set; the result must
+// be nil when DRIVETEK_CONNECT_TEST_POLKIT_WANT is "ok", or else contain it.
 func TestPolkitAuthorize(t *testing.T) {
-	pidEnv, uidEnv := os.Getenv("PANGOLIN_TEST_POLKIT_PID"), os.Getenv("PANGOLIN_TEST_POLKIT_UID")
+	pidEnv, uidEnv := os.Getenv("DRIVETEK_CONNECT_TEST_POLKIT_PID"), os.Getenv("DRIVETEK_CONNECT_TEST_POLKIT_UID")
 	if pidEnv == "" || uidEnv == "" {
-		t.Skip("set PANGOLIN_TEST_POLKIT_PID and PANGOLIN_TEST_POLKIT_UID")
+		t.Skip("set DRIVETEK_CONNECT_TEST_POLKIT_PID and DRIVETEK_CONNECT_TEST_POLKIT_UID")
 	}
 	var pid int32
 	var uid uint32
 	fmt.Sscan(pidEnv, &pid)
 	fmt.Sscan(uidEnv, &uid)
 	err := polkitAuthorize(cliInstallAction, polkitSubject(pid, uid))
-	want := os.Getenv("PANGOLIN_TEST_POLKIT_WANT")
+	want := os.Getenv("DRIVETEK_CONNECT_TEST_POLKIT_WANT")
 	t.Logf("polkitAuthorize: %v", err)
 	if want == "ok" {
 		if err != nil {

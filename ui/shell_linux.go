@@ -14,7 +14,7 @@ import (
 	"github.com/t1nk333r/drivetek-connect-desktop/config"
 )
 
-// The Pangolin GNOME Shell extension (packaging/linux/gnome-shell-extension)
+// The Drivetek Connect GNOME Shell extension (packaging/linux/gnome-shell-extension)
 // shows the panel button on GNOME, where the AppIndicator extension only
 // opens the popup on a double click. The app serves this D-Bus interface for
 // it, and enables it if it is installed but off; while the extension holds
@@ -138,7 +138,7 @@ func startShellBridge() {
 	}
 }
 
-// enableShellExtension turns the Pangolin GNOME Shell extension on when GNOME
+// enableShellExtension turns the Drivetek Connect GNOME Shell extension on when GNOME
 // Shell has it installed but off, as it is after a fresh install. Without it,
 // distributions that ship the AppIndicator extension (Ubuntu, Zorin OS) show
 // the StatusNotifierItem instead, where a single click opens the dbusmenu and

@@ -51,10 +51,7 @@ const (
 	menuIDSettings       = "settings"
 	menuIDQuit           = "quit"
 	menuIDOpenStatus     = "sites.openStatus"
-	menuIDHowItWorks     = "more.howItWorks"
 	menuIDDocs           = "more.docs"
-	menuIDTerms          = "more.terms"
-	menuIDPrivacy        = "more.privacy"
 	menuIDCheckUpdates   = "more.checkUpdates"
 	menuIDInstallCLI     = "more.installCLI"
 	menuIDAddAccount     = "account.add"
@@ -224,7 +221,6 @@ type menuInputs struct {
 	CheckUpdateVisible bool
 
 	Version string
-	Year    int
 }
 
 // switching reports whether an account switch, org switch or logout is running.
@@ -443,7 +439,7 @@ func siteDot(color string) string {
 func siteDetail(s StatusSite, now time.Time) []MenuItem {
 	status := detail("Status", s.Status)
 	status.Dot = siteDot(s.Color)
-	// Like the Status tab, the Pangolin Server row (no connection) has no exit node value.
+	// Like the Status tab, the Server row (no connection) has no exit node value.
 	exitNode := ""
 	if s.Connection != "" {
 		exitNode = "No"
@@ -622,12 +618,7 @@ func exitNodeSubmenu(in menuInputs) MenuItem {
 func moreSubmenu(in menuInputs) MenuItem {
 	sub := []MenuItem{
 		header("Support"),
-		item(menuIDHowItWorks, "How Pangolin Works", true),
 		item(menuIDDocs, "Documentation", true),
-		separator(),
-		header(fmt.Sprintf("© %d Fossorial, Inc.", in.Year)),
-		item(menuIDTerms, "Terms of Service", true),
-		item(menuIDPrivacy, "Privacy Policy", true),
 		separator(),
 		header("Version " + in.Version),
 	}
@@ -635,7 +626,7 @@ func moreSubmenu(in menuInputs) MenuItem {
 		sub = append(sub, item(menuIDCheckUpdates, "Check for Updates…", true))
 	}
 	if !in.CLIInstalled {
-		text := "Install Pangolin CLI…"
+		text := "Install Drivetek Connect CLI…"
 		if in.CLIInstalling {
 			text = "Installing CLI…"
 		}

@@ -77,7 +77,7 @@ func TestGiveOrgOwnSettingsCopiesEverySetting(t *testing.T) {
 	global := 1400
 	exitNode := 7
 	cm := &ConfigManager{
-		configPath: t.TempDir() + "/pangolin.json",
+		configPath: t.TempDir() + "/" + ConfigFileName,
 		config: &Config{
 			MTU:        &global,
 			PrimaryDNS: strPtr("1.1.1.1"),
@@ -127,7 +127,7 @@ func TestGiveOrgOwnSettingsCopiesEverySetting(t *testing.T) {
 func TestResetOrgConfigRemovesEmptySection(t *testing.T) {
 	mtu := 1300
 	cm := &ConfigManager{
-		configPath: t.TempDir() + "/pangolin.json",
+		configPath: t.TempDir() + "/" + ConfigFileName,
 		config:     &Config{Orgs: map[string]OrgConfig{"a": {MTU: &mtu}}},
 	}
 	if !cm.ResetOrgConfig("a") {
@@ -147,8 +147,8 @@ func TestIsDefaultServer(t *testing.T) {
 		{"https://p.aloqaili.xyz/", true},
 		{" HTTPS://P.ALOQAILI.XYZ ", true},
 		{"https://pangolin.aloqaili.xyz", true},
-		{"https://app.pangolin.net", false},
-		{"https://pangolin.example.com", false},
+		{"https://app.example.net", false},
+		{"https://connect.example.com", false},
 		{"", false},
 	} {
 		if got := IsDefaultServer(tc.hostname); got != tc.want {

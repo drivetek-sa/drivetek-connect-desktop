@@ -1,8 +1,5 @@
 blank_issues_enabled: false
 contact_links:
-    - name: Need help or have questions?
-      url: https://github.com/orgs/fosrl/discussions
-      about: Ask questions, get help, and discuss with other community members
-    - name: Request a Feature
-      url: https://github.com/orgs/fosrl/discussions/new?category=feature-requests
-      about: Feature requests should be opened as discussions so others can upvote and comment
+    - name: Drivetek Connect documentation
+      url: https://github.com/t1nk333r/drivetek-connect-desktop/blob/drivetek/DRIVETEK.md
+      about: How this build differs from upstream, how it installs, updates and is released

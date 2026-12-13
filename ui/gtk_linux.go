@@ -5,17 +5,17 @@ package ui
 #include <gtk/gtk.h>
 #include <gdk/gdkx.h>
 
-static double pangolinScreenResolution(void) {
+static double drivetekScreenResolution(void) {
 	GdkScreen *s = gdk_screen_get_default();
 	return s ? gdk_screen_get_resolution(s) : -1;
 }
 
-static int pangolinIsComposited(void) {
+static int drivetekIsComposited(void) {
 	GdkScreen *s = gdk_screen_get_default();
 	return s ? gdk_screen_is_composited(s) : 1;
 }
 
-static void pangolinRootSize(int *w, int *h) {
+static void drivetekRootSize(int *w, int *h) {
 	GdkScreen *s = gdk_screen_get_default();
 	G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 	*w = s ? gdk_screen_get_width(s) : 0;
@@ -23,18 +23,18 @@ static void pangolinRootSize(int *w, int *h) {
 	G_GNUC_END_IGNORE_DEPRECATIONS
 }
 
-static int pangolinWindowScale(void) {
+static int drivetekWindowScale(void) {
 	GdkScreen *s = gdk_screen_get_default();
 	GdkWindow *root = s ? gdk_screen_get_root_window(s) : NULL;
 	return root ? gdk_window_get_scale_factor(root) : 1;
 }
 
-static int pangolinIsX11(void) {
+static int drivetekIsX11(void) {
 	GdkDisplay *d = gdk_display_get_default();
 	return d && GDK_IS_X11_DISPLAY(d);
 }
 
-static void pangolinPopupHints(void *w) {
+static void drivetekPopupHints(void *w) {
 	GtkWindow *win = GTK_WINDOW(w);
 	gtk_window_set_skip_taskbar_hint(win, TRUE);
 	gtk_window_set_skip_pager_hint(win, TRUE);
@@ -46,7 +46,7 @@ static void pangolinPopupHints(void *w) {
 
 // Present with a fresh X server timestamp: window managers (Mutter in
 // particular) refuse focus to a window presented without a recent one.
-static void pangolinPresentNow(void *w) {
+static void drivetekPresentNow(void *w) {
 	GtkWindow *win = GTK_WINDOW(w);
 	GdkWindow *gw = gtk_widget_get_window(GTK_WIDGET(win));
 	guint32 t = GDK_CURRENT_TIME;
@@ -56,7 +56,7 @@ static void pangolinPresentNow(void *w) {
 	gtk_window_present_with_time(win, t);
 }
 
-static int pangolinPointer(int *x, int *y) {
+static int drivetekPointer(int *x, int *y) {
 	GdkDisplay *d = gdk_display_get_default();
 	if (!d) return 0;
 	GdkSeat *seat = gdk_display_get_default_seat(d);
@@ -67,12 +67,12 @@ static int pangolinPointer(int *x, int *y) {
 	return 1;
 }
 
-static int pangolinMonitorCount(void) {
+static int drivetekMonitorCount(void) {
 	GdkDisplay *d = gdk_display_get_default();
 	return d ? gdk_display_get_n_monitors(d) : 0;
 }
 
-static int pangolinMonitor(int i, GdkRectangle *geo, GdkRectangle *work, int *primary) {
+static int drivetekMonitor(int i, GdkRectangle *geo, GdkRectangle *work, int *primary) {
 	GdkDisplay *d = gdk_display_get_default();
 	GdkMonitor *m = d ? gdk_display_get_monitor(d, i) : NULL;
 	if (!m) return 0;
@@ -84,13 +84,13 @@ static int pangolinMonitor(int i, GdkRectangle *geo, GdkRectangle *work, int *pr
 
 // The monitor's model: under X11 and XWayland, the RandR output name (DP-1),
 // which XWayland takes from the compositor. Owned by GDK.
-static const char *pangolinMonitorModel(int i) {
+static const char *drivetekMonitorModel(int i) {
 	GdkDisplay *d = gdk_display_get_default();
 	GdkMonitor *m = d ? gdk_display_get_monitor(d, i) : NULL;
 	return m ? gdk_monitor_get_model(m) : NULL;
 }
 
-static void pangolinPreferDark(int dark) {
+static void drivetekPreferDark(int dark) {
 	GtkSettings *s = gtk_settings_get_default();
 	if (s) g_object_set(s, "gtk-application-prefer-dark-theme", dark ? TRUE : FALSE, NULL);
 }
@@ -112,13 +112,13 @@ import (
 // on KDE, and on X11 with a raised DPI, GTK windows are sized in physical
 // pixels at scale 1 and only the font DPI says how big things should be.
 // When GTK scales windows itself (GDK_SCALE), it reports the unscaled DPI, so
-// this stays 1. PANGOLIN_UI_SCALE overrides it.
+// this stays 1. DRIVETEK_CONNECT_UI_SCALE overrides it.
 func uiScale() float64 {
-	if v, err := strconv.ParseFloat(os.Getenv("PANGOLIN_UI_SCALE"), 64); err == nil && v >= 0.5 && v <= 4 {
+	if v, err := strconv.ParseFloat(os.Getenv("DRIVETEK_CONNECT_UI_SCALE"), 64); err == nil && v >= 0.5 && v <= 4 {
 		return v
 	}
 	var dpi float64
-	application.InvokeSync(func() { dpi = float64(C.pangolinScreenResolution()) })
+	application.InvokeSync(func() { dpi = float64(C.drivetekScreenResolution()) })
 	if dpi <= 0 {
 		return 1
 	}
@@ -131,7 +131,7 @@ func uiScale() float64 {
 // windows in units of this many X pixels.
 func gtkScale() int {
 	var s C.int
-	application.InvokeSync(func() { s = C.pangolinWindowScale() })
+	application.InvokeSync(func() { s = C.drivetekWindowScale() })
 	if s < 1 {
 		return 1
 	}
@@ -140,20 +140,20 @@ func gtkScale() int {
 
 func screenComposited() bool {
 	var c C.int
-	application.InvokeSync(func() { c = C.pangolinIsComposited() })
+	application.InvokeSync(func() { c = C.drivetekIsComposited() })
 	return c != 0
 }
 
 // rootWindowSize is the size of the whole X screen in GTK units.
 func rootWindowSize() (int, int) {
 	var w, h C.int
-	application.InvokeSync(func() { C.pangolinRootSize(&w, &h) })
+	application.InvokeSync(func() { C.drivetekRootSize(&w, &h) })
 	return int(w), int(h)
 }
 
 func runningOnX11() bool {
 	var x C.int
-	application.InvokeSync(func() { x = C.pangolinIsX11() })
+	application.InvokeSync(func() { x = C.drivetekIsX11() })
 	return x != 0
 }
 
@@ -161,7 +161,7 @@ func runningOnX11() bool {
 // it is only current while the pointer is over an X window.
 func pointerPosition() (int, int, bool) {
 	var x, y, ok C.int
-	application.InvokeSync(func() { ok = C.pangolinPointer(&x, &y) })
+	application.InvokeSync(func() { ok = C.drivetekPointer(&x, &y) })
 	return int(x), int(y), ok != 0
 }
 
@@ -181,11 +181,11 @@ type monitor struct {
 func monitors() []monitor {
 	var list []monitor
 	application.InvokeSync(func() {
-		n := int(C.pangolinMonitorCount())
+		n := int(C.drivetekMonitorCount())
 		for i := 0; i < n; i++ {
 			var geo, work C.GdkRectangle
 			var primary C.int
-			if C.pangolinMonitor(C.int(i), &geo, &work, &primary) == 0 {
+			if C.drivetekMonitor(C.int(i), &geo, &work, &primary) == 0 {
 				continue
 			}
 			m := monitor{
@@ -193,7 +193,7 @@ func monitors() []monitor {
 				WorkArea: application.Rect{X: int(work.x), Y: int(work.y), Width: int(work.width), Height: int(work.height)},
 				Primary:  primary != 0,
 			}
-			if model := C.pangolinMonitorModel(C.int(i)); model != nil {
+			if model := C.drivetekMonitorModel(C.int(i)); model != nil {
 				m.Name = C.GoString(model)
 			}
 			if m.Primary {
@@ -209,7 +209,7 @@ func monitors() []monitor {
 func setPopupHints(w application.Window) {
 	application.InvokeSync(func() {
 		if native := w.NativeWindow(); native != nil {
-			C.pangolinPopupHints(native)
+			C.drivetekPopupHints(native)
 		}
 	})
 }
@@ -217,7 +217,7 @@ func setPopupHints(w application.Window) {
 func presentNow(w application.Window) {
 	application.InvokeSync(func() {
 		if native := w.NativeWindow(); native != nil {
-			C.pangolinPresentNow(native)
+			C.drivetekPresentNow(native)
 		}
 	})
 }
@@ -227,5 +227,5 @@ func setPreferDark(dark bool) {
 	if dark {
 		d = 1
 	}
-	application.InvokeAsync(func() { C.pangolinPreferDark(d) })
+	application.InvokeAsync(func() { C.drivetekPreferDark(d) })
 }

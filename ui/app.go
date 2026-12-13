@@ -121,7 +121,7 @@ func appOptions(assets fs.FS, services []application.Service) application.Option
 	return opts
 }
 
-// RunInstallingUpdate shows only the update window, saying that Pangolin is
+// RunInstallingUpdate shows only the update window, saying that Drivetek Connect is
 // being updated, and runs wait. It is for a UI that starts while the Linux
 // daemon installs an update: wait returns once the install is over, normally
 // by starting the new version in place of this process.
@@ -174,7 +174,7 @@ func onStarted() {
 	publish()
 }
 
-// newtLogHandler forwards Wails' slog output to the shared Pangolin log.
+// newtLogHandler forwards Wails' slog output to the shared app log.
 type newtLogHandler struct {
 	attrs []slog.Attr
 }

@@ -15,12 +15,12 @@ body:
           description: Please fill out the relevant details below for your environment.
           value: |
               - OS Type & Version:
-              - Pangolin Version:
+              - Server Version:
               - Edition (Community or Enterprise):
               - Gerbil Version:
               - Traefik Version:
               - Newt Version:
-              - Client Version:
+              - Drivetek Connect Version:
       validations:
           required: true
 

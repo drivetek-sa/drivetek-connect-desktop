@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { SettingsService, type Settings, type SettingsResult } from "@bindings";
-import { Alert, Button, Form, LinkRow, Row, Section, Sheet, Switch, TextField, Value } from "../components/controls";
-import { report, urls } from "../lib";
+import { Alert, Button, Form, Row, Section, Sheet, Switch, TextField, Value } from "../components/controls";
+import { report } from "../lib";
 import { AdministratorNotice } from "./GeneralTab";
 import { BannerRow, BannerText, BuildingIcon, GlobeIcon, LockIcon, SettingTitle } from "./banner";
 
@@ -122,7 +122,7 @@ export function ConnectionTab({
         <Section header="DNS Settings">
           <Row
             title={title("Enable Aliases (DNS Override)", "dnsOverride")}
-            description="When enabled, the client uses custom DNS servers to resolve internal resources and aliases. This overrides your system’s default DNS settings. Queries that cannot be resolved as a Pangolin resource will be forwarded to your configured Upstream DNS Server."
+            description="When enabled, the client uses custom DNS servers to resolve internal resources and aliases. This overrides your system’s default DNS settings. Queries that cannot be resolved as one of your resources will be forwarded to your configured Upstream DNS Server."
           >
             <Switch
               label="Enable Aliases (DNS Override)"
@@ -133,7 +133,7 @@ export function ConnectionTab({
           </Row>
           <Row
             title={title("DNS Over Tunnel", "dnsTunnel")}
-            description="When enabled, DNS queries are routed through the tunnel for remote resolution. To ensure queries are tunneled correctly, you must define the DNS server as a Pangolin resource and enter its address as an Upstream DNS Server."
+            description="When enabled, DNS queries are routed through the tunnel for remote resolution. To ensure queries are tunneled correctly, you must define the DNS server as a resource and enter its address as an Upstream DNS Server."
           >
             <Switch
               label="DNS Over Tunnel"
@@ -174,10 +174,6 @@ export function ConnectionTab({
               Set...
             </Button>
           </Row>
-        </Section>
-
-        <Section header="Help">
-          <LinkRow href={urls.configureClient}>See docs for more info on these settings</LinkRow>
         </Section>
       </Form>
 

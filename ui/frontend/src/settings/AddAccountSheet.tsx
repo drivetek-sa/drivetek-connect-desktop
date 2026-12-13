@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LoginService, type LoginView } from "@bindings";
-import { Button, Radio, Sheet, Spinner, TextField, cx, openExternal } from "../components/controls";
-import { report, urls, useEvent } from "../lib";
+import { Button, Radio, Sheet, Spinner, TextField, cx } from "../components/controls";
+import { report, useEvent } from "../lib";
 
 // The add-account sheet, as in the macOS app's AddAccountSheet: choose a
 // server, approve the code in the browser, done. Renewing an account skips the
 // server choice.
 
-// Drivetek's server (config.DefaultHostname), offered in place of Pangolin Cloud.
+// Drivetek's server (config.DefaultHostname).
 const drivetekHostname = "https://p.aloqaili.xyz";
 // Steps cross-fade with a blur and the sheet eases to its new height, like the
 // macOS sheet's `.smooth(duration: 0.3)`.
@@ -91,7 +91,7 @@ export function AddAccountSheet({ renewHostname, onClose }: { renewHostname: str
     case "server":
       content = (
         <div className="flex flex-col gap-4">
-          <Header title="Add Account" subtitle="Log in to Drivetek or to your own Pangolin server." />
+          <Header title="Add Account" subtitle="Log in to Drivetek or to your own self-hosted server." />
           <div role="radiogroup" aria-label="Server" className="flex flex-col gap-1">
             <Radio
               checked={server === "drivetek"}
@@ -103,7 +103,7 @@ export function AddAccountSheet({ renewHostname, onClose }: { renewHostname: str
               checked={server === "selfHosted"}
               onSelect={() => setServer("selfHosted")}
               title="Self-hosted or dedicated"
-              detail="Your organization's Pangolin server"
+              detail="Your organization's own server"
             />
           </div>
           {server === "selfHosted" && (
@@ -112,7 +112,7 @@ export function AddAccountSheet({ renewHostname, onClose }: { renewHostname: str
                 aria-label="Server URL"
                 autoFocus
                 className="w-full"
-                placeholder="https://pangolin.example.com"
+                placeholder="https://connect.example.com"
                 value={serverURL}
                 onChange={(e) => setServerURL(e.target.value)}
               />
@@ -124,10 +124,6 @@ export function AddAccountSheet({ renewHostname, onClose }: { renewHostname: str
               <span className="min-w-0 break-words">{view.error}</span>
             </div>
           )}
-          <p className="text-[11px] text-mac-secondary">
-            By continuing, you agree to the <LegalLink href={urls.terms}>Terms of Service</LegalLink> and{" "}
-            <LegalLink href={urls.privacy}>Privacy Policy</LegalLink>
-          </p>
         </div>
       );
       break;
@@ -247,20 +243,6 @@ function Header({ title, subtitle }: { title: string; subtitle: string }) {
   );
 }
 
-function LegalLink({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <a
-      href={href}
-      onClick={(e) => {
-        e.preventDefault();
-        openExternal(href);
-      }}
-      className="underline"
-    >
-      {children}
-    </a>
-  );
-}
 
 /** Eases to the height of its content as it changes. */
 function AnimatedHeight({ children }: { children: ReactNode }) {

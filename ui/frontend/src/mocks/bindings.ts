@@ -55,7 +55,7 @@ const tunnel: Row[] = [
     items: connected
       ? [
           it("sites.openStatus", "Open Status…"), sep, hdr("3 Sites"),
-          site(-1, "Pangolin Server", "green", "Connected", "—", "203.0.113.10:51820", "4s ago"),
+          site(-1, "Server", "green", "Connected", "—", "203.0.113.10:51820", "4s ago"),
           site(3, "Home Lab", "green", "Connected", "Direct", "198.51.100.7:51820", "1m ago"),
           site(7, "Office", "yellow", "Connecting", "Relay", "—", "—"),
         ]
@@ -74,8 +74,8 @@ return {
       ...tunnel,
       hdr("Account"),
       row({
-        id: "accounts", kind: "submenu", label: "milo@pangolin.net",
-        items: [hdr("Available Accounts", true), check("account:1", "milo@pangolin.net", true), check("account:2", "ops@example.com"), sep, it("account.add", "Add Account…"), it("account.logout", "Log Out")],
+        id: "accounts", kind: "submenu", label: "milo@example.com",
+        items: [hdr("Available Accounts", true), check("account:1", "milo@example.com", true), check("account:2", "ops@example.com"), sep, it("account.add", "Add Account…"), it("account.logout", "Log Out")],
       }),
       hdr("Organization"),
       row({
@@ -99,7 +99,7 @@ return {
     it("settings", "Settings…"),
     row({
       id: "more", kind: "submenu", label: "More",
-      items: [hdr("Support"), it("more.howItWorks", "How Pangolin Works"), it("more.docs", "Documentation"), sep, hdr("© 2026 Fossorial, Inc."), it("more.terms", "Terms of Service"), it("more.privacy", "Privacy Policy"), sep, hdr("Version 0.9.0"), it("more.checkUpdates", "Check for Updates…"), it("more.installCLI", "Install Pangolin CLI…")],
+      items: [hdr("Support"), it("more.docs", "Documentation"), sep, hdr("Version 0.9.0"), it("more.checkUpdates", "Check for Updates…"), it("more.installCLI", "Install Drivetek Connect CLI…")],
     }),
     sep,
     it("quit", "Quit Drivetek Connect"),
@@ -149,7 +149,7 @@ const settings: Settings = {
 const status: StatusView = {
   stateText: "Connected", color: "green", version: "1.9.0", agent: "Drivetek Connect Windows", orgId: "fossorial", gateway: "Active",
   sites: [
-    { id: -1, name: "Pangolin Server", endpoint: "203.0.113.10:51820", status: "Connected", color: "green", connection: "", lastSeen: new Date(Date.now() - 4000).toISOString(), gateway: false },
+    { id: -1, name: "Server", endpoint: "203.0.113.10:51820", status: "Connected", color: "green", connection: "", lastSeen: new Date(Date.now() - 4000).toISOString(), gateway: false },
     { id: 3, name: "Home Lab", endpoint: "198.51.100.7:51820", status: "Connected", color: "green", connection: "Direct", lastSeen: new Date(Date.now() - 90000).toISOString(), gateway: true },
     { id: 7, name: "Office", endpoint: "", status: "Connecting", color: "yellow", connection: "Relay", lastSeen: "", gateway: false },
   ],
@@ -170,15 +170,15 @@ const logs: LogsSnapshot = {
 const accounts: AccountsView = {
   busyUserId: "", tunnelStarting: false,
   accounts: params.get("accounts") === "none" ? [] : [
-    { userId: "1", displayName: "milo@pangolin.net", host: "app.pangolin.net", hostname: "https://app.pangolin.net", subtitle: "app.pangolin.net · Fossorial", active: true, locked: false },
-    { userId: "2", displayName: "ops@example.com", host: "pangolin.example.com", hostname: "https://pangolin.example.com", subtitle: "pangolin.example.com", active: false, locked: false },
-    { userId: "3", displayName: "lab@home.arpa", host: "pangolin.home.arpa", hostname: "https://pangolin.home.arpa", subtitle: "pangolin.home.arpa · Login required", active: false, locked: true },
+    { userId: "1", displayName: "milo@example.com", host: "p.aloqaili.xyz", hostname: "https://p.aloqaili.xyz", subtitle: "p.aloqaili.xyz · Drivetek", active: true, locked: false },
+    { userId: "2", displayName: "ops@example.com", host: "connect.example.com", hostname: "https://connect.example.com", subtitle: "connect.example.com", active: false, locked: false },
+    { userId: "3", displayName: "lab@home.arpa", host: "connect.home.arpa", hostname: "https://connect.home.arpa", subtitle: "connect.home.arpa · Login required", active: false, locked: true },
   ],
 };
 
 // Login sheet: `?step=` previews a step; otherwise Continue walks through them.
 const loginView = (step: string, extra: Partial<LoginView> = {}): LoginView => ({
-  session: 1, step, host: "app.pangolin.net", code: "ABCD-EFGH", email: "milo@pangolin.net", error: "",
+  session: 1, step, host: "p.aloqaili.xyz", code: "ABCD-EFGH", email: "milo@example.com", error: "",
   renewing: false, fixedHost: false, selfHosted: false, serverUrl: "", ...extra,
 });
 function mockLoginStart(hostname: string) {
@@ -221,7 +221,7 @@ function mockListResources(query: string, page: number): Promise<ResourcesPage> 
   const matches = mockResources.filter((r) => !q || r.name.includes(q) || r.address.includes(q));
   const items = matches.slice((page - 1) * 25, page * 25);
   const result: ResourcesPage = params.get("resources") === "error"
-    ? { scope: "mock", items: [], nextPage: page, hasMore: false, error: "Cannot connect to server at https://app.pangolin.net." }
+    ? { scope: "mock", items: [], nextPage: page, hasMore: false, error: "Cannot connect to server at https://p.aloqaili.xyz." }
     : { scope: "mock", items, nextPage: page + 1, hasMore: page * 25 < matches.length, error: "" };
   return new Promise((resolve) => setTimeout(() => resolve(result), 350));
 }
@@ -286,7 +286,7 @@ export const AccountsService = {
   State: () => ok(accounts), Switch: (id: string) => ok(log("switch", id)), Remove: (id: string) => ok(log("remove", id)),
 };
 export const AppService = {
-  Info: () => ok<AppInfo>({ version: "0.9.0", year: 2026 }),
+  Info: () => ok<AppInfo>({ version: "0.9.0" }),
   OpenURL: (u: string) => ok(log("open", u)),
   PixelRatio: (_ratio: number) => ok(undefined),
 };

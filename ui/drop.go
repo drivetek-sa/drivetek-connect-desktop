@@ -22,7 +22,7 @@ import (
 )
 
 // Drop sends files to the org's other devices and receives theirs, a Taildrop
-// stand-in. Pangolin connects clients to sites, never to each other, so files
+// stand-in. The server connects clients to sites, never to each other, so files
 // wait in a small inbox server (dufs, one folder per device) until the
 // receiving device collects them. The server is the current org's private
 // resource named "drop"; orgs without one have no Drop. The protocol is in the

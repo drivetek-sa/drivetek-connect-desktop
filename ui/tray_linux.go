@@ -15,7 +15,7 @@ import (
 )
 
 // On Linux the tray icon is a StatusNotifierItem (see package sni), or the
-// Pangolin GNOME Shell extension's panel button when that is running (see
+// Drivetek Connect GNOME Shell extension's panel button when that is running (see
 // shell_linux.go). Both report where they were clicked, and the popup opens
 // there.
 //
@@ -101,7 +101,7 @@ func startLinuxTray() {
 		updateTrayForState(currentTunnelState())
 	}
 
-	// Without a tray there is no way to open Pangolin, so open Settings.
+	// Without a tray there is no way to open Drivetek Connect, so open Settings.
 	time.Sleep(trayHostWait)
 	if !shellExtensionActive() && (item == nil || !item.HostAvailable()) {
 		logger.Error("No system tray found; opening Settings instead. On GNOME, enable the Drivetek Connect extension.")

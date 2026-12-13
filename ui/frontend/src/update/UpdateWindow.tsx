@@ -96,7 +96,7 @@ export function UpdateWindow() {
       );
       break;
     case "installing":
-      // Linux: Pangolin started while the background service installs a
+      // Linux: the app started while the background service installs a
       // downloaded update; the new version opens when it is done.
       title = "Updating Drivetek Connect…";
       body = (

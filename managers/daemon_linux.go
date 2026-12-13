@@ -32,7 +32,7 @@ import (
 const (
 	daemonRequestAttachUI byte = 'U' // reply: attachStatus, plus pipe FDs on success
 	daemonRequestUIAction byte = 'A' // followed by a uint32 UIAction; reply: 0 delivered, 1 no UI
-	// daemonRequestCLISecrets serves the Pangolin CLI's companion mode. It is
+	// daemonRequestCLISecrets serves the Drivetek Connect CLI's companion mode. It is
 	// followed by a uint32 UID, then the request in cli_secrets.go. The UID
 	// must be the caller's own, except that root (the CLI under sudo) may
 	// name the user it acts for.
@@ -309,7 +309,7 @@ func attachUI(conn *net.UnixConn, uid uint32, pid int32) {
 const quitSignOutGrace = 2 * time.Second
 
 // installStagedUpdateAfterQuit installs a silently downloaded update once the
-// user quits Pangolin, if no other UI is running, as on Windows. Sign-out and
+// user quits Drivetek Connect, if no other UI is running, as on Windows. Sign-out and
 // Always-On (which relaunches the UI, so the launch installs it) don't count.
 // It reports whether an install started.
 func installStagedUpdateAfterQuit(uid uint32, key string) bool {

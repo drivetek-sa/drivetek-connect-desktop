@@ -33,7 +33,7 @@ func notifyStateChange(state State) {
 }
 
 // DefaultTunnelName is the name of the tunnel the UI starts. Its Windows
-// service is PangolinTunnel$olm.
+// service is DrivetekConnectTunnel$olm.
 const DefaultTunnelName = "olm"
 
 // State represents the state of a tunnel

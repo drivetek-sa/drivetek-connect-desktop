@@ -34,7 +34,7 @@ type Settings struct {
 	MTU                     string `json:"mtu"`
 	ExitNodeTakesPrecedence bool   `json:"exitNodeTakesPrecedence"`
 	// AutoDownloadUpdates downloads updates silently and installs them the next
-	// time Pangolin quits or starts. It is an application setting, so always global.
+	// time Drivetek Connect quits or starts. It is an application setting, so always global.
 	AutoDownloadUpdates bool `json:"autoDownloadUpdates"`
 	// AutoDownloadUpdatesUnavailable explains why this copy can't install updates
 	// itself (Linux AUR and hand-installed builds); empty when it can.

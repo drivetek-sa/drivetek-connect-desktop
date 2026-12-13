@@ -83,7 +83,7 @@ func (e *APIError) RequiresReauthentication() bool {
 		(strings.HasPrefix(e.Message, "Your session has expired") || strings.HasPrefix(e.Message, "Your session is invalid"))
 }
 
-// APIClient handles HTTP requests to the Pangolin API
+// APIClient handles HTTP requests to the server's API
 type APIClient struct {
 	baseURL           string
 	sessionToken      string

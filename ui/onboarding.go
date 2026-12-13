@@ -33,7 +33,7 @@ var (
 )
 
 // onboardingNeeded reports whether setup still has unfinished steps. Until it
-// is done, the tray offers "Open Pangolin Setup…" instead of connecting.
+// is done, the tray offers "Open Drivetek Connect Setup…" instead of connecting.
 func onboardingNeeded() bool {
 	if configManager == nil {
 		return false
@@ -60,7 +60,7 @@ func onboardingState(opened int) OnboardingState {
 	return s
 }
 
-// skipOnboardingForUsedInstall marks setup finished where Pangolin was used
+// skipOnboardingForUsedInstall marks setup finished where Drivetek Connect was used
 // before setup existed: there are accounts, a user config file, or the UI's
 // WebView2 data from an earlier launch. It only applies when setup has never
 // been shown, so someone who closed it partway still finishes it. Call it

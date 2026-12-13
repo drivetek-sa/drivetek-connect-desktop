@@ -40,7 +40,6 @@ export interface AccountsView {
  */
 export interface AppInfo {
     "version": string;
-    "year": number;
 }
 
 /**
@@ -306,7 +305,7 @@ export interface Settings {
 
     /**
      * AutoDownloadUpdates downloads updates silently and installs them the next
-     * time Pangolin quits or starts. It is an application setting, so always global.
+     * time Drivetek Connect quits or starts. It is an application setting, so always global.
      */
     "autoDownloadUpdates": boolean;
 
@@ -390,7 +389,7 @@ export interface StatusSite {
     "color": string;
 
     /**
-     * Connection is "Local", "Relay" or "Direct"; empty for the Pangolin Server row.
+     * Connection is "Local", "Relay" or "Direct"; empty for the Server row.
      */
     "connection": string;
 

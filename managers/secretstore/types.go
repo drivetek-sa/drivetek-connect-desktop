@@ -1,6 +1,6 @@
 package secretstore
 
-// UserSecrets holds per-Pangolin-account credentials for one Windows user profile.
+// UserSecrets holds one account's credentials for one OS user.
 type UserSecrets struct {
 	SessionToken string `json:"sessionToken,omitempty"`
 	OlmId        string `json:"olmId,omitempty"`

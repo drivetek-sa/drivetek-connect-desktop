@@ -6,7 +6,7 @@ import (
 )
 
 // OLMSocketPath is the Unix socket OLM serves its API on. OLM makes it
-// world-writable, as the Windows pipe allows Everyone, so the Pangolin CLI
+// world-writable, as the Windows pipe allows Everyone, so the Drivetek Connect CLI
 // can show and stop this app's tunnel.
 const OLMSocketPath = "/run/drivetek-connect-client/olm.sock"
 

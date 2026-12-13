@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  MSI installer for Drivetek Connect, a rebuild of the Pangolin client (WiX v4+ schema).
+  MSI installer for Drivetek Connect (WiX v4+ schema).
   Built in CI by the windows-sign job in .github/workflows/cicd.yml, or locally
   with scripts\build-msi.bat:
     wix build -arch x64 -ext WixToolset.Util.wixext -d Version=X.Y.Z.W -d BuildDir=build -d ProjectDir=. -o build/drivetek-connect-amd64-X.Y.Z.W.msi drivetek-connect.wxs
@@ -23,11 +23,11 @@
     <!-- Use ProgramFiles64Folder to ensure 64-bit Program Files directory -->
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Drivetek Connect">
-        <Component Id="PangolinExe" Guid="D98AA27A-CB92-4258-B4EE-D5BEFAF9717A">
-          <File Id="PangolinExe" 
+        <Component Id="DrivetekConnectExe" Guid="D98AA27A-CB92-4258-B4EE-D5BEFAF9717A">
+          <File Id="DrivetekConnectExe" 
                 Source="$(var.BuildDir)/DrivetekConnect.exe" 
                 KeyPath="yes" />
-          <ServiceInstall Id="PangolinManagerInstall"
+          <ServiceInstall Id="DrivetekConnectManagerInstall"
                           Name="DrivetekConnectManager"
                           DisplayName="Drivetek Connect Manager"
                           Description="Drivetek Connect Manager Service"
@@ -36,7 +36,7 @@
                           ErrorControl="normal"
                           Arguments="/managerservice"
                           Vital="yes" />
-          <ServiceControl Id="PangolinManagerControl"
+          <ServiceControl Id="DrivetekConnectManagerControl"
                           Name="DrivetekConnectManager"
                           Start="install"
                           Stop="both"
@@ -114,7 +114,7 @@
 
     <!-- Feature required by WiX - all components must be referenced by a feature -->
     <Feature Id="ProductFeature" Title="Drivetek Connect" Level="1">
-      <ComponentRef Id="PangolinExe" />
+      <ComponentRef Id="DrivetekConnectExe" />
       <ComponentRef Id="WintunDll" />
       <ComponentRef Id="IconTeal" />
       <ComponentRef Id="IconGray" />

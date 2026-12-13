@@ -146,6 +146,8 @@ func encrypt(plaintext []byte, userKey, userID string) ([]byte, error) {
 	return plaintext, nil
 }
 
-func decrypt(ciphertext []byte, userKey, userID string) ([]byte, error) {
-	return ciphertext, nil
+// decrypt matches Windows, where a file written before 1.5 is reported so
+// it can be written again; Linux files have no such name in them.
+func decrypt(ciphertext []byte, userKey, userID string) ([]byte, bool, error) {
+	return ciphertext, false, nil
 }

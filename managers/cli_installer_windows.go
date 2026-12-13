@@ -11,18 +11,23 @@ import (
 	"github.com/fosrl/newt/logger"
 )
 
-const cliInstallerAssetName = "pangolin-cli_windows_installer.msi"
+// The Drivetek Connect CLI's installer, and where it puts drivetek-connect.exe.
+const (
+	cliInstallerAssetName = "drivetek-connect_windows_installer.msi"
+	cliInstallDirName     = "drivetek-connect-cli"
+	cliExeName            = "drivetek-connect.exe"
+)
 
 func IsCLIInstalled() bool {
 	programFiles := os.Getenv("ProgramFiles")
 	if programFiles != "" {
-		defaultInstallPath := filepath.Join(programFiles, "pangolin-cli", "pangolin.exe")
+		defaultInstallPath := filepath.Join(programFiles, cliInstallDirName, cliExeName)
 		if _, err := os.Stat(defaultInstallPath); err == nil {
 			return true
 		}
 	}
 
-	_, err := exec.LookPath("pangolin.exe")
+	_, err := exec.LookPath(cliExeName)
 	return err == nil
 }
 
@@ -45,9 +50,9 @@ func InstallCLI(userToken uintptr) error {
 	if err != nil {
 		return err
 	}
-	logger.Info("Installing Pangolin CLI %s from %s", release.Version, installerURL)
+	logger.Info("Installing Drivetek Connect CLI %s from %s", release.Version, installerURL)
 
-	tempDir, err := os.MkdirTemp("", "pangolin-cli-install-*")
+	tempDir, err := os.MkdirTemp("", "drivetek-connect-cli-install-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temp dir: %w", err)
 	}

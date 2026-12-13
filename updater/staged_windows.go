@@ -22,8 +22,8 @@ import (
 	"github.com/t1nk333r/drivetek-connect-desktop/config"
 )
 
-// A downloaded update is kept under %ProgramData%\Pangolin\updates so it survives
-// reboots and can be installed the next time Pangolin launches. The signed manifest
+// A downloaded update is kept under %ProgramData%\DrivetekConnect\updates so it survives
+// reboots and can be installed the next time Drivetek Connect launches. The signed manifest
 // it came from is kept beside it, and both are verified again before installing, so
 // a file planted or swapped in that directory is never installed.
 const (

@@ -49,7 +49,7 @@ func showCLIWindow() {
 	}
 	if cliWindow == nil {
 		// Closing only hides the window, so a running install can be shown again.
-		cliWindow = newDialogWindow("cli", "Install Pangolin CLI", "cli", 200, hideCLIWindow)
+		cliWindow = newDialogWindow("cli", "Install Drivetek Connect CLI", "cli", 200, hideCLIWindow)
 	}
 	cliWindow.EmitEvent(eventCLIState, cliInfo)
 	cliWindow.Show()
@@ -86,14 +86,14 @@ func installCLI() {
 	}
 	cliMu.Unlock()
 
-	logger.Info("Starting Pangolin CLI installer via manager...")
+	logger.Info("Starting the Drivetek Connect CLI installer via the manager...")
 	setCLIInstallInProgress(true)
 	setCLIInfo(CLIInfo{Phase: cliPhaseInstalling})
 
 	err := managers.IPCClientInstallCLI()
 	setCLIInstallInProgress(false)
 	if err != nil {
-		logger.Error("Failed to install Pangolin CLI: %v", err)
+		logger.Error("Failed to install the Drivetek Connect CLI: %v", err)
 		setCLIInfo(CLIInfo{Phase: cliPhaseError, Error: err.Error()})
 	} else {
 		setCLIInfo(CLIInfo{Phase: cliPhaseDone})

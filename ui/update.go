@@ -23,7 +23,7 @@ const (
 	updatePhaseError       = "error"
 	updatePhaseComplete    = "complete"
 	// updatePhaseInstalling is a UI started while the Linux daemon installs a
-	// silently downloaded update; Pangolin opens once it is installed.
+	// silently downloaded update; the app opens once it is installed.
 	updatePhaseInstalling = "installing"
 )
 

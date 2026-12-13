@@ -10,11 +10,11 @@ import (
 	"github.com/t1nk333r/drivetek-connect-desktop/tunnel"
 )
 
+// The links the app opens; the frontend's are in ui/frontend/src/lib.ts.
 const (
-	urlHowItWorks = "https://docs.pangolin.net/about/how-pangolin-works"
-	urlDocs       = "https://docs.pangolin.net/"
-	urlTerms      = "https://pangolin.net/tos"
-	urlPrivacy    = "https://pangolin.net/privacy"
+	urlDocs     = "https://github.com/t1nk333r/drivetek-connect-desktop/blob/drivetek/DRIVETEK.md"
+	urlSource   = "https://github.com/t1nk333r/drivetek-connect-desktop"
+	urlUpstream = "https://github.com/fosrl/windows-linux"
 )
 
 func openURL(url string) {
@@ -63,14 +63,8 @@ func invokeMenuItem(id string) {
 		quit()
 	case id == menuIDOpenStatus:
 		showSettingsWindow(settingsTabStatus, nil)
-	case id == menuIDHowItWorks:
-		openURL(urlHowItWorks)
 	case id == menuIDDocs:
 		openURL(urlDocs)
-	case id == menuIDTerms:
-		openURL(urlTerms)
-	case id == menuIDPrivacy:
-		openURL(urlPrivacy)
 	case id == menuIDCheckUpdates:
 		checkForUpdates()
 	case id == menuIDInstallCLI:

@@ -1,7 +1,7 @@
 package version
 
 import (
-	"strings"
+	"runtime"
 	"testing"
 )
 
@@ -12,11 +12,11 @@ func TestDisplayAndReported(t *testing.T) {
 	if got := Display(); got != "1.0 - 0.19.2" {
 		t.Fatalf("Display() = %q", got)
 	}
-	// The server sees the upstream version, as from the stock client.
+	// The tunnel reports the upstream version, which the server may compare.
 	if got := Reported(); got != "0.19.2" {
 		t.Fatalf("Reported() = %q", got)
 	}
-	if ua := UserAgent(); !strings.HasSuffix(ua, "-0.19.2") {
+	if ua := UserAgent(); ua != "drivetek-connect-"+runtime.GOOS+"-1.0" {
 		t.Fatalf("UserAgent() = %q", ua)
 	}
 

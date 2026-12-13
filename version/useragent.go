@@ -17,7 +17,9 @@ func Arch() string {
 }
 
 func UserAgent() string {
-	// pangolin-windows-<version> on Windows, pangolin-linux-<version> on Linux,
-	// with the upstream version, as from the stock client.
-	return fmt.Sprintf("pangolin-%s-%s", runtime.GOOS, Reported())
+	// drivetek-connect-windows-<version> on Windows,
+	// drivetek-connect-linux-<version> on Linux, with the Drivetek version
+	// (NAMING.md in the drivetek-connect umbrella repository). The server
+	// only records it.
+	return fmt.Sprintf("drivetek-connect-%s-%s", runtime.GOOS, Number)
 }

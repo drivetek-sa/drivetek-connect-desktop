@@ -15,10 +15,17 @@ const empty: StatusView = {
   json: '{\n  "connected": false\n}',
 };
 
-const modeKey = "pangolin.statusDisplayMode";
+const modeKey = "drivetek-connect.statusDisplayMode";
+// The key before 1.5, moved to modeKey the first time it is read.
+const legacyModeKey = "pangolin.statusDisplayMode";
 
 function savedMode(): "formatted" | "json" {
   try {
+    const legacy = localStorage.getItem(legacyModeKey);
+    if (legacy !== null) {
+      if (localStorage.getItem(modeKey) === null) localStorage.setItem(modeKey, legacy);
+      localStorage.removeItem(legacyModeKey);
+    }
     return localStorage.getItem(modeKey) === "json" ? "json" : "formatted";
   } catch {
     return "formatted";

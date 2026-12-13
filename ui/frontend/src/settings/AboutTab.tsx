@@ -5,7 +5,7 @@ import { report, urls } from "../lib";
 
 /** `onShowLogs` opens the Logs page, which replaces this one until Back. */
 export function AboutTab({ onShowLogs }: { onShowLogs: () => void }) {
-  const [info, setInfo] = useState<AppInfo>({ version: "", year: new Date().getFullYear() });
+  const [info, setInfo] = useState<AppInfo>({ version: "" });
   useEffect(() => {
     report(AppService.Info().then(setInfo));
   }, []);
@@ -16,20 +16,15 @@ export function AboutTab({ onShowLogs }: { onShowLogs: () => void }) {
         <Row title="Version">
           <Value>{info.version}</Value>
         </Row>
-        <Row title="Copyright">
-          <Value>© {info.year} Fossorial, Inc.</Value>
-        </Row>
       </Section>
 
       <Section header="Resources">
         <LinkRow href={urls.docs}>Documentation</LinkRow>
-        <LinkRow href={urls.howItWorks}>How Pangolin Works</LinkRow>
       </Section>
 
       <Section header="Legal">
-        <LinkRow href={urls.terms}>Terms of Service</LinkRow>
-        <LinkRow href={urls.privacy}>Privacy Policy</LinkRow>
         <LinkRow href={urls.source}>Source Code (AGPL-3.0)</LinkRow>
+        <LinkRow href={urls.upstream}>Based on Pangolin by Fossorial, Inc., AGPL-3.0</LinkRow>
       </Section>
 
       <Section header="Troubleshooting">

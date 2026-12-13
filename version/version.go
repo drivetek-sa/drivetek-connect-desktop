@@ -9,7 +9,7 @@ package version
 // A plain `go build` leaves it as "dev". The updater compares it.
 var Number = "dev"
 
-// Upstream is the Pangolin client release this build is rebased on, from the
+// Upstream is the upstream client release this build is rebased on, from the
 // UPSTREAM_VERSION file through the Makefile ("0.19.2"). Empty in a plain
 // `go build`.
 var Upstream = ""
@@ -22,8 +22,8 @@ func Display() string {
 	return Number + " - " + Upstream
 }
 
-// Reported is the version the server sees (user agent, olm): the upstream
-// release, as from the stock client.
+// Reported is the version the tunnel reports to the server (olm): the
+// upstream release, which the server may compare against its own features.
 func Reported() string {
 	if Upstream == "" {
 		return Number

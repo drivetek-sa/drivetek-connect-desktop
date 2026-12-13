@@ -1,13 +1,9 @@
 package secrets
 
 import (
-	"sync"
-
 	"github.com/fosrl/newt/logger"
 	"github.com/t1nk333r/drivetek-connect-desktop/managers/secretstore"
 )
-
-var credentialMigrationOnce sync.Once
 
 // SecretManager stores and retrieves secrets via the manager service (DPAPI files as SYSTEM).
 type SecretManager struct{}
@@ -22,14 +18,6 @@ func (sm *SecretManager) ensureReady() bool {
 		logger.Error("Secret manager requires an active manager IPC connection")
 		return false
 	}
-	credentialMigrationOnce.Do(func() {
-		logger.Debug("Secrets: Credential Manager migration starting")
-		if err := migrateFromCredentialManager(); err != nil {
-			logger.Warn("Secrets: Credential Manager migration finished with error: %v", err)
-		} else {
-			logger.Debug("Secrets: Credential Manager migration finished")
-		}
-	})
 	return true
 }
 

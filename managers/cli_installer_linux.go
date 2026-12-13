@@ -14,17 +14,17 @@ import (
 	"github.com/fosrl/newt/logger"
 )
 
-// The daemon installs the CLI binary (see cli_release.go) into the same place
-// its install script (get-cli.sh) does.
+// The daemon installs the Drivetek Connect CLI binary (see cli_release.go)
+// into the same place its install script does.
 var cliInstallDir = "/usr/local/bin"
 
-const cliBinaryName = "pangolin"
+const cliBinaryName = "drivetek-connect"
 
 // cliInstallAction is the polkit action in
 // packaging/linux/sa.drivetek.connect.policy.
 const cliInstallAction = "sa.drivetek.connect.install-cli"
 
-// IsCLIInstalled reports whether the pangolin CLI is on PATH.
+// IsCLIInstalled reports whether the CLI (drivetek-connect) is on PATH.
 func IsCLIInstalled() bool {
 	_, err := exec.LookPath(cliBinaryName)
 	return err == nil
@@ -62,13 +62,13 @@ func cliAssetName() (string, error) {
 	case "arm":
 		arch = "arm32"
 	default:
-		return "", fmt.Errorf("the Pangolin CLI isn't available for %s", arch)
+		return "", fmt.Errorf("the Drivetek Connect CLI isn't available for %s", arch)
 	}
-	return "pangolin-cli_linux_" + arch, nil
+	return "drivetek-connect_linux_" + arch, nil
 }
 
 // InstallCLI downloads the latest CLI release and installs it as
-// /usr/local/bin/pangolin. userToken must be non-zero: see authorizeCLIInstall.
+// /usr/local/bin/drivetek-connect. userToken must be non-zero: see authorizeCLIInstall.
 func InstallCLI(userToken uintptr) error {
 	if userToken == 0 {
 		return errors.New("installing the CLI needs an administrator")
@@ -85,7 +85,7 @@ func InstallCLI(userToken uintptr) error {
 	if err != nil {
 		return err
 	}
-	logger.Info("Installing Pangolin CLI %s from %s", release.Version, url)
+	logger.Info("Installing Drivetek Connect CLI %s from %s", release.Version, url)
 
 	if err := os.MkdirAll(cliInstallDir, 0o755); err != nil {
 		return err
@@ -115,7 +115,7 @@ func InstallCLI(userToken uintptr) error {
 	if err := os.Rename(tmpPath, target); err != nil {
 		return fmt.Errorf("failed to install %s: %w", target, err)
 	}
-	logger.Info("Installed Pangolin CLI %s at %s", release.Version, target)
+	logger.Info("Installed Drivetek Connect CLI %s at %s", release.Version, target)
 	return nil
 }
 

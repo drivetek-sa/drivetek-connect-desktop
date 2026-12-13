@@ -269,7 +269,7 @@ func (service *managerService) Execute(args []string, r <-chan svc.ChangeRequest
 				if !stillAlive {
 					setUserAlwaysOn(clientWindowsSID, false, keepAliveSourceSignOut)
 				}
-				// The user quit Pangolin (not a logoff or manager stop): install a
+				// The user quit Drivetek Connect (not a logoff or manager stop): install a
 				// silently downloaded update once no other session's UI is running.
 				if !stoppingManager && stillAlive {
 					procsLock.Lock()

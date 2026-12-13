@@ -21,7 +21,7 @@ const (
 	UpdateStateFoundUpdate
 	UpdateStateUpdatesDisabledUnofficialBuild
 	// UpdateStateUpdateDownloaded means the update was downloaded silently and will
-	// be installed the next time Pangolin quits or launches, for users with
+	// be installed the next time Drivetek Connect quits or launches, for users with
 	// autoDownloadUpdatesEnabled.
 	UpdateStateUpdateDownloaded
 	// UpdateStateInstallReminder means a downloaded update has waited long enough

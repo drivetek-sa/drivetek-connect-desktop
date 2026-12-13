@@ -18,7 +18,7 @@ import (
 )
 
 // A downloaded update is kept in /var/lib/drivetek-connect-client/updates so it
-// survives reboots and can be installed the next time Pangolin quits or
+// survives reboots and can be installed the next time Drivetek Connect quits or
 // launches, as on Windows. The signed manifest it came from is kept beside it,
 // and both are checked again before installing. The directory is root-only.
 const (

@@ -4,16 +4,21 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+
+	"github.com/fosrl/newt/logger"
 )
 
-// Store persists Pangolin user secrets under ProgramData, encrypted with DPAPI as SYSTEM.
+// Store persists each account's secrets: under ProgramData, encrypted with
+// DPAPI as SYSTEM, on Windows; in root-only files on Linux.
 type Store struct{}
 
 func NewStore() *Store {
 	return &Store{}
 }
 
-// Load returns secrets for the given Windows user SID and Pangolin user id.
+// Load returns secrets for the given OS user (Windows SID or Linux UID) and
+// account user id. A file written before 1.5 is written again under the
+// current DPAPI description.
 // Missing files yield a zero-valued UserSecrets and no error.
 func (s *Store) Load(windowsSID, userID string) (UserSecrets, error) {
 	path, err := userSecretsPath(windowsSID, userID)
@@ -27,13 +32,20 @@ func (s *Store) Load(windowsSID, userID string) (UserSecrets, error) {
 		}
 		return UserSecrets{}, err
 	}
-	plaintext, err := decrypt(ciphertext, windowsSID, userID)
+	plaintext, legacy, err := decrypt(ciphertext, windowsSID, userID)
 	if err != nil {
 		return UserSecrets{}, err
 	}
 	var secrets UserSecrets
 	if err := json.Unmarshal(plaintext, &secrets); err != nil {
 		return UserSecrets{}, err
+	}
+	if legacy {
+		if err := s.write(windowsSID, userID, secrets); err != nil {
+			logger.Error("Secrets: failed to write %s's secrets for user %s under the new name: %v", windowsSID, userID, err)
+		} else {
+			logger.Info("Secrets: moved %s's secrets for user %s to the new DPAPI name", windowsSID, userID)
+		}
 	}
 	return secrets, nil
 }
