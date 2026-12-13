@@ -36,7 +36,7 @@ name: Drivetek release
 on:
   push:
     tags:
-      - "dtc-[0-9]+.[0-9]+.[0-9]+.[0-9]+"
+      - "dtc-[0-9]+.[0-9]+"
   workflow_dispatch:
     inputs:
       tag:
