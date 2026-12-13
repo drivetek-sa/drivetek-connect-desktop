@@ -126,7 +126,7 @@ type AppInfo struct {
 // AppService holds small helpers shared by all windows.
 type AppService struct{}
 
-func (AppService) Info() AppInfo { return AppInfo{Version: version.Number, Year: time.Now().Year()} }
+func (AppService) Info() AppInfo { return AppInfo{Version: version.Display(), Year: time.Now().Year()} }
 
 // PixelRatio is called by each window when its page loads and whenever its
 // devicePixelRatio changes, so content is scaled once (see windowPixelRatio).

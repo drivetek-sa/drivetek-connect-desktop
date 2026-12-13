@@ -45,7 +45,7 @@ type UpdateInfo struct {
 var (
 	updateMu     sync.Mutex
 	updateWindow *application.WebviewWindow
-	updateInfo   = UpdateInfo{Phase: updatePhaseAvailable, CurrentVersion: version.Number}
+	updateInfo   = UpdateInfo{Phase: updatePhaseAvailable, CurrentVersion: version.Display()}
 
 	// updateToastShown makes sure the update toast is shown at most once per session.
 	updateToastShown atomic.Bool
@@ -117,7 +117,7 @@ func checkForUpdates() {
 		return
 	}
 	setUpdateInfo(func(info *UpdateInfo) {
-		*info = UpdateInfo{Phase: updatePhaseChecking, CurrentVersion: version.Number}
+		*info = UpdateInfo{Phase: updatePhaseChecking, CurrentVersion: version.Display()}
 	})
 	presentUpdateWindow()
 
@@ -164,7 +164,7 @@ func offerUpdate() {
 	}
 	manual, command := updater.ManualUpdate()
 	setUpdateInfo(func(info *UpdateInfo) {
-		*info = UpdateInfo{Phase: updatePhaseAvailable, Version: v, CurrentVersion: version.Number,
+		*info = UpdateInfo{Phase: updatePhaseAvailable, Version: v, CurrentVersion: version.Display(),
 			Manual: manual, ManualCommand: command}
 	})
 }

@@ -69,7 +69,7 @@ func main() {
 	setupLogging()
 
 	// Log version on startup
-	logger.Info("Drivetek Connect version %s starting", version.Number)
+	logger.Info("Drivetek Connect version %s starting", version.Display())
 
 	// COM starts a new process to deliver a toast click (see ui.HandleToastActivation).
 	if ui.IsToastActivation(os.Args) {

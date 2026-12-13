@@ -131,19 +131,26 @@ growing.
 
 ## Versions
 
-`X.Y.Z.N`: the upstream release the build is based on, plus a Drivetek build
-number (`0.19.0.1`, `0.19.0.2`, then `0.20.0.1` after rebasing on upstream
-0.20.0). The updater compares dot-separated integers, so either kind of bump
-updates installed copies. Windows Installer ignores the fourth field, so the
-MSI allows same-version upgrades. The deb, rpm and Arch packages use the
-version as is (`version_schema: none`).
+`X.Y`: the Drivetek Connect version all the Drivetek apps (this one, macOS,
+iOS, Android) share and release together (`1.0`, `1.1`…), shown beside the
+upstream Pangolin client release this branch is rebased on: "1.0 - 0.19.2".
+The upstream version is in `UPSTREAM_VERSION` (set it when taking an upstream
+release; the Makefile stamps it as `version.Upstream`). The server sees only
+the upstream version (user agent, olm), as from the stock client. The updater
+compares dot-separated integers, so 1.1 updates 1.0. The MSI gets `X.Y.0`.
+The deb, rpm and Arch packages use the version as is
+(`version_schema: none`).
+
+Until 13 Dec 2026 versions were `X.Y.Z.N` (the upstream release plus a
+Drivetek build number, last `0.19.2.4`); 1.0 counts as newer, so installed
+copies update to it.
 
 ## Releasing and auto-update
 
 Push a tag; `.github/workflows/drivetek-release.yml` does the rest:
 
 ```sh
-git tag dtc-0.19.0.1 && git push origin dtc-0.19.0.1
+git tag dtc-1.1 && git push origin dtc-1.1
 ```
 
 It vets and tests, builds the Linux packages (amd64 and arm64, in an Ubuntu

@@ -33,7 +33,7 @@ func (s *tunnelService) buildTunnel(config Config) error {
 		LogLevel:   configpkg.GetSystemLogLevel(),
 		EnableAPI:  true,
 		SocketPath: OLMSocketPath,
-		Version:    version.Number,
+		Version:    version.Reported(),
 		Agent:      "Pangolin " + version.OSDisplayName,
 		OlmVersion: version.OlmVersionOverride,
 		OnConnected: func() {

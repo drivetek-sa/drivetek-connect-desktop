@@ -17,6 +17,7 @@ func Arch() string {
 }
 
 func UserAgent() string {
-	// pangolin-windows-<version> on Windows, pangolin-linux-<version> on Linux.
-	return fmt.Sprintf("pangolin-%s-%s", runtime.GOOS, Number)
+	// pangolin-windows-<version> on Windows, pangolin-linux-<version> on Linux,
+	// with the upstream version, as from the stock client.
+	return fmt.Sprintf("pangolin-%s-%s", runtime.GOOS, Reported())
 }

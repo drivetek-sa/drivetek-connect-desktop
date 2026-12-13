@@ -16,7 +16,9 @@ GNOME_EXTENSION_UUID=drivetek-connect@drivetek.sa
 VERSION ?= dev
 NFPM ?= nfpm
 OLM_VERSION := $(shell go list -m -f '{{.Version}}' github.com/fosrl/olm | sed 's/^v//')
-VERSION_LDFLAGS = -X github.com/fosrl/windows-linux/version.Number=$(VERSION) -X github.com/fosrl/windows-linux/version.OlmVersionOverride=$(OLM_VERSION)
+# The Pangolin client release this branch is rebased on; set it when taking an upstream release.
+UPSTREAM_VERSION := $(shell cat UPSTREAM_VERSION)
+VERSION_LDFLAGS = -X github.com/fosrl/windows-linux/version.Number=$(VERSION) -X github.com/fosrl/windows-linux/version.Upstream=$(UPSTREAM_VERSION) -X github.com/fosrl/windows-linux/version.OlmVersionOverride=$(OLM_VERSION)
 
 # Default target
 all: clean rsrc build-windows

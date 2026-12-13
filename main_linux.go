@@ -37,7 +37,7 @@ func daemonUnavailableWarning() string {
 
 func main() {
 	setupLogging()
-	logger.Info("Drivetek Connect version %s starting", version.Number)
+	logger.Info("Drivetek Connect version %s starting", version.Display())
 
 	args := os.Args[1:]
 	switch {

@@ -131,7 +131,7 @@ func RunInstallingUpdate(wait func()) error {
 		return fmt.Errorf("frontend assets: %w", err)
 	}
 	beforeAppStart()
-	updateInfo = UpdateInfo{Phase: updatePhaseInstalling, CurrentVersion: version.Number}
+	updateInfo = UpdateInfo{Phase: updatePhaseInstalling, CurrentVersion: version.Display()}
 	app = application.New(appOptions(assets, []application.Service{
 		application.NewService(&UpdateService{}),
 		application.NewService(&AppService{}),

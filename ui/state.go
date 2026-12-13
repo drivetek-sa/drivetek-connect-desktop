@@ -182,7 +182,7 @@ func collectMenuInputs() menuInputs {
 	in := menuInputs{
 		Onboarding:         onboardingNeeded(),
 		Now:                time.Now(),
-		Version:            version.Number,
+		Version:            version.Display(),
 		Year:               time.Now().Year(),
 		CheckUpdateVisible: config.CheckForUpdatesButtonEnabled(),
 	}
