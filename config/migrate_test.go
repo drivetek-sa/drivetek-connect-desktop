@@ -170,3 +170,20 @@ func TestConfigFileIn(t *testing.T) {
 		t.Errorf("both: %s", got)
 	}
 }
+
+func TestMoveLegacyEntriesMergesFolders(t *testing.T) {
+	root := t.TempDir()
+	oldDir, newDir := filepath.Join(root, "old"), filepath.Join(root, "new")
+	writeFile(t, filepath.Join(oldDir, "logs", "a.log"), "old a")
+	writeFile(t, filepath.Join(oldDir, "logs", "b.log"), "old b")
+	writeFile(t, filepath.Join(newDir, "logs", "a.log"), "new a")
+	var notes MigrationNotes
+	moveLegacyEntries(oldDir, newDir, map[string]string{"logs": "logs"}, &notes)
+	if got := readFile(t, filepath.Join(newDir, "logs", "a.log")); got != "new a" {
+		t.Errorf("a.log: %q", got)
+	}
+	if got := readFile(t, filepath.Join(newDir, "logs", "b.log")); got != "old b" {
+		t.Errorf("b.log: %q", got)
+	}
+	assertMissing(t, oldDir)
+}

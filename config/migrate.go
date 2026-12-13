@@ -124,8 +124,9 @@ func mergeDir(oldDir, newDir string, skip map[string]bool) (moved, kept int, err
 
 // moveLegacyEntries moves the named entries of oldDir to newDir, under the
 // new name each maps to, and removes oldDir if that leaves it empty. Other
-// entries stay: the folder may hold files that aren't this app's. An entry
-// newDir already has wins over oldDir's, which is deleted.
+// entries stay: the folder may hold files that aren't this app's. A file
+// newDir already has wins over oldDir's, which is deleted; folders both have
+// are merged the same way.
 func moveLegacyEntries(oldDir, newDir string, names map[string]string, notes *MigrationNotes) {
 	if fi, err := os.Lstat(oldDir); err != nil || !fi.IsDir() {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -139,7 +140,14 @@ func moveLegacyEntries(oldDir, newDir string, names map[string]string, notes *Mi
 			continue
 		}
 		to := filepath.Join(newDir, newName)
-		if _, err := os.Lstat(to); err == nil {
+		if fi, err := os.Lstat(to); err == nil {
+			if fromInfo, err := os.Lstat(from); err == nil && fromInfo.IsDir() && fi.IsDir() {
+				// Both have the folder (logs): merge, keeping newDir's files.
+				if _, _, err := mergeDir(from, to, nil); err != nil {
+					notes.addf("failed to merge %s into %s: %v", from, to, err)
+					continue
+				}
+			}
 			if err := os.RemoveAll(from); err != nil {
 				notes.addf("failed to remove %s (%s replaces it): %v", from, to, err)
 			} else {
