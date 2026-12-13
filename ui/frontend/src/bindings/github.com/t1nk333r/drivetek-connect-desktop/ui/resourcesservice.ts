@@ -18,19 +18,19 @@ import * as $models from "./models.js";
  * List loads one page of the current org's private resources matching query.
  */
 export function List(query: string, page: number): $CancellablePromise<$models.ResourcesPage> {
-    return $Call.ByID(537901376, query, page);
+    return $Call.ByID(2651683951, query, page);
 }
 
 /**
  * Refresh drops the server's cached results, before the popup reloads.
  */
 export function Refresh(): $CancellablePromise<void> {
-    return $Call.ByID(2099457155);
+    return $Call.ByID(3044231274);
 }
 
 /**
  * SetCollapsed folds or unfolds the section, and remembers it.
  */
 export function SetCollapsed(collapsed: boolean): $CancellablePromise<void> {
-    return $Call.ByID(1296278545, collapsed);
+    return $Call.ByID(3210257254, collapsed);
 }

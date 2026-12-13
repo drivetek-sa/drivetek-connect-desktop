@@ -19,7 +19,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
 )
 
 // A downloaded update is kept under %ProgramData%\Pangolin\updates so it survives

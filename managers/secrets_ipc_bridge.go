@@ -1,8 +1,8 @@
 package managers
 
 import (
-	"github.com/fosrl/windows-linux/managers/secretstore"
-	"github.com/fosrl/windows-linux/secrets"
+	"github.com/t1nk333r/drivetek-connect-desktop/managers/secretstore"
+	"github.com/t1nk333r/drivetek-connect-desktop/secrets"
 )
 
 type secretsIPCBridge struct{}

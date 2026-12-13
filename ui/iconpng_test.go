@@ -5,7 +5,7 @@ import (
 	"image/png"
 	"testing"
 
-	"github.com/fosrl/windows-linux/icons"
+	"github.com/t1nk333r/drivetek-connect-desktop/icons"
 )
 
 func TestICOToPNG(t *testing.T) {

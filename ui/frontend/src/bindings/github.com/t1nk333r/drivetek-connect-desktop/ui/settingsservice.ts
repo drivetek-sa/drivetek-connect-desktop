@@ -15,21 +15,21 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 export function Opened(): $CancellablePromise<$models.SettingsOpened> {
-    return $Call.ByID(807961061);
+    return $Call.ByID(3959181400);
 }
 
 /**
  * Refresh re-fetches the server's settings and returns the settings to show.
  */
 export function Refresh(): $CancellablePromise<$models.Settings> {
-    return $Call.ByID(4053058399);
+    return $Call.ByID(3506368716);
 }
 
 /**
  * ResetOrg makes the current org use the settings for all organizations again.
  */
 export function ResetOrg(): $CancellablePromise<$models.Settings> {
-    return $Call.ByID(483983);
+    return $Call.ByID(3674305942);
 }
 
 /**
@@ -37,7 +37,7 @@ export function ResetOrg(): $CancellablePromise<$models.Settings> {
  * the server's settings are only polled while it is on screen.
  */
 export function SetSettingsActive(active: boolean): $CancellablePromise<void> {
-    return $Call.ByID(696969971, active);
+    return $Call.ByID(3176574080, active);
 }
 
 /**
@@ -45,7 +45,7 @@ export function SetSettingsActive(active: boolean): $CancellablePromise<void> {
  * settings if it has them, otherwise to the ones for all organizations.
  */
 export function Update(form: $models.Settings): $CancellablePromise<$models.SettingsResult> {
-    return $Call.ByID(320021941, form);
+    return $Call.ByID(3483397772, form);
 }
 
 /**
@@ -53,5 +53,5 @@ export function Update(form: $models.Settings): $CancellablePromise<$models.Sett
  * the ones it uses now.
  */
 export function UseOwnSettings(): $CancellablePromise<$models.Settings> {
-    return $Call.ByID(2358062140);
+    return $Call.ByID(462984865);
 }

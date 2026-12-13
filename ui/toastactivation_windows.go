@@ -10,8 +10,8 @@ import (
 
 	"git.sr.ht/~jackmordaunt/go-toast/v2/wintoast"
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/config"
-	"github.com/fosrl/windows-linux/managers"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/managers"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"

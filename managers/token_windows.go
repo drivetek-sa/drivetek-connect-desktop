@@ -1,7 +1,7 @@
 package managers
 
 import (
-	"github.com/fosrl/windows-linux/fingerprint"
+	"github.com/t1nk333r/drivetek-connect-desktop/fingerprint"
 	"golang.org/x/sys/windows"
 )
 

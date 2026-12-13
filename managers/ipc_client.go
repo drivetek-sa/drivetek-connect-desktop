@@ -7,10 +7,10 @@ import (
 	"sync"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/fingerprint"
-	"github.com/fosrl/windows-linux/updater"
-	"github.com/fosrl/windows-linux/managers/secretstore"
-	"github.com/fosrl/windows-linux/tunnel"
+	"github.com/t1nk333r/drivetek-connect-desktop/fingerprint"
+	"github.com/t1nk333r/drivetek-connect-desktop/updater"
+	"github.com/t1nk333r/drivetek-connect-desktop/managers/secretstore"
+	"github.com/t1nk333r/drivetek-connect-desktop/tunnel"
 )
 
 // TunnelConfig is exported for use in UI

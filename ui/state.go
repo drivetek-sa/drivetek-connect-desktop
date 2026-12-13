@@ -8,12 +8,12 @@ import (
 	"time"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/api"
-	"github.com/fosrl/windows-linux/config"
-	"github.com/fosrl/windows-linux/auth"
-	"github.com/fosrl/windows-linux/managers"
-	"github.com/fosrl/windows-linux/tunnel"
-	"github.com/fosrl/windows-linux/version"
+	"github.com/t1nk333r/drivetek-connect-desktop/api"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/auth"
+	"github.com/t1nk333r/drivetek-connect-desktop/managers"
+	"github.com/t1nk333r/drivetek-connect-desktop/tunnel"
+	"github.com/t1nk333r/drivetek-connect-desktop/version"
 )
 
 // Event names emitted to the frontend.

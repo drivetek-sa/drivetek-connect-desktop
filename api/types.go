@@ -1,6 +1,6 @@
 package api
 
-import "github.com/fosrl/windows-linux/config"
+import "github.com/t1nk333r/drivetek-connect-desktop/config"
 
 // APIResponse is the wrapper structure for all API responses
 type APIResponse[T any] struct {

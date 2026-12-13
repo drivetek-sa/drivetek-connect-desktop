@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
 )
 
 const (

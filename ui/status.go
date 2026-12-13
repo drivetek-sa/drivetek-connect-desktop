@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fosrl/windows-linux/tunnel"
+	"github.com/t1nk333r/drivetek-connect-desktop/tunnel"
 )
 
 var (

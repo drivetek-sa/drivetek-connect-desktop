@@ -6,9 +6,9 @@ import (
 	"sync/atomic"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/version"
-	"github.com/fosrl/windows-linux/managers"
-	"github.com/fosrl/windows-linux/updater"
+	"github.com/t1nk333r/drivetek-connect-desktop/version"
+	"github.com/t1nk333r/drivetek-connect-desktop/managers"
+	"github.com/t1nk333r/drivetek-connect-desktop/updater"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 

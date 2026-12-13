@@ -3,7 +3,7 @@ package updater
 import (
 	"fmt"
 
-	"github.com/fosrl/windows-linux/version"
+	"github.com/t1nk333r/drivetek-connect-desktop/version"
 )
 
 const (

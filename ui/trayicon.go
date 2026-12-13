@@ -6,9 +6,9 @@ import (
 	"sync"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/icons"
-	"github.com/fosrl/windows-linux/config"
-	"github.com/fosrl/windows-linux/tunnel"
+	"github.com/t1nk333r/drivetek-connect-desktop/icons"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/tunnel"
 )
 
 // overlayTrayIcon lazily composes the gray icon with a colored badge.

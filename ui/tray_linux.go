@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/icons"
-	"github.com/fosrl/windows-linux/config"
-	"github.com/fosrl/windows-linux/ui/sni"
+	"github.com/t1nk333r/drivetek-connect-desktop/icons"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/ui/sni"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )

@@ -13,9 +13,9 @@ import type {
   StatusView,
   TrayLayout,
   UpdateInfo,
-} from "../bindings/github.com/fosrl/windows-linux/ui/models";
+} from "../bindings/github.com/t1nk333r/drivetek-connect-desktop/ui/models";
 
-export type * from "../bindings/github.com/fosrl/windows-linux/ui/models";
+export type * from "../bindings/github.com/t1nk333r/drivetek-connect-desktop/ui/models";
 import { Events } from "./runtime";
 
 const params = new URLSearchParams(window.location.search);

@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fosrl/windows-linux/config"
-	"github.com/fosrl/windows-linux/auth"
-	"github.com/fosrl/windows-linux/secrets"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/auth"
+	"github.com/t1nk333r/drivetek-connect-desktop/secrets"
 
 	"github.com/fosrl/newt/logger"
 )

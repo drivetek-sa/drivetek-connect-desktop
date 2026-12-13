@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/fosrl/windows-linux/managers"
+	"github.com/t1nk333r/drivetek-connect-desktop/managers"
 )
 
 func TestWidgetExitNodesFrom(t *testing.T) {

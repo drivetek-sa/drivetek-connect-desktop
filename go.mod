@@ -1,4 +1,4 @@
-module github.com/fosrl/windows-linux
+module github.com/t1nk333r/drivetek-connect-desktop
 
 go 1.26.0
 

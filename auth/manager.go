@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fosrl/windows-linux/api"
-	"github.com/fosrl/windows-linux/config"
-	"github.com/fosrl/windows-linux/secrets"
-	"github.com/fosrl/windows-linux/version"
+	"github.com/t1nk333r/drivetek-connect-desktop/api"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/secrets"
+	"github.com/t1nk333r/drivetek-connect-desktop/version"
 
 	"github.com/fosrl/newt/logger"
 )

@@ -15,18 +15,18 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 export function Back(): $CancellablePromise<void> {
-    return $Call.ByID(452115055);
+    return $Call.ByID(802358156);
 }
 
 /**
  * Close ends the sheet's session, cancelling a login that hasn't finished.
  */
 export function Close(session: number): $CancellablePromise<void> {
-    return $Call.ByID(641808600, session);
+    return $Call.ByID(2749612697, session);
 }
 
 export function CopyCode(): $CancellablePromise<void> {
-    return $Call.ByID(2842061696);
+    return $Call.ByID(1566530375);
 }
 
 /**
@@ -34,17 +34,17 @@ export function CopyCode(): $CancellablePromise<void> {
  * of an account to log in to again, or "" to add an account.
  */
 export function Open(renewHostname: string): $CancellablePromise<$models.LoginView> {
-    return $Call.ByID(2960959556, renewHostname);
+    return $Call.ByID(3249716623, renewHostname);
 }
 
 export function OpenBrowser(): $CancellablePromise<void> {
-    return $Call.ByID(977800236);
+    return $Call.ByID(658257301);
 }
 
 export function Start(hostname: string): $CancellablePromise<void> {
-    return $Call.ByID(227320968, hostname);
+    return $Call.ByID(2182414961, hostname);
 }
 
 export function State(): $CancellablePromise<$models.LoginView> {
-    return $Call.ByID(4068998361);
+    return $Call.ByID(2366571412);
 }

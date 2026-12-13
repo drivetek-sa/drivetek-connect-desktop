@@ -15,10 +15,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fosrl/windows-linux/api"
-	"github.com/fosrl/windows-linux/config"
-	"github.com/fosrl/windows-linux/managers"
-	"github.com/fosrl/windows-linux/tunnel"
+	"github.com/t1nk333r/drivetek-connect-desktop/api"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/managers"
+	"github.com/t1nk333r/drivetek-connect-desktop/tunnel"
 	"golang.org/x/crypto/ssh"
 )
 

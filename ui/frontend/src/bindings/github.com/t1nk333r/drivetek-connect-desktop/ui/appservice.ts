@@ -15,11 +15,11 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 export function Info(): $CancellablePromise<$models.AppInfo> {
-    return $Call.ByID(513327722);
+    return $Call.ByID(1252314981);
 }
 
 export function OpenURL(url: string): $CancellablePromise<void> {
-    return $Call.ByID(1326431907, url);
+    return $Call.ByID(7360890, url);
 }
 
 /**
@@ -27,5 +27,5 @@ export function OpenURL(url: string): $CancellablePromise<void> {
  * devicePixelRatio changes, so content is scaled once (see windowPixelRatio).
  */
 export function PixelRatio(ratio: number): $CancellablePromise<void> {
-    return $Call.ByID(1308213725, ratio);
+    return $Call.ByID(1251192386, ratio);
 }

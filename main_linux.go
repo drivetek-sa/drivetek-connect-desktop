@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/config"
-	"github.com/fosrl/windows-linux/managers"
-	"github.com/fosrl/windows-linux/sshcmd"
-	"github.com/fosrl/windows-linux/ui"
-	"github.com/fosrl/windows-linux/version"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/managers"
+	"github.com/t1nk333r/drivetek-connect-desktop/sshcmd"
+	"github.com/t1nk333r/drivetek-connect-desktop/ui"
+	"github.com/t1nk333r/drivetek-connect-desktop/version"
 )
 
 const usage = `Usage: drivetek-connect [--autostart]

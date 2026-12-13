@@ -17,7 +17,7 @@ export default defineConfig(({ mode }) => ({
             "@wailsio/runtime": path("./src/mocks/runtime.ts"),
           }
         : {
-            "@bindings": path("./src/bindings/github.com/fosrl/windows-linux/ui"),
+            "@bindings": path("./src/bindings/github.com/t1nk333r/drivetek-connect-desktop/ui"),
           },
   },
   build: {

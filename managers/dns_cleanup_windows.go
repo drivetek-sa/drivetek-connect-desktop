@@ -6,7 +6,7 @@ import (
 
 	"github.com/fosrl/newt/logger"
 	dnsOverride "github.com/fosrl/olm/dns/override"
-	"github.com/fosrl/windows-linux/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
 	"golang.org/x/sys/windows/svc"
 )
 

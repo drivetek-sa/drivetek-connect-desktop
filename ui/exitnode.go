@@ -7,9 +7,9 @@ import (
 	"sync"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/config"
-	"github.com/fosrl/windows-linux/api"
-	"github.com/fosrl/windows-linux/tunnel"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/api"
+	"github.com/t1nk333r/drivetek-connect-desktop/tunnel"
 )
 
 // Exit nodes are the org's gateway-mode site resources. Selecting one routes

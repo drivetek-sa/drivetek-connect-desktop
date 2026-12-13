@@ -3,7 +3,7 @@ package ui
 import (
 	"testing"
 
-	"github.com/fosrl/windows-linux/api"
+	"github.com/t1nk333r/drivetek-connect-desktop/api"
 )
 
 func TestDropBaseFromResource(t *testing.T) {

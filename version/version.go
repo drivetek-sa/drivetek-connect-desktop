@@ -4,7 +4,7 @@ package version
 // share and release together ("1.0", "1.1"...). It is set at build time via
 // -ldflags (see the Makefile's VERSION variable):
 //
-//	go build -ldflags "-X github.com/fosrl/windows-linux/version.Number=<version>"
+//	go build -ldflags "-X github.com/t1nk333r/drivetek-connect-desktop/version.Number=<version>"
 //
 // A plain `go build` leaves it as "dev". The updater compares it.
 var Number = "dev"

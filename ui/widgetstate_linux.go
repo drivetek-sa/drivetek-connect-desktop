@@ -4,7 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/fosrl/windows-linux/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
 )
 
 // widgetStateDir is $XDG_RUNTIME_DIR/drivetek-connect (the same name as the

@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/config"
-	"github.com/fosrl/windows-linux/managers/secretstore"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/managers/secretstore"
 	"github.com/zalando/go-keyring"
 )
 

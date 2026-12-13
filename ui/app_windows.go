@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/w32"
 )

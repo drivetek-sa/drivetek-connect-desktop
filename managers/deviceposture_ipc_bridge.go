@@ -3,7 +3,7 @@ package managers
 import (
 	"errors"
 
-	"github.com/fosrl/windows-linux/auth"
+	"github.com/t1nk333r/drivetek-connect-desktop/auth"
 )
 
 var errDevicePostureUnavailable = errors.New("platform fingerprint not available from manager")

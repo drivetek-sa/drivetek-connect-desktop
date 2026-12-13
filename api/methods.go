@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fosrl/windows-linux/config"
-	"github.com/fosrl/windows-linux/version"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/version"
 )
 
 // Login authenticates a user with email and password

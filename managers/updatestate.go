@@ -6,9 +6,9 @@ import (
 	_ "unsafe"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/config"
-	"github.com/fosrl/windows-linux/services"
-	"github.com/fosrl/windows-linux/updater"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/services"
+	"github.com/t1nk333r/drivetek-connect-desktop/updater"
 )
 
 //go:linkname fastrandn runtime.fastrandn

@@ -13,8 +13,8 @@
     "noEmit": true,
     "types": ["vite/client"],
     "paths": {
-      "@bindings": ["./src/bindings/github.com/fosrl/windows-linux/ui/index.ts"],
-      "@bindings/*": ["./src/bindings/github.com/fosrl/windows-linux/ui/*"]
+      "@bindings": ["./src/bindings/github.com/t1nk333r/drivetek-connect-desktop/ui/index.ts"],
+      "@bindings/*": ["./src/bindings/github.com/t1nk333r/drivetek-connect-desktop/ui/*"]
     }
   },
   "include": ["src"]

@@ -15,10 +15,10 @@ import (
 	"time"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/api"
-	"github.com/fosrl/windows-linux/drop"
-	"github.com/fosrl/windows-linux/tunnel"
 	"github.com/pkg/browser"
+	"github.com/t1nk333r/drivetek-connect-desktop/api"
+	"github.com/t1nk333r/drivetek-connect-desktop/drop"
+	"github.com/t1nk333r/drivetek-connect-desktop/tunnel"
 )
 
 // Drop sends files to the org's other devices and receives theirs, a Taildrop

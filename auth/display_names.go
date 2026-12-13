@@ -1,8 +1,8 @@
 package auth
 
 import (
-	"github.com/fosrl/windows-linux/api"
-	"github.com/fosrl/windows-linux/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/api"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
 )
 
 // UserDisplayName returns a display name for a user with precedence:

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fosrl/windows-linux/version"
+	"github.com/t1nk333r/drivetek-connect-desktop/version"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 

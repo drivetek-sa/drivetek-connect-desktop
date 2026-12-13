@@ -16,9 +16,9 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/elevate"
-	"github.com/fosrl/windows-linux/updater/winhttp"
-	"github.com/fosrl/windows-linux/version"
+	"github.com/t1nk333r/drivetek-connect-desktop/elevate"
+	"github.com/t1nk333r/drivetek-connect-desktop/updater/winhttp"
+	"github.com/t1nk333r/drivetek-connect-desktop/version"
 )
 
 func CheckForUpdate() (updateFound *UpdateFound, err error) {

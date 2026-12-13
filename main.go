@@ -2,11 +2,11 @@ package main
 
 import (
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/api"
-	"github.com/fosrl/windows-linux/auth"
-	"github.com/fosrl/windows-linux/config"
-	"github.com/fosrl/windows-linux/secrets"
-	"github.com/fosrl/windows-linux/ui"
+	"github.com/t1nk333r/drivetek-connect-desktop/api"
+	"github.com/t1nk333r/drivetek-connect-desktop/auth"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/secrets"
+	"github.com/t1nk333r/drivetek-connect-desktop/ui"
 )
 
 // runUI creates the managers the UI works with and runs the tray UI until it

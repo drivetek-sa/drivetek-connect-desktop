@@ -15,22 +15,22 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 export function Hide(): $CancellablePromise<void> {
-    return $Call.ByID(1460983014);
+    return $Call.ByID(3215853263);
 }
 
 /**
  * HideReady is called once the popup has painted itself transparent for hiding.
  */
 export function HideReady(): $CancellablePromise<void> {
-    return $Call.ByID(1852813317);
+    return $Call.ByID(1623315582);
 }
 
 export function Invoke(id: string): $CancellablePromise<void> {
-    return $Call.ByID(3111089974, id);
+    return $Call.ByID(3775829871, id);
 }
 
 export function Layout(): $CancellablePromise<$models.TrayLayout> {
-    return $Call.ByID(1986323808);
+    return $Call.ByID(670535717);
 }
 
 /**
@@ -38,11 +38,11 @@ export function Layout(): $CancellablePromise<$models.TrayLayout> {
  * the window height it needs.
  */
 export function OpenReady(height: number): $CancellablePromise<void> {
-    return $Call.ByID(1961489253, height);
+    return $Call.ByID(138636682, height);
 }
 
 export function Resize(height: number): $CancellablePromise<void> {
-    return $Call.ByID(258867098, height);
+    return $Call.ByID(1799900663, height);
 }
 
 /**
@@ -50,9 +50,9 @@ export function Resize(height: number): $CancellablePromise<void> {
  * status is only polled while it is on screen.
  */
 export function SetSitesVisible(visible: boolean): $CancellablePromise<void> {
-    return $Call.ByID(507716108, visible);
+    return $Call.ByID(1023542123, visible);
 }
 
 export function State(): $CancellablePromise<$models.MenuState> {
-    return $Call.ByID(2933014747);
+    return $Call.ByID(4111746736);
 }

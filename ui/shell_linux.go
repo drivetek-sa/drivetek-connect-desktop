@@ -8,10 +8,10 @@ import (
 	"sync"
 
 	"github.com/fosrl/newt/logger"
-	"github.com/fosrl/windows-linux/config"
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/introspect"
 	"github.com/godbus/dbus/v5/prop"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
 )
 
 // The Pangolin GNOME Shell extension (packaging/linux/gnome-shell-extension)

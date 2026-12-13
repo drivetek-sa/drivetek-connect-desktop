@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/fosrl/windows-linux/managers/secretstore"
+	"github.com/t1nk333r/drivetek-connect-desktop/managers/secretstore"
 )
 
 // maxCLISecretsReply bounds the daemon's reply, which is a small JSON object.
