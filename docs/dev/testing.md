@@ -22,7 +22,7 @@ don't mix reformatting into feature changes.
 
 To check that a refactor didn't drop Windows code: build the Windows binary
 before and after (`git worktree` for the old commit) and diff
-`go tool nm` symbol lists filtered to `github.com/fosrl/windows-linux`.
+`go tool nm` symbol lists filtered to `github.com/t1nk333r/drivetek-connect-desktop`.
 
 ## Owner's machine (KDE Plasma Wayland on Arch)
 
@@ -107,9 +107,9 @@ Recipe (used 2026-11-02, -05, -06):
    `signify-openbsd`); public key base64 = second line of `pub`.
 2. Build two versions with test overrides:
    ```sh
-   LD="-s -w -X github.com/fosrl/windows-linux/version.Number=0.16.0 \
-     -X github.com/fosrl/windows-linux/updater.releasePublicKeyBase64=$PUB \
-     -X github.com/fosrl/windows-linux/updater.updateBaseURL=http://172.17.0.1:8765"
+   LD="-s -w -X github.com/t1nk333r/drivetek-connect-desktop/version.Number=0.16.0 \
+     -X github.com/t1nk333r/drivetek-connect-desktop/updater.releasePublicKeyBase64=$PUB \
+     -X github.com/t1nk333r/drivetek-connect-desktop/updater.updateBaseURL=http://172.17.0.1:8765"
    CGO_ENABLED=1 go build -tags "gtk3 production" -ldflags="$LD" -o old/drivetek-connect-client .
    # same with version.Number=0.16.1 → new/
    ```
