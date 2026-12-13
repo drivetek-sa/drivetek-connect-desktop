@@ -17,10 +17,10 @@ func TestResourceSSHCommand(t *testing.T) {
 		want string
 	}{
 		{"not ssh", api.LauncherResource{Mode: "host", NiceID: "db"}, ""},
-		{"identifier", api.LauncherResource{Mode: "ssh", NiceID: "db"}, "pangolin ssh user@db"},
-		{"alias preferred", api.LauncherResource{Mode: "ssh", NiceID: "db", Alias: strPtr(" db.internal ")}, "pangolin ssh user@db.internal"},
-		{"blank alias", api.LauncherResource{Mode: "ssh", NiceID: "db", Alias: strPtr("  ")}, "pangolin ssh user@db"},
-		{"push mode", api.LauncherResource{Mode: "ssh", NiceID: "db", PamMode: strPtr("push")}, "pangolin ssh db"},
+		{"identifier", api.LauncherResource{Mode: "ssh", NiceID: "db"}, sshCommandName + " user@db"},
+		{"alias preferred", api.LauncherResource{Mode: "ssh", NiceID: "db", Alias: strPtr(" db.internal ")}, sshCommandName + " user@db.internal"},
+		{"blank alias", api.LauncherResource{Mode: "ssh", NiceID: "db", Alias: strPtr("  ")}, sshCommandName + " user@db"},
+		{"push mode", api.LauncherResource{Mode: "ssh", NiceID: "db", PamMode: strPtr("push")}, sshCommandName + " db"},
 	} {
 		if got := resourceSSHCommand(tc.r); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)

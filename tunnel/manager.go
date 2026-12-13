@@ -626,6 +626,13 @@ func createOLMHTTPClient() (*http.Client, error) {
 
 // GetOLMStatus retrieves the status from OLM via the named pipe API
 func (tm *Manager) GetOLMStatus() (*OLMStatusResponse, error) {
+	return ReadOLMStatus()
+}
+
+// ReadOLMStatus reads the running tunnel's status from OLM's local API. It
+// needs no Manager, so a process other than the daemon (drivetek-connect ssh)
+// can call it.
+func ReadOLMStatus() (*OLMStatusResponse, error) {
 	client, err := createOLMHTTPClient()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create OLM HTTP client: %w", err)
@@ -709,6 +716,16 @@ func (tm *Manager) SwitchOLMOrg(orgID string) error {
 
 	logger.Info("Successfully switched OLM organization to: %s", orgID)
 	return nil
+}
+
+// JITConnectResource asks the running tunnel to connect, just in time, the
+// site that serves resource (an alias or identifier), as the Pangolin CLI's
+// ssh command does before it connects.
+func JITConnectResource(resource string) error {
+	if resource == "" {
+		return fmt.Errorf("a resource is required")
+	}
+	return postOLM("/jit-connect", map[string]string{"resource": resource}, http.StatusAccepted)
 }
 
 // postOLM sends a POST to an OLM API endpoint over the named pipe and returns

@@ -170,6 +170,36 @@ Linux (built 2026-11-02, committed in `../cli` by the owner on 2026-11-05):
 - Tested in containers with a static daemon harness; `pangolin up` through
   companion mode against a real server is untested.
 
+## `drivetek-connect ssh` (Drivetek)
+
+`drivetek-connect ssh [user@]<resource> [ssh options] [command]` is the
+Pangolin CLI's `pangolin ssh` built into the app (`sshcmd/`, routed in
+`main_linux.go`), and "Copy SSH Command" copies it on Linux
+(`ui/sshcommand_linux.go`). It runs as the user, with no UI attached:
+
+1. Reads OLM's `/status` on `olm.sock` (0666); no tunnel → error.
+2. Reads the active account from `accounts.json` read-only (not
+   `NewAccountManager`, which writes the file when it's missing).
+3. Gets the session token from the daemon with the companion-mode `S` request
+   (`managers.LoadOwnSecrets`), for its own UID only.
+4. `POST /jit-connect` on OLM for the resource (errors ignored: older OLMs).
+5. Makes an Ed25519 key, `POST /org/{org}/ssh/sign-key`, polls
+   `/ws/round-trip-message/{id}` while the server pushes the key to the site.
+6. Waits up to 15 s for one of the returned sites to appear in OLM's peers,
+   then up to 30 s for it to connect.
+7. Writes the key and certificate to a 0700 temp dir and runs the system
+   `ssh` on the terminal (`-o HostName=` the server's host, the alias as the
+   destination so `~/.ssh/config` matches, no known_hosts), then deletes them.
+   With no certificate (manual/PAM authentication) ssh uses the user's own
+   keys.
+
+Left out from the CLI: the built-in Go SSH client (`--builtin`), the filter
+for options the native SSH server rejects, and `ssh sign`. Tested (13 Dec
+2026) against a self-hosted server with a host resource on one site (manual
+authentication). The signed-certificate path isn't tested against a real
+SSH-mode resource yet. A host resource on two sites gets the server's
+"Multiple sites associated with resource" error, as with the CLI.
+
 ## Names and paths
 
 `pangolin-client` everywhere on Linux because the CLI already owns

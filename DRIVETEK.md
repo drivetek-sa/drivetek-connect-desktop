@@ -47,6 +47,12 @@ forks `drivetek-connect-android` and `drivetek-connect-apple`.
   stops, so the tunnel stayed down until someone opened the app. The daemon now
   saves the open UIs and Always-On users at stop and restores them in the same
   boot (`managers/restartstate_linux.go`, `docs/dev/linux.md`).
+- Linux has its own `drivetek-connect ssh [user@]<resource> [ssh options]
+  [command]`, so SSH resources need no Pangolin CLI, and "Copy SSH Command"
+  copies it instead of `pangolin ssh`. It does what `pangolin ssh` does with
+  the app's session (`sshcmd/`, `docs/dev/linux.md`). Windows still copies
+  `pangolin ssh`: `DrivetekConnect.exe` is a GUI program and can't hold a
+  terminal session.
 
 Unchanged, so the server sees a stock client: the device-auth application name
 ("Pangolin Windows Client" / "Pangolin Linux Client"), the tunnel agent, the
@@ -59,7 +65,7 @@ Cloud" and "Pangolin server" wording, also stay: they name Pangolin's products.
 **Trade-off:** the stock Pangolin CLI hard-codes the stock app's directories,
 binary, sockets and pipes, so its companion mode (signing in with the app's
 session) does not find Drivetek Connect. The CLI still works with its own
-sign-in. The AUR files (`packaging/linux/aur/`, `aur.yml`) are upstream's and
+sign-in, and on Linux `drivetek-connect ssh` covers its SSH command. The AUR files (`packaging/linux/aur/`, `aur.yml`) are upstream's and
 unused.
 
 ## Omarchy bar widget

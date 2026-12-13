@@ -256,3 +256,34 @@ type ListLauncherResourcesResponse struct {
 
 // HasMore reports whether pages after this one exist.
 func (p LauncherPagination) HasMore() bool { return p.Page*p.PageSize < p.Total }
+
+// SignSSHKeyRequest asks the server to sign a public key for an SSH resource
+// (POST /org/{orgId}/ssh/sign-key), as `pangolin ssh` does.
+type SignSSHKeyRequest struct {
+	PublicKey string `json:"publicKey"`
+	Resource  string `json:"resource"` // alias or identifier
+	Username  string `json:"username,omitempty"`
+}
+
+// SignSSHKeyResponse is the signed certificate and where to connect. When the
+// server has to push the key to the site first, it returns message IDs to
+// poll with GetRoundTripMessage before the key works. Certificate is empty
+// for resources with manual authentication.
+type SignSSHKeyResponse struct {
+	MessageIDs     []int64 `json:"messageIds"`
+	MessageID      int64   `json:"messageId"`
+	Certificate    string  `json:"certificate"`
+	AuthDaemonMode string  `json:"authDaemonMode"`
+	Hostname       string  `json:"sshHost"`
+	User           string  `json:"sshUsername"`
+	ResourceID     int     `json:"resourceId"`
+	SiteIDs        []int   `json:"siteIds"`
+	SiteID         int     `json:"siteId"`
+}
+
+// RoundTripMessage is the state of a message the server sent to a site.
+type RoundTripMessage struct {
+	MessageID int64   `json:"messageId"`
+	Complete  bool    `json:"complete"`
+	Error     *string `json:"error,omitempty"`
+}

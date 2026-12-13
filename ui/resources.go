@@ -365,7 +365,9 @@ func resourceBrowserURL(r api.LauncherResource) string {
 }
 
 // resourceSSHCommand is the command that opens an SSH session to the resource,
-// as the web launcher shows it: `pangolin ssh [user@]<alias or identifier>`.
+// as the web launcher shows it: `pangolin ssh [user@]<alias or identifier>`,
+// with drivetek-connect's own ssh command in place of the CLI's on Linux
+// (sshCommandName).
 // "" unless it's an SSH resource.
 func resourceSSHCommand(r api.LauncherResource) string {
 	if r.Mode != "ssh" {
@@ -378,9 +380,9 @@ func resourceSSHCommand(r api.LauncherResource) string {
 		}
 	}
 	if r.PamMode != nil && *r.PamMode == "push" {
-		return "pangolin ssh " + target
+		return sshCommandName + " " + target
 	}
-	return fmt.Sprintf("pangolin ssh user@%s", target)
+	return fmt.Sprintf("%s user@%s", sshCommandName, target)
 }
 
 func resourceModeLabel(mode string) string {
