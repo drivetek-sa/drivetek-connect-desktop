@@ -4,10 +4,10 @@
 
 The same executable runs in different roles depending on its arguments.
 
-| Role | Windows (`Pangolin.exe`) | Linux (`pangolin-client`) |
+| Role | Windows (`DrivetekConnect.exe`) | Linux (`drivetek-connect-client`) |
 | --- | --- | --- |
-| Privileged manager | `/managerservice`, Windows service `PangolinManager`, LocalSystem | `--daemon`, systemd `pangolin-client.service` (or OpenRC), root |
-| Tunnel | `/tunnelservice <cfg>`, its own Windows service `PangolinTunnel$olm` | `--tunnel <cfg>`, child process of the daemon |
+| Privileged manager | `/managerservice`, Windows service `DrivetekConnectManager`, LocalSystem | `--daemon`, systemd `drivetek-connect-client.service` (or OpenRC), root |
+| Tunnel | `/tunnelservice <cfg>`, its own Windows service `DrivetekConnectTunnel$olm` | `--tunnel <cfg>`, child process of the daemon |
 | UI | `/ui <r> <w> <ev>`, started *by the service* in the user's session with inherited pipe handles | no args, started *by the user* (menu, autostart); attaches to the daemon's socket |
 | UI at login | service launches it at WTS logon if the setting is on | `--autostart` from `/etc/xdg/autostart`; exits unless open-at-login / connect-at-start |
 | Installer helper | `/installmanagerservice` (after UAC) | none (packages install the service) |
@@ -24,24 +24,24 @@ the same gob IPC protocol, so everything above the transport is shared.
 ```
             Windows                                   Linux
   ┌──────────────────────────┐            ┌──────────────────────────────┐
-  │ PangolinManager service  │            │ pangolin-client --daemon     │
+  │ DrivetekConnectManager service  │            │ drivetek-connect-client --daemon     │
   │ (LocalSystem)            │            │ (root, systemd/OpenRC)       │
   │  ├ IPC server (gob)      │            │  ├ IPC server (gob, same)    │
   │  ├ secret store (DPAPI)  │            │  ├ secret store (root files) │
   │  ├ updater (MSI)         │            │  ├ updater (apt/dnf/pacman)  │
-  │  └ named pipes:          │            │  └ /run/pangolin-client/     │
+  │  └ named pipes:          │            │  └ /run/drivetek-connect-client/     │
   │     ui-launch, ui-action,│            │       manager.sock           │
   │     cli-secrets          │            │     ('U','A','S','Q' bytes)  │
   └──────┬───────────────────┘            └──────┬───────────────────────┘
          │ CreateProcessAsUser +                 │ UI dials socket,
          │ 3 inherited pipe handles              │ gets 3 pipe FDs via SCM_RIGHTS
   ┌──────▼───────────────────┐            ┌──────▼───────────────────────┐
-  │ Pangolin.exe /ui (user)  │            │ pangolin-client (user)       │
+  │ DrivetekConnect.exe /ui (user)  │            │ drivetek-connect-client (user)       │
   │  Wails + WebView2        │            │  Wails + WebKitGTK (XWayland)│
   │  tray: Wails systray     │            │  tray: own SNI / GNOME ext.  │
   └──────────────────────────┘            └──────────────────────────────┘
   Tunnel: Windows service per tunnel      Tunnel: child process per tunnel
-  OLM API: \\.\pipe\pangolin-olm          OLM API: /run/pangolin-client/olm.sock
+  OLM API: \\.\pipe\drivetek-connect-olm          OLM API: /run/drivetek-connect-client/olm.sock
 ```
 
 ## Package map
@@ -49,18 +49,18 @@ the same gob IPC protocol, so everything above the transport is shared.
 | Package | Role | Per-OS files |
 | --- | --- | --- |
 | `main` | role dispatch, logging (`logger.go`, daily rotation, 3 days kept) | `main_windows.go`, `main_linux.go` |
-| `api` | Pangolin server HTTP client (session cookie, 401 → session expired) | – |
+| `api` | server HTTP client (session cookie, 401 → session expired) | – |
 | `auth` | login flow, accounts, OLM credential lifecycle, device posture IPC | – |
-| `config` | `pangolin.json` user + machine config, accounts, paths, server client-settings | `paths_*.go` |
-| `secrets` | UI-side `SecretManager`, talks to the manager over IPC | `migrate_*.go` (Windows Credential Manager migration; no-op on Linux) |
+| `config` | `drivetek-connect.json` user + machine config, accounts, paths, server client-settings, the 1.5 name migration | `paths_*.go`, `migrate_*.go` |
+| `secrets` | UI-side `SecretManager`, talks to the manager over IPC | – |
 | `managers` | the privileged side: IPC server/client, service/daemon, tunnel install, updates state, CLI install, CLI secrets, polkit | many `_windows`/`_linux` |
-| `managers/secretstore` | on-disk secrets per OS user + Pangolin user | `filestore_*.go`, `dpapi_windows.go` |
+| `managers/secretstore` | on-disk secrets per OS user + account user | `filestore_*.go`, `dpapi_windows.go` |
 | `tunnel` | tunnel config, `Manager` (UI side: connect, status polling over OLM API), `RunTunnelService` (tunnel side, wraps olm) | `run_*.go`, `olmsocket_*.go` |
 | `fingerprint` | device posture + platform fingerprint (cached, refreshed every 3h by the manager) | `fingerprint_*.go` |
 | `updater` | manifest check, signify verify, download, stage, install | `*_windows.go`, `*_linux.go` |
 | `ui` | Wails app, tray popup, windows, bound services, menu model | many; see below |
 | `ui/sni` | Linux StatusNotifierItem + dbusmenu over godbus | Linux only |
-| `version` | `Number` (ldflags), user agent `pangolin-<goos>-<ver>`, OS name | `os_*.go`, `official_windows.go` |
+| `version` | `Number` (ldflags), user agent `drivetek-connect-<goos>-<ver>`, OS name | `os_*.go`, `official_windows.go` |
 | `elevate` | Windows UAC ShellExecute / "doas" as SYSTEM | Windows only |
 | `services` | `StartedAtBoot()` (boot jitter for update checks) | `boot_*.go` (Linux always false) |
 | `icons` | embedded `.ico` files (orange/gray etc.) | – |
@@ -101,10 +101,10 @@ Linux UID string), `session` (Windows session ID or UID), and `elevatedToken`
 sudo/wheel/admin, else 0). `notifyAll(..., adminOnly)` skips non-admins.
 
 Side channels outside the gob IPC:
-- Windows named pipes: `\\.\pipe\pangolin-manager-ui-launch` (u32 session →
+- Windows named pipes: `\\.\pipe\drivetek-connect-manager-ui-launch` (u32 session →
   0 launching / 1 already running / 2 no session), `...-ui-action` (session,
   action → 0/1), `...-cli-secrets` (CLI companion mode). All allow Everyone.
-- Linux socket `/run/pangolin-client/manager.sock` (0666, SO_PEERCRED checks):
+- Linux socket `/run/drivetek-connect-client/manager.sock` (0666, SO_PEERCRED checks):
   first byte `U` attach, `A` UI action, `S` CLI secrets, `Q` update status.
   See [linux.md](linux.md).
 
@@ -117,9 +117,9 @@ Side channels outside the gob IPC:
    posture (`fingerprint.CachedDevicePosture`, with username swapped for the
    connecting user on Linux via `postureForClient`) and calls
    `tunnel.StartTunnel` → `InstallTunnel(configJSON)`.
-3. Windows: creates/starts service `PangolinTunnel$olm` running
-   `/tunnelservice <cfg>`. Linux: writes `/run/pangolin-client/tunnels/<name>.json`
-   (0600) and starts `pangolin-client --tunnel <path>` with `Pdeathsig=SIGTERM`.
+3. Windows: creates/starts service `DrivetekConnectTunnel$olm` running
+   `/tunnelservice <cfg>`. Linux: writes `/run/drivetek-connect-client/tunnels/<name>.json`
+   (0600) and starts `drivetek-connect-client --tunnel <path>` with `Pdeathsig=SIGTERM`.
 4. The tunnel process runs olm (`tunnel/build.go`), which serves its HTTP API
    on the OLM socket. The UI polls status over that socket
    (`StartStatusPolling`, `GetOLMStatus`), switches org, selects gateway.
@@ -135,7 +135,7 @@ IPC `StopAllTunnels`, then exits; it does **not** use the IPC `Quit` method
 (legacy, see windows.md). If the UI goes away any other way (crash, killed,
 update restart), the tunnel keeps running in the manager and the next UI
 adopts it (`adoptRunningTunnel`, commit `5ea5fa9`). Signing out of the
-Pangolin account stops it. There is one tunnel name machine-wide, so on a
+account stops it. There is one tunnel name machine-wide, so on a
 multi-user Linux box only one user can be connected at a time, and
 `StopAllTunnels` stops it regardless of who started it. On Windows, a session logoff stops
 tunnels that session started (`stopSessionTunnels`); **Linux has no
@@ -159,17 +159,17 @@ events (`menu:state`, `status:update`, `logs:append`, `update:state`, ...;
 names in `ui/state.go`).
 
 The same menu model and frontend serve Windows, KDE, XFCE and GNOME. The only
-per-platform menu duplication is the one-item right-click "Quit Pangolin" menu
+per-platform menu duplication is the one-item right-click "Quit Drivetek Connect" menu
 (`ui/tray_windows.go`, `ui/tray_linux.go`, GNOME `extension.js`).
 
 ## Configuration layers
 
-`pangolin.json` exists at two levels with the same schema (`config.Config`):
+`drivetek-connect.json` exists at two levels with the same schema (`config.Config`):
 
 | | Windows | Linux |
 | --- | --- | --- |
-| Machine (`SystemConfig`, adds `logLevel`) | `%ProgramData%\Pangolin\pangolin.json` | `/etc/pangolin-client/pangolin.json` |
-| User | `%LOCALAPPDATA%\Pangolin\pangolin.json` | `~/.config/pangolin-client/pangolin.json` |
+| Machine (`SystemConfig`, adds `logLevel`) | `%ProgramData%\DrivetekConnect\drivetek-connect.json` | `/etc/drivetek-connect-client/drivetek-connect.json` |
+| User | `%LOCALAPPDATA%\DrivetekConnect\drivetek-connect.json` | `~/.config/drivetek-connect-client/drivetek-connect.json` |
 
 Merge: machine first, user overrides (`mergeConfig`). Some keys are machine-only
 in effect because they're read via `LoadSystemConfig()` directly:
@@ -200,7 +200,7 @@ node, match domains and prefer-local-routes. There is no per-change prompt.
 
 The privileged process must read a user's config **for that user** (it can't use
 its own env): Windows reads the session token's `LOCALAPPDATA`
-(`localAppDataForSession`); Linux reads `~user/.config/pangolin-client/pangolin.json`
+(`localAppDataForSession`); Linux reads `~user/.config/drivetek-connect-client/drivetek-connect.json`
 safely with `O_NOFOLLOW`, regular file owned by that UID, 1 MiB cap
 (`managers/autoupdate_linux.go` `readUserConfig`).
 
@@ -208,13 +208,35 @@ safely with `O_NOFOLLOW`, regular file owned by that UID, 1 MiB cap
 
 | | Windows | Linux |
 | --- | --- | --- |
-| Logs (manager, tunnels) | `%ProgramData%\Pangolin\logs\pangolin.log` | `/var/log/pangolin-client/pangolin.log` |
-| Logs (UI) | same file | `~/.local/state/pangolin-client/logs/pangolin.log` |
-| Secrets | `%ProgramData%\Pangolin\Credentials\<SID>\<userId>.secrets.dpapi` (SYSTEM+Admins ACL, DPAPI) | `/var/lib/pangolin-client/credentials/<uid>/<userId>.secrets.json` (root-only) |
-| Staged update | `%ProgramData%\Pangolin\updates\pending.msi` + `pending.sig` | `/var/lib/pangolin-client/updates/pending.<ext>` + `pending.sig` |
-| Relaunch-after-update list | restart-ui flag file (updater) | `/var/lib/pangolin-client/restart-ui-after-update` (UIDs) |
-| Runtime | named pipes | `/run/pangolin-client/` (manager.sock, olm.sock, tunnels/) |
-| WebView data | `%LOCALAPPDATA%\Pangolin\WebView2` | WebKitGTK default |
+| Logs (manager, tunnels) | `%ProgramData%\DrivetekConnect\logs\drivetek-connect.log` | `/var/log/drivetek-connect-client/drivetek-connect.log` |
+| Logs (UI) | same file | `~/.local/state/drivetek-connect-client/logs/drivetek-connect.log` |
+| Secrets | `%ProgramData%\DrivetekConnect\Credentials\<SID>\<userId>.secrets.dpapi` (SYSTEM+Admins ACL, DPAPI) | `/var/lib/drivetek-connect-client/credentials/<uid>/<userId>.secrets.json` (root-only) |
+| Staged update | `%ProgramData%\DrivetekConnect\updates\pending.msi` + `pending.sig` | `/var/lib/drivetek-connect-client/updates/pending.<ext>` + `pending.sig` |
+| Relaunch-after-update list | restart-ui flag file (updater) | `/var/lib/drivetek-connect-client/restart-ui-after-update` (UIDs) |
+| Runtime | named pipes | `/run/drivetek-connect-client/` (manager.sock, olm.sock, tunnels/) |
+| WebView data | `%LOCALAPPDATA%\DrivetekConnect\WebView2` | WebKitGTK default |
 
 The Logs tab shows the manager/daemon log on Linux (where tunnel problems show
 up), not the UI log.
+
+## Names before 1.5 (migration)
+
+Until 1.4 the Linux binary, package, service and folders were
+`drivetek-connect` (now the CLI fork's name), the config file `pangolin.json`,
+the log `pangolin.log` and the DPAPI description `Pangolin:<SID>:<id>`.
+`config/migrate*.go` moves them once, idempotently, logging each step
+("Migration to the new names: ..."), before the log file opens:
+
+| | Who | What |
+| --- | --- | --- |
+| Linux daemon | `config.MigrateSystemNames` from `main_linux.go` (`--daemon`) | waits up to 15 s for an old daemon on `/run/drivetek-connect/manager.sock`; merges `/var/lib/drivetek-connect` and `/var/log/drivetek-connect` into `…-client` (an entry the new folder has wins; the old package's `.removed` marker is dropped); renames the logs; moves `/etc/drivetek-connect/pangolin.json` to `/etc/drivetek-connect-client/drivetek-connect.json`, leaving anything else in `/etc`; removes a stale `/run/drivetek-connect` |
+| Linux UI | `config.MigrateUserNames` (no arguments or `--autostart`) | moves only the app's files (`accounts.json`, `pangolin.json`→`drivetek-connect.json`, `fingerprint_cache.json`, `gnome-extension-enabled`) from `~/.config/drivetek-connect`, and `logs/`, `drop-received.json` from `~/.local/state/drivetek-connect`; other files stay (the owner keeps release signing keys in `~/.config/drivetek-connect`); removes the old bar-widget `drop.json` |
+| Windows service | `config.MigrateSystemNames` (`/managerservice`) | `%ProgramData%\DrivetekConnect\pangolin.json` and the logs |
+| Windows UI | `config.MigrateUserNames` (`/ui`) | `%LOCALAPPDATA%\DrivetekConnect\pangolin.json` |
+| Windows secrets | `secretstore.Store.Load` | a file with the old DPAPI description decrypts and is written again with `drivetek-connect-client:<SID>:<id>` |
+
+Until a user's UI has run, readers fall back to the old file
+(`config.UserConfigFileFor`, `configFileIn`, `systemConfigPath`). The
+packages' postinstall does the `/var/lib`, `/var/log` and `/etc` part too,
+after stopping the old service, so the old daemon's restart state comes
+along (see [linux-packaging.md](linux-packaging.md)).

@@ -1,19 +1,24 @@
-> **Drivetek Connect:** this fork rebuilds the client as Drivetek Connect, with its own installer identity and update channel. See [DRIVETEK.md](DRIVETEK.md).
+# Drivetek Connect for Windows and Linux
 
-# [Pangolin](https://pangolin.net) Client for Windows and Linux
+The Drivetek Connect desktop client: a tray app with a settings window that
+connects this computer to your Drivetek networks, on Drivetek's server
+(`p.aloqaili.xyz`) or your own self-hosted one. A background service manages
+the tunnel and installs updates.
 
-This is the official Pangolin client with GUI for Windows and Linux devices. 
-
-This client can be used with both:
-
-- [Pangolin Cloud](https://app.pangolin.net/auth/signup) - Quickest and easiest way to get started using Pangolin.
-- [Self-hosted Pangolin](https://docs.pangolin.net/self-host/quick-install) - Fully self-hosted Community and Enterprise editions of Pangolin.
+Based on Pangolin by Fossorial, Inc., AGPL-3.0
+([fosrl/windows-linux](https://github.com/fosrl/windows-linux)). What this
+fork changes, how it is named, released and updated: [DRIVETEK.md](DRIVETEK.md).
 
 ## Download & Install
 
-- [Pangolin for Windows Installer](https://pangolin.net/downloads/windows) - This is the official page to download the latest installer file for Windows.
-- [Pangolin for Linux Installer](https://pangolin.net/downloads/linux) - This is the official page to download the latest installer file for most Linux distros.
-- [All Versions](https://github.com/fosrl/windows-linux/releases) - The releases section of this repository contains release notes and download artifacts for the latest version and all older versions.
+- [Releases](https://github.com/t1nk333r/drivetek-connect-desktop/releases):
+  `drivetek-connect-amd64-<version>.msi` for Windows;
+  `drivetek-connect-client-<arch>-<version>` `.deb`, `.rpm`, `.pkg.tar.zst`
+  and `.tar.gz` for Linux.
+- Linux, any distribution:
+  `curl -fsSL https://t1nk333r.github.io/drivetek-connect-desktop/get-linux.sh | sh`
+
+Installed copies update themselves from signed manifests.
 
 ## Compatibility
 
@@ -22,4 +27,5 @@ This client can be used with both:
 
 ## Documentation
 
-Documentation for the Windows and Linux client and all other documentation for Pangolin can be found at [docs.pangolin.net](https://docs.pangolin.net/manage/clients/platforms/windows).
+[DRIVETEK.md](DRIVETEK.md) for users and releases, [docs/dev/](docs/dev/README.md)
+for development.

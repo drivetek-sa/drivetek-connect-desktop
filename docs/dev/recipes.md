@@ -3,7 +3,7 @@
 Each recipe lists every place that has to change. After any of them: the
 baseline checks in [testing.md](testing.md#baseline-checks-always) (both OSes).
 
-## Add a user/machine setting (`pangolin.json`)
+## Add a user/machine setting (`drivetek-connect.json`)
 
 1. `config/config.go`: add a pointer field to `Config` with a `json:"…,omitempty"`
    tag; add a default constant if needed; add it to **`mergeConfig`** and
@@ -85,7 +85,7 @@ registry like `IPCClientRegisterTunnelStateChange`, register in
 2. Go: create it with `newDialogWindow(name, title, route, height, onClose)`
    (`ui/windows.go`) or similar; apply `scaleWindowOptions` (Linux scaling);
    show with `focusWindow` (fresh X timestamp on Linux).
-3. Make sure it works at 1.25/1.5 scale on Linux (`PANGOLIN_UI_SCALE=1.5`).
+3. Make sure it works at 1.25/1.5 scale on Linux (`DRIVETEK_CONNECT_UI_SCALE=1.5`).
 
 ## Add something platform-specific
 
@@ -110,7 +110,7 @@ others only where that's intended, as in CLI secrets).
 ## Support a new GNOME Shell version
 
 Add it to `shell-version` in
-`packaging/linux/gnome-shell-extension/pangolin@pangolin.net/metadata.json`,
+`packaging/linux/gnome-shell-extension/drivetek-connect@drivetek.sa/metadata.json`,
 test in a container of that version (button appears, left click opens popup,
 right click Quit, desktop click closes). Check `PanelMenu.Button` click
 handling didn't change again (it did in GNOME 49: `Clutter.ClickGesture`).

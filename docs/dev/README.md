@@ -19,11 +19,16 @@ wins. Fix the note.
 | [history.md](history.md) | Timeline, owner decisions with reasons, open issues, known gaps and things deliberately left alone |
 
 Other docs in the repo:
-- `BUILD_STEPS.md`: release procedure (signing keys, manifests, tags). Still accurate.
+- `DRIVETEK.md`: what this fork changes, names, releases and the update channel.
+- `BUILD_STEPS.md`: upstream's release procedure (signing keys, manifests); the
+  fork releases with `.github/workflows/drivetek-release.yml` instead.
 - `packaging/linux/tarball/README.md`: shipped inside the tar.gz for end users.
+- `packaging/linux/arch-bridge/README.md`: how Arch copies from before 1.5
+  move to the `drivetek-connect-client` package.
 - `README.md`: public readme.
-- Public user docs live in a sibling repo: `../docs/content/docs/manage/clients/platforms/linux.mdx`
-  (and `windows.mdx`). The website downloads page is in `../landing-v4/`.
 
-Related repos on this machine: `../cli` (Pangolin CLI, companion mode client
-side), `../olm` (tunnel library), `../newt` (logger and shared code).
+Related repos (the umbrella `~/Projects/drivetek-connect`, whose `NAMING.md`
+lists every name): `drivetek-connect-cli` (the CLI, binary `drivetek-connect`,
+companion mode client side), `drivetek-connect-android`,
+`drivetek-connect-apple`. Upstream libraries: `fosrl/olm` (tunnel, patched
+copy in `third_party/olm`), `fosrl/newt` (logger and shared code).

@@ -41,8 +41,11 @@ leave changes staged or uncommitted unless asked.
 - **In-app installs run in a transient systemd unit** so the package's service
   restart can't kill them; manual install limited to sudo/wheel/admin members
   (2026-10-30).
-- **Linux paths named `pangolin-client`** to avoid the CLI's `pangolin` dirs
-  (Claude's choice on 2026-11-02, not formally confirmed by the owner).
+- **Linux paths named after the binary** to stay apart from the CLI's folders
+  (2026-11-02). In this fork they were `drivetek-connect` until 1.4 and are
+  `drivetek-connect-client` from 1.5, when the CLI fork took
+  `drivetek-connect` and the owner dropped the upstream name everywhere
+  (13 Dec 2026, NAMING.md in the umbrella repository).
 - **CLI companion mode deferred** until after step 4, then done 2026-11-02;
   on Linux only active when the desktop client is installed (owner accepted).
 - **Service starts automatically after install on every format**, including
@@ -53,7 +56,7 @@ leave changes staged or uncommitted unless asked.
   cherry-pick); any user's toggle may make the root daemon install silently;
   manual Install without a staged update needs admin (polkit/sudo/wheel), with
   a staged update anyone may; at UI launch with a staged update show
-  "Updating Pangolin…", install, start the new version; AUR/hand builds:
+  "Updating Drivetek Connect…", install, start the new version; AUR/hand builds:
   toggle disabled with the manual-update text.
 - **Fingerprint stays separate from the CLI's on purpose** (2026-11-06), but
   should collect at least the same information.
@@ -74,8 +77,6 @@ leave changes staged or uncommitted unless asked.
 - **#84** native Wayland support (enhancement, future).
 - `linux-client/latest.sig` must be uploaded for Linux update checks to work
   (403 as of 2026-11-05; check current state).
-- `get-linux.sh` on static.pangolin.net: upload only after a Linux release
-  with a `.tar.gz` exists (tar fallback otherwise fails at download).
 - Old Windows manifests on S3 still reference `github.com/fosrl/windows/…`
   (works via GitHub redirect). Only needs rewriting if the old repo name is
   ever reused.
@@ -98,7 +99,6 @@ leave changes staged or uncommitted unless asked.
   change from 2026-11-06 was never committed) and no `board_serial`, so
   same-model machines with junk serials collide. Ask the owner before adding:
   it changes existing hashes once.
-- Maintainer email `support@pangolin.net` unconfirmed.
 
 ## Lessons from past sessions
 

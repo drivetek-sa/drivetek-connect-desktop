@@ -1,37 +1,50 @@
 # Drivetek Connect (Windows and Linux)
 
-A rebranded build of the [Pangolin client for Windows and Linux](https://github.com/fosrl/windows-linux)
-(AGPL-3.0, © Fossorial, Inc.) for Drivetek's self-hosted Pangolin at
-`p.aloqaili.xyz`. The `drivetek` branch carries the rebrand on top of
-upstream; `main` follows upstream. The Android and Apple builds are the sibling
-forks `drivetek-connect-android` and `drivetek-connect-apple`.
+A fork of the upstream desktop client for Windows and Linux,
+[fosrl/windows-linux](https://github.com/fosrl/windows-linux) (AGPL-3.0,
+© Fossorial, Inc.), for Drivetek's self-hosted server at `p.aloqaili.xyz`. The
+`drivetek` branch carries the changes on top of upstream; `main` follows
+upstream. The Android, Apple and CLI builds are the sibling forks
+`drivetek-connect-android`, `drivetek-connect-apple` and
+`drivetek-connect-cli`; `NAMING.md` in the umbrella repository is the contract
+for every name the forks share.
 
 ## What differs from upstream
 
 - Name "Drivetek Connect" in the tray, menus, windows, notifications, installer,
   app menu entries and GNOME Shell extension. The Drivetek "D" is the tray icon
-  (teal when connected, grey otherwise, as upstream's orange and grey) and the
-  app icon (white D with the teal fold on navy). The "DRIVETEK." wordmark
-  replaces Pangolin's. Teal `#00B8A9` is the accent, with navy `#0A1F44` text
-  on it and a deeper teal for links on light backgrounds. About links to this
-  source.
-- It installs beside the stock client rather than over it:
+  (teal when connected, gray otherwise) and the app icon (white D with the teal
+  fold on navy). The "DRIVETEK." wordmark replaces upstream's. Teal `#00B8A9`
+  is the accent, with navy `#0A1F44` text on it and a deeper teal for links on
+  light backgrounds. About links to this source and has the attribution
+  line `NAMING.md` requires, linking to upstream.
+- No upstream name is left (owner's decision, 13 Dec 2026), apart from what
+  `NAMING.md` allows: the license and copyright, that About line, what the
+  stock server defines (API paths, JSON fields, cookies), and the upstream
+  libraries (`fosrl/olm`, `fosrl/newt`, `third_party/olm`). Every name differs
+  from upstream's, so it installs beside the stock client:
 
-  | | Upstream | Drivetek Connect |
+  | | Drivetek Connect | Before 1.5 |
   |---|---|---|
-  | Windows exe, MSI | `Pangolin.exe`, `pangolin-amd64-*.msi` | `DrivetekConnect.exe`, `drivetek-connect-amd64-*.msi` |
-  | MSI product | "Pangolin", Fossorial, its UpgradeCode | "Drivetek Connect", Drivetek, a new UpgradeCode and component GUIDs |
-  | Windows services | `PangolinManager`, `PangolinTunnel$…` | `DrivetekConnectManager`, `DrivetekConnectTunnel$…` |
-  | Windows data | `%ProgramData%\Pangolin`, `%LOCALAPPDATA%\Pangolin` | `…\DrivetekConnect` |
-  | Named pipes | `\\.\pipe\pangolin-*` | `\\.\pipe\drivetek-connect-*` |
-  | Linux binary, package, service | `pangolin-client` | `drivetek-connect` |
-  | Linux data | `/var/lib`, `/var/log`, `/run`, `~/.config` `…/pangolin-client` | `…/drivetek-connect` |
-  | polkit, D-Bus, GNOME extension | `net.pangolin.client`, `net.pangolin.Client`, `pangolin@pangolin.net` | `sa.drivetek.connect`, `sa.drivetek.Connect`, `drivetek-connect@drivetek.sa` |
-  | Tunnel interface | `Pangolin` | `Drivetek` |
+  | Go module | `github.com/t1nk333r/drivetek-connect-desktop` | upstream's |
+  | Windows exe, MSI | `DrivetekConnect.exe`, `drivetek-connect-amd64-*.msi` | same |
+  | MSI product | "Drivetek Connect", Drivetek, its own UpgradeCode and component GUIDs | same |
+  | Windows services | `DrivetekConnectManager`, `DrivetekConnectTunnel$…` | same |
+  | Windows data | `%ProgramData%\DrivetekConnect`, `%LOCALAPPDATA%\DrivetekConnect` | same |
+  | Named pipes | `\\.\pipe\drivetek-connect-manager-ui-launch`, `…-ui-action`, `…-cli-secrets`, `\\.\pipe\drivetek-connect-olm` | same |
+  | Linux binary, package, service | `drivetek-connect-client` | `drivetek-connect` |
+  | Linux data | `/var/lib`, `/var/log`, `/etc`, `/run`, `~/.config`, `~/.local/state` `…/drivetek-connect-client` | `…/drivetek-connect` |
+  | Config file, log | `drivetek-connect.json`, `drivetek-connect.log` | upstream's |
+  | Windows DPAPI description | `drivetek-connect-client:<SID>:<user id>` | upstream's |
+  | polkit, D-Bus, GNOME extension | `sa.drivetek.connect`, `sa.drivetek.Connect`, `drivetek-connect@drivetek.sa` | same |
+  | X11 WM_CLASS | `drivetek-connect` (kept: a running GNOME Shell finds the popup by it until sign-out) | same |
+  | Tunnel interface | `Drivetek` | same |
+  | Server agent, device-login name, user agent | "Drivetek Connect Linux" / "… Windows", "Drivetek Connect Linux Client" / "… Windows Client", `drivetek-connect-<os>-<version>` | upstream's |
 
-  `config.AppName` is the display name; the new `config.AppID`
-  (`DrivetekConnect`) names the Windows services and directories.
-- Its own update channel and signing key (below), not `static.pangolin.net`.
+  `config.AppName` is the display name; `config.AppID` (`DrivetekConnect`)
+  names the Windows services and directories. 1.5 moves what earlier versions
+  saved under the old names, once, at startup (see "The 1.5 rename" below).
+- Its own update channel and signing key (below).
 - On Hyprland the tray menu opens at the pointer. Quickshell-based bars
   (haseen, Omarchy) send a tray click without a position, and upstream then
   uses the X pointer, which under XWayland is wherever the pointer last
@@ -42,39 +55,69 @@ forks `drivetek-connect-android` and `drivetek-connect-apple`.
   Upstream never refreshes a site's `lastSeen` and RTT while the client reaches
   it on a local (LAN) endpoint, so the status showed it frozen at the moment it
   went local.
-- The tunnel reports its agent as "Drivetek Connect Linux" / "Drivetek Connect
-  Windows" (upstream "Pangolin Linux" / "Pangolin Windows"), which the Pangolin
-  dashboard shows as the client's Agent (owner's request, 13 Dec 2026).
 - On Linux a package upgrade outside the app (`pacman -U`, apt, dnf) or a
   service restart reconnects. Upstream's daemon forgets Always-On when it
   stops, so the tunnel stayed down until someone opened the app. The daemon now
   saves the open UIs and Always-On users at stop and restores them in the same
   boot (`managers/restartstate_linux.go`, `docs/dev/linux.md`).
-- Linux has its own `drivetek-connect ssh [user@]<resource> [ssh options]
-  [command]`, so SSH resources need no Pangolin CLI, and "Copy SSH Command"
-  copies it instead of `pangolin ssh`. It does what `pangolin ssh` does with
-  the app's session (`sshcmd/`, `docs/dev/linux.md`). Windows still copies
-  `pangolin ssh`: `DrivetekConnect.exe` is a GUI program and can't hold a
-  terminal session.
+- "Copy SSH Command" copies `drivetek-connect ssh <resource>`, the Drivetek
+  Connect CLI's command, on Linux and Windows. 1.1 to 1.4 had the app's own
+  `drivetek-connect ssh` on Linux; it went in 1.5, when the CLI fork took the
+  `drivetek-connect` name. "Install Drivetek Connect CLI…" installs that CLI
+  from the latest `t1nk333r/drivetek-connect-cli` release, checked against
+  its `SHA256SUMS`, and the Linux packages recommend its package
+  (`drivetek-connect`).
 - The built-in server is Drivetek's, `https://p.aloqaili.xyz`
-  (`config.DefaultHostname`), in place of Pangolin Cloud. Add Account offers
-  "Drivetek" (the default) or "Self-hosted" with a URL; Pangolin Cloud is gone
-  from the choices but can still be typed as a self-hosted URL. Accounts saved
-  under the server's earlier name, `pangolin.aloqaili.xyz`, count as Drivetek
-  (`config.IsDefaultServer`): its API still answers on that name.
+  (`config.DefaultHostname`). Add Account offers "Drivetek" (the default) or
+  "Self-hosted" with a URL. Accounts saved under the server's earlier name,
+  `pangolin.aloqaili.xyz`, count as Drivetek (`config.IsDefaultServer`): its
+  API still answers on that name.
+- Links to upstream's documentation, terms and privacy policy are gone;
+  Documentation opens this file.
 
-Unchanged, so the server sees a stock client: the device-auth application name
-("Pangolin Windows Client" / "Pangolin Linux Client"), the
-HTTP user agent (`pangolin-windows-<version>`), the config file name
-`pangolin.json` and the DPAPI and keyring entry names. Links to Pangolin's
-documentation, terms and privacy policy, and the "Pangolin CLI" and "Pangolin
-server" wording, also stay: they name Pangolin's products.
+What the server sees: the agent "Drivetek Connect Linux" / "Drivetek Connect
+Windows" (the dashboard's Agent column; its Agent filter knows only
+upstream's names), the device-login application "Drivetek Connect Linux
+Client" / "Drivetek Connect Windows Client", and the user agent
+`drivetek-connect-<os>-<version>` with the Drivetek version. The tunnel still
+reports the upstream release as its version, which the server may compare.
 
-**Trade-off:** the stock Pangolin CLI hard-codes the stock app's directories,
-binary, sockets and pipes, so its companion mode (signing in with the app's
-session) does not find Drivetek Connect. The CLI still works with its own
-sign-in, and on Linux `drivetek-connect ssh` covers its SSH command. The AUR files (`packaging/linux/aur/`, `aur.yml`) are upstream's and
-unused.
+**The CLI:** the Drivetek Connect CLI's companion mode (signing in with this
+app's session) uses `/run/drivetek-connect-client/manager.sock` (`S`
+request) and `olm.sock`, and `accounts.json` in
+`~/.config/drivetek-connect-client`; on Windows the pipes
+`\\.\pipe\drivetek-connect-manager-cli-secrets` and
+`\\.\pipe\drivetek-connect-olm`, and `%LOCALAPPDATA%\DrivetekConnect`. The AUR
+files (`packaging/linux/aur/`, `aur.yml`) are unused: there is no AUR package.
+
+## The 1.5 rename
+
+1.5 dropped the last upstream names, so the CLI fork could take
+`drivetek-connect`. What an installed 1.4 does:
+
+- **Updating.** Windows: nothing changed that the updater looks at (MSI name,
+  UpgradeCode, manifest). Linux: 1.4 looks for
+  `drivetek-connect-<arch>-<version>.*` in the manifest, so the manifest lists
+  each package under that name too. deb and rpm entries point at the new
+  `drivetek-connect-client` package, which breaks/obsoletes the old one, so
+  `apt-get`/`dnf` replace it. On Arch, 1.4 runs `pacman -U --noconfirm`, which
+  refuses to remove a conflicting package, so its entry is a bridge package
+  (`packaging/linux/arch-bridge/README.md`) that hands over to the real one.
+  Keep publishing both for as long as 1.4 copies may be out there
+  (`scripts/generate-linux-manifest.sh`, `make package-linux`).
+- **Moving what it saved** (logged as "Migration to the new names"): the new
+  package's postinstall stops the old `drivetek-connect` service and moves
+  `/var/lib` and `/var/log/drivetek-connect` and the machine config; the
+  daemon finishes the system part on its start, the UI moves the user's
+  accounts and settings out of `~/.config/drivetek-connect` and its logs and
+  Drop history out of `~/.local/state/drivetek-connect`, and the config file
+  and logs get their new names. Only the app's own files move:
+  `~/.config/drivetek-connect` also holds the owner's release signing keys
+  (below), which stay there. Windows renames `pangolin.json` and the logs and
+  rewrites each DPAPI secrets file under the new description when first read.
+  Details: `docs/dev/architecture.md`.
+- The tar.gz `install.sh` removes a pre-1.5 tar.gz install before installing.
+- The Omarchy widget reads either name.
 
 ## Always-On keepalive
 
@@ -82,7 +125,7 @@ The tunnel comes back by itself, as `tailscale-keepalive` did for Tailscale,
 unless you paused it (Linux):
 
 - Always-On is on by default and saved per user by the daemon
-  (`/var/lib/drivetek-connect/keepalive/<uid>.json`), so a daemon restart, an
+  (`/var/lib/drivetek-connect-client/keepalive/<uid>.json`), so a daemon restart, an
   update or a reboot doesn't lose it.
 - While it is on and you are signed in to the desktop, the daemon starts the
   app if it isn't running and asks it to connect if your tunnel has been down
@@ -91,13 +134,13 @@ unless you paused it (Linux):
   out of the account, pauses it until you connect again. From a shell:
 
   ```sh
-  drivetek-connect --keepalive          # status
-  drivetek-connect --keepalive pause    # nothing reconnects until you connect or resume
-  drivetek-connect --keepalive resume   # start the app and connect if needed
+  drivetek-connect-client --keepalive          # status
+  drivetek-connect-client --keepalive pause    # nothing reconnects until you connect or resume
+  drivetek-connect-client --keepalive resume   # start the app and connect if needed
   ```
 
   Pause leaves a running tunnel up; disconnect in the app to take it down.
-- The log (`/var/log/drivetek-connect/pangolin.log`) has an `Always-On:` line
+- The log (`/var/log/drivetek-connect-client/drivetek-connect.log`) has an `Always-On:` line
   for every try and every wait.
 
 Details: [docs/dev/linux.md](docs/dev/linux.md#always-on-keepalive-drivetek-managerskeepalive_linuxgo).
@@ -106,24 +149,24 @@ Windows keeps upstream's behaviour.
 ## Omarchy bar widget
 
 `omarchy-plugin/` is a haseen/Omarchy bar widget (`t1nk33r.drivetek-connect`,
-MIT) for this client and for the stock one. It reads the tunnel from OLM's
+MIT) for this client (`/run/drivetek-connect-client`, or `/run/drivetek-connect`
+before 1.5). It reads the tunnel from OLM's
 `GET /status` on `olm.sock`, and connects, disconnects or opens the window
 by sending the daemon a UI action on `manager.sock`. It holds no session or
 credentials. The fork adds two UI actions for it, `UIActionConnect` (3) and
 `UIActionDisconnect` (4) in `managers/uiaction.go`. Both go through
-`toggleConnection`, the tray switch's path. The stock client has neither
-action, so the widget only offers "Open" there. See
+`toggleConnection`, the tray switch's path. See
 [omarchy-plugin/README.md](omarchy-plugin/README.md).
 
 ## Drop
 
-A Taildrop stand-in, built in (from 0.19.2.2). Pangolin connects clients to
+A Taildrop stand-in, built in (from 0.19.2.2). The server connects clients to
 sites, never to each other, so files wait on a small inbox server until the
 receiving device collects them: dufs with one folder per device, published as
 an org's **private resource named `drop`**. Nothing is hard-coded: the client
 looks for that resource in the current org (the launcher API the tray's
 Resources section uses) and uses its address; orgs without one have no Drop.
-The protocol is pgdrop's (homelab repo, `pangolin/drop/`), in the `drop`
+The protocol is pgdrop's (the homelab repo's Drop server), in the `drop`
 package, so the app, the `pgdrop` command and the phone shortcuts interoperate.
 
 - **Send:** the tray's Drop section, "Send File To" → a device → the file
@@ -143,12 +186,12 @@ package, so the app, the `pgdrop` command and the phone shortcuts interoperate.
   retried; one that was saved but couldn't be deleted is not downloaded
   again until the app restarts. One notification
   per batch; the last 20 arrivals are kept in
-  `~/.local/state/drivetek-connect/drop-received.json` (Windows: the app data
+  `~/.local/state/drivetek-connect-client/drop-received.json` (Windows: the app data
   folder).
 - **Settings → General → Drop:** on by default; the inbox name defaults to the
   host name (lowercase, `[a-z0-9._-]`). The app creates its inbox (`MKCOL`) if
-  it is missing. Settings `dropEnabled`, `dropInbox` in `pangolin.json`.
-- **Bar widget:** the app writes `$XDG_RUNTIME_DIR/drivetek-connect/drop.json`
+  it is missing. Settings `dropEnabled`, `dropInbox` in `drivetek-connect.json`.
+- **Bar widget:** the app writes `$XDG_RUNTIME_DIR/drivetek-connect-client/drop.json`
   (mode 600), the shape of `pgdrop status` plus `enabled`, `available` and
   `sending`, and takes two more UI actions: 7 collect now and refresh the
   inbox list, 32768 + an index into `drop.json`'s `inboxes` to send to that
@@ -174,10 +217,11 @@ growing.
 
 `X.Y`: the Drivetek Connect version all the Drivetek apps (this one, macOS,
 iOS, Android) share and release together (`1.0`, `1.1`…), shown beside the
-upstream Pangolin client release this branch is rebased on: "1.0 - 0.19.2".
+upstream client release this branch is rebased on: "1.0 - 0.19.2".
 The upstream version is in `UPSTREAM_VERSION` (set it when taking an upstream
-release; the Makefile stamps it as `version.Upstream`). The server sees only
-the upstream version (user agent, olm), as from the stock client. The updater
+release; the Makefile stamps it as `version.Upstream`). The tunnel (olm)
+reports the upstream version to the server; the user agent has the Drivetek
+version. The updater
 compares dot-separated integers, so 1.1 updates 1.0. The MSI gets `X.Y.0`.
 The deb, rpm and Arch packages use the version as is
 (`version_schema: none`).
@@ -195,8 +239,9 @@ git tag dtc-1.1 && git push origin dtc-1.1
 ```
 
 It vets and tests, builds the Linux packages (amd64 and arm64, in an Ubuntu
-22.04 container) and the Windows MSI, makes the update manifests (BLAKE2b-256 of
-each package and its release download URL), signs them, publishes the GitHub
+22.04 container; with the Arch bridge for 1.4 copies) and the Windows MSI,
+makes the update manifests (BLAKE2b-256 of each package and its release
+download URL; the Linux one also under the pre-1.5 package name), signs them, publishes the GitHub
 release, and commits the manifests to the `gh-pages` branch. GitHub Pages
 serves that branch at <https://t1nk333r.github.io/drivetek-connect-desktop/>:
 
@@ -216,7 +261,8 @@ app for administrators; tar.gz installs show the release link.
 
 - **Update signing key:** signify (Ed25519), made 9 Dec 2026.
   `~/.config/drivetek-connect/update-signify.sec` on luna (mode 600, no
-  passphrase) and the repository secret `UPDATE_SIGNING_KEY`. The public key is
+  passphrase; the app's 1.5 migration moves only its own files out of that
+  folder, so the key stays) and the repository secret `UPDATE_SIGNING_KEY`. The public key is
   `releasePublicKeyBase64` in `updater/constants.go`:
   `RWRhBJ/PlCahGpDn/2Q1CDBrfhaGqq+CyO+cYzsz5YWQ2viJHvWehI7N`. **Back the secret
   key up** (Bitwarden): without it no installed copy accepts another update,
@@ -233,13 +279,13 @@ Linux, on a machine with Go, Node.js, GTK 3 and WebKitGTK 4.1 (luna has them),
 plus [nfpm](https://nfpm.goreleaser.com) for packages:
 
 ```sh
-make build-linux VERSION=0.19.0.1          # build/drivetek-connect
-make package-linux VERSION=0.19.0.1        # deb, rpm, pkg.tar.zst, tar.gz
+make build-linux VERSION=1.5          # build/drivetek-connect-client
+make package-linux VERSION=1.5        # deb, rpm, pkg.tar.zst, tar.gz, Arch bridge
 ```
 
-Windows: `make build-windows VERSION=0.19.0.1` cross-compiles
+Windows: `make build-windows VERSION=1.5` cross-compiles
 `build/DrivetekConnect.exe` anywhere; the MSI needs WiX on Windows
-(`scripts\build-msi.bat 0.19.0.1`), which is why CI builds it.
+(`scripts\build-msi.bat 1.5`), which is why CI builds it.
 
 ## Rebasing on upstream
 
@@ -248,8 +294,10 @@ git fetch upstream && git switch main && git merge --ff-only upstream/main && gi
 git switch drivetek && git rebase main
 ```
 
-Conflicts are mostly string literals. New upstream user-visible "Pangolin"
-strings and new `pangolin-client` paths need the same treatment; check with
-`git grep -n 'pangolin-client\|"Pangolin'`. If upstream bumped olm in `go.mod`,
+Conflicts are mostly string literals, identifiers and file names. Anything
+upstream adds with its own name needs the same treatment: run a
+case-insensitive `git grep` for upstream's name and check each hit against
+`NAMING.md`'s "What stays". New persisted names need a migration
+(`config/migrate*.go`). If upstream bumped olm in `go.mod`,
 refresh `third_party/olm` as its `DRIVETEK-PATCH.md` says (or drop it once
 upstream has the fix). Then tag the next `dtc-` version.

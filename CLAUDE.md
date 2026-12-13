@@ -1,7 +1,8 @@
-# Pangolin client for Windows and Linux
+# Drivetek Connect for Windows and Linux
 
-One Go codebase (module `github.com/fosrl/windows-linux`) builds the Pangolin
-desktop client for Windows (`Pangolin.exe` + MSI) and Linux (`pangolin-client`
+One Go codebase (module `github.com/t1nk333r/drivetek-connect-desktop`, a fork
+of `fosrl/windows-linux`; see `DRIVETEK.md`) builds the Drivetek Connect
+desktop client for Windows (`DrivetekConnect.exe` + MSI) and Linux (`drivetek-connect-client`
 deb/rpm/Arch/tar.gz). The UI is a React app in `ui/frontend` rendered by Wails
 v3.0.0 (WebView2 on Windows, WebKitGTK 4.1 on Linux). A privileged background
 process (Windows service / Linux root daemon) owns tunnels, secrets and updates;
@@ -14,8 +15,8 @@ updates, packaging, testing, how-to recipes, and the decision history.
 ## Build and check
 
 ```sh
-make build-linux                     # build/pangolin-client (needs gtk3, webkit2gtk-4.1, cgo)
-make build-windows VERSION=1.2.3             # build/Pangolin.exe (cross-compiles from Linux fine)
+make build-linux                     # build/drivetek-connect-client (needs gtk3, webkit2gtk-4.1, cgo)
+make build-windows VERSION=1.2.3             # build/DrivetekConnect.exe (cross-compiles from Linux fine)
 make test                            # go test -tags gtk3 ./...
 go vet -tags gtk3 ./...              # Linux vet
 GOOS=windows go vet -unsafeptr=false ./... && GOOS=windows go build -tags production -o /dev/null .
@@ -41,12 +42,13 @@ Always check **both** platforms compile after touching shared code. CI
   `copyConfig` in `config/config.go` or it silently won't merge/copy.
 - Adding an IPC method: append to the `MethodType` iota (never reorder), add
   client + server cases. See `docs/dev/recipes.md`.
-- Linux paths use `pangolin-client` (not `pangolin`, which the CLI owns).
-- Never upload to `s3://static.pangolin.net/` without the owner's explicit
-  go-ahead in that conversation. Use `AWS_PROFILE=fossorial` for reads.
+- Linux paths use `drivetek-connect-client` (not `drivetek-connect`, which the
+  CLI fork owns). No upstream name anywhere outside what
+  `../NAMING.md` (the umbrella repository) allows; persisted names move with a
+  migration (`config/migrate*.go`).
 - Don't commit, push, tag, or post on GitHub issues unless asked. The owner
   usually commits work themselves after testing.
 - GitHub comments/issues the owner asks for: keep them short and avoid the
   writing tropes listed in `../../tropes.md` (i.e. `/home/owen/tropes.md`).
-- Release tags: `windows-X.Y.Z` and `linux-X.Y.Z` (optional `-rc.N`). The
+- Release tags: `dtc-X.Y` (`.github/workflows/drivetek-release.yml`). The
   version is stamped from the tag via `-ldflags`; a plain build reports `dev`.

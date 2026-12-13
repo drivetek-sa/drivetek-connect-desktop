@@ -24,36 +24,57 @@ signature**; re-sign with `scripts/sign-manifest.sh signing-keys/release.sec
 `findCandidate` (`updater/versions.go`) picks the first file matching this
 machine's `candidatePattern()` whose version (numeric dot parts only; each
 part parsed as uint16) is newer than `version.Number`:
-- Windows: `pangolin-<arch>-<ver>.msi` (`pangolin-amd64-…`).
-- Linux: `pangolin-client-<goarch>-<ver>` + `.deb` / `.rpm` / `.pkg.tar.zst`
-  according to `/usr/share/pangolin-client/package-format` (`deb`, `rpm`,
+- Windows: `drivetek-connect-<arch>-<ver>.msi` (`drivetek-connect-amd64-…`).
+- Linux: `drivetek-connect-client-<goarch>-<ver>` + `.deb` / `.rpm` / `.pkg.tar.zst`
+  according to `/usr/share/drivetek-connect-client/package-format` (`deb`, `rpm`,
   `archlinux`, `aur`). AUR and hand-installed copies look at `.deb` entries
   just to learn the latest version.
 
 Note: an `-rc.N` version (from an rc tag) won't parse as numeric in
 `versionNewerThanUs`, so rc builds can't be compared. Release manifests should
-list plain X.Y.Z files.
+list plain X.Y files.
 
 Download location: absolute URL, or a path relative to the update server.
-Manifests point at GitHub release assets:
-- Windows: `https://github.com/fosrl/windows-linux/releases/download/windows-<ver>/<file>`
-- Linux: `https://github.com/fosrl/windows-linux/releases/download/linux-<ver>/<file>`
-  (`scripts/generate-linux-manifest.sh`, override with
-  `DOWNLOAD_LOCATION_TEMPLATE`).
+Manifests point at the GitHub release assets,
+`https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-<ver>/<file>`
+(`scripts/generate-manifest.sh`, `scripts/generate-linux-manifest.sh`,
+override with `DOWNLOAD_LOCATION_TEMPLATE`).
+
+### Copies from before 1.5 (Linux)
+
+Until 1.4 the Linux package was `drivetek-connect`, and those versions look
+for `drivetek-connect-<goarch>-<ver>.(deb|rpm|pkg.tar.zst)` in
+`linux-client/latest.sig`. From 1.5 the package is `drivetek-connect-client`,
+which breaks/replaces (deb), obsoletes (rpm) or conflicts with and replaces
+(Arch) `drivetek-connect` < 1.5. So that they keep updating,
+`scripts/generate-linux-manifest.sh` lists every package a second time under
+the old name, in the same signed manifest (same key):
+
+| 1.4 install | Manifest line it matches | Downloads | Installs with | Result |
+| --- | --- | --- | --- | --- |
+| deb | `drivetek-connect-<arch>-1.5.deb` | `drivetek-connect-client-<arch>-1.5.deb` (same hash) | `apt-get install -y <file>` | apt removes `drivetek-connect` (Breaks) and installs `drivetek-connect-client`. The `dpkg -i` fallback (no apt-get) refuses. |
+| rpm | `drivetek-connect-<arch>-1.5.rpm` | `drivetek-connect-client-<arch>-1.5.rpm` (same hash) | `dnf`/`zypper`/`yum install`, `rpm -U` | Obsoletes replaces `drivetek-connect`. |
+| Arch | `drivetek-connect-<arch>-1.5.pkg.tar.zst` | the **bridge** package of that name (`packaging/linux/arch-bridge/`) | `pacman -U --noconfirm <file>` | an upgrade of `drivetek-connect` to the bridge (1.4.99), which starts the new service and then runs `pacman -U --noconfirm --ask=4` on the real package it carries, which removes the bridge. |
+
+`pacman -U --noconfirm` answers no to removing a conflicting package, so 1.4
+can't install `drivetek-connect-client` directly on Arch; 1.5 and later pass
+`--ask=4` (answer yes to that question) and need no bridge. In every case the
+new package's postinstall stops and disables the old `drivetek-connect.service`
+first (rpm installs before it removes, so the old daemon would still run),
+which saves the old daemon's restart state, and moves `/var/lib` and
+`/var/log/drivetek-connect` to `drivetek-connect-client`; the new daemon reads
+the updater's `restart-ui-after-update` there and reopens the UIs. Keep
+publishing the old-name lines and the bridge for as long as 1.4 copies may be
+out there. Windows needs nothing: the MSI name, UpgradeCode, services and
+folders didn't change.
 
 ## Update server
 
-S3 bucket `s3://static.pangolin.net/` served at `https://static.pangolin.net`:
-- `/windows-client/latest.sig` plus one `<version>.sig` per release (0.5.0 …
-  0.16.0 as of 2026-11-05).
-- `/linux-client/latest.sig` (it returned 403 on 2026-11-05 because it hadn't
-  been uploaded yet; check before assuming it exists).
-- `/get-linux.sh` (install script).
-
-Use `AWS_PROFILE=fossorial` (the default profile can't list it). Bucket
-versioning is **off**, so overwrites are permanent. **Never upload without the
-owner's explicit go-ahead in that conversation.** If there's a CDN in front,
-`latest.sig` may need an invalidation after upload.
+GitHub Pages of this repository, from the `gh-pages` branch:
+`https://t1nk333r.github.io/drivetek-connect-desktop/` (`updater/constants*.go`)
+with `windows-client/latest.sig`, `linux-client/latest.sig`,
+`linux-client/version.json` and `get-linux.sh`. The release workflow
+(`.github/workflows/drivetek-release.yml`) publishes them; see `DRIVETEK.md`.
 
 `updateBaseURL` (Linux, `-ldflags -X`) replaces scheme+host for test builds.
 
@@ -84,7 +105,7 @@ Origin: Windows commit `d1d82ba` "add auto download and install update option"
 the same.
 
 Setting: `autoDownloadUpdatesEnabled` (default false) in machine or user
-`pangolin.json`, toggled in Settings > General (greyed out with instructions on
+`drivetek-connect.json`, toggled in Settings > General (greyed out with instructions on
 AUR/hand-installed Linux builds). `autoDownloadUpdatesWanted()` = not a manual
 install && (machine config on || **any signed-in user's** config on).
 Turning it on calls IPC `AutoDownloadUpdatesTurnedOn` → download now.
@@ -92,8 +113,8 @@ Turning it on calls IPC `AutoDownloadUpdatesTurnedOn` → download now.
 Staging (`updater/staged_*.go`): download to `pending.<ext>.part`, verify hash,
 commit `pending.<ext>` + `pending.sig` (the manifest it came from; old manifest
 removed first so a half pair is never valid). Directory must be trusted
-(Linux: `/var/lib/pangolin-client/updates`, root-owned, not group/other
-writable, else replaced; Windows: `%ProgramData%\Pangolin\updates` owned by
+(Linux: `/var/lib/drivetek-connect-client/updates`, root-owned, not group/other
+writable, else replaced; Windows: `%ProgramData%\DrivetekConnect\updates` owned by
 SYSTEM/Admins). Re-verified (signature + hash + still newer) right before
 install. `LoadStagedUpdate()` at manager start keeps a valid staged update and
 deletes everything else (including the just-installed one).
@@ -112,8 +133,8 @@ on disk and the next daemon start installs them.
 
 | Trigger | Windows (`service_windows.go`) | Linux (`daemon_linux.go`) |
 | --- | --- | --- |
-| User quits Pangolin | UI exits, session still alive, Always-On off, no other session's UI → silent msiexec | UI detaches, Always-On off, after 2s `loginctl` says user active/online, no other UI attached → silent install |
-| UI launch | `goStartProcess`: no other UI → install with msiexec progress on that desktop instead of launching; new service launches the UI | attach replies `attachUpdating` (3); UI runs `ui.RunInstallingUpdate` ("Updating Pangolin…" window), polls `Q` every 2s (≤15 min), then `syscall.Exec`s itself so the new binary runs |
+| User quits Drivetek Connect | UI exits, session still alive, Always-On off, no other session's UI → silent msiexec | UI detaches, Always-On off, after 2s `loginctl` says user active/online, no other UI attached → silent install |
+| UI launch | `goStartProcess`: no other UI → install with msiexec progress on that desktop instead of launching; new service launches the UI | attach replies `attachUpdating` (3); UI runs `ui.RunInstallingUpdate` ("Updating Drivetek Connect…" window), polls `Q` every 2s (≤15 min), then `syscall.Exec`s itself so the new binary runs |
 | Manager start (boot) | install before launching any UI | install before any attach succeeds |
 | Always-On relaunch | relaunch path installs first | keepalive launch goes through the attach path |
 | Sign-out / reboot / shutdown | never | never (logind check; shutdown check) |
@@ -127,27 +148,27 @@ msiexec: `/qb!-` (basic progress, no cancel) for manual installs, `/qn /norestar
 `runMsiInSession` (SYSTEM, progress on the user's desktop) for launch. The MSI
 stops/replaces the service; the new service relaunches UIs from the
 restart-ui flag. Unsigned (unofficial) builds get
-`UpdateStateUpdatesDisabledUnofficialBuild` (a `PANGOLIN_ALLOW_DEV_UPDATES`
+`UpdateStateUpdatesDisabledUnofficialBuild` (a `DRIVETEK_CONNECT_ALLOW_DEV_UPDATES`
 override exists but is commented out).
 
 ## Linux install path (`updater/update_linux.go`)
 
-- Download with Go `net/http` (UA `pangolin-linux-<ver>`), 100 MiB cap, BLAKE2b
+- Download with Go `net/http` (UA `drivetek-connect-linux-<ver>`), 100 MiB cap, BLAKE2b
   check against the manifest.
 - Install in a **transient systemd unit** so the package's postinst restarting
-  `pangolin-client.service` doesn't kill the install:
-  `systemd-run --unit=pangolin-client-update-<ts> --collect --wait --quiet
+  `drivetek-connect-client.service` doesn't kill the install:
+  `systemd-run --unit=drivetek-connect-client-update-<ts> --collect --wait --quiet
   --setenv=DEBIAN_FRONTEND=noninteractive --setenv=ZYPP_LOCK_TIMEOUT=300 -- <cmd>`.
-  Errors name the unit: `journalctl -u pangolin-client-update-<ts>`.
+  Errors name the unit: `journalctl -u drivetek-connect-client-update-<ts>`.
 - Commands (`installCommand`):
   - deb: `apt-get install -y -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=300 <file>` (fallback `dpkg -i --force-confold`)
   - rpm: `dnf install -y --nogpgcheck` / `zypper --non-interactive install --allow-unsigned-rpm` / `yum install -y --nogpgcheck` / `rpm -U --replacepkgs`
-  - Arch: wait up to 5 min for `/var/lib/pacman/db.lck` to go away, then `pacman -U --noconfirm`
+  - Arch: wait up to 5 min for `/var/lib/pacman/db.lck` to go away, then `pacman -U --noconfirm --ask=4` (`--ask=4` lets it remove a pre-1.5 `drivetek-connect`)
 - Packages aren't signed for the package manager; the signed manifest is what
   vouches for them. A system with pacman `LocalFileSigLevel = Required` will
   refuse the Arch package.
 - Before a manual or staged install the daemon records which UIDs have a UI
-  open (`prepareUpdateRestart` → `/var/lib/pangolin-client/restart-ui-after-update`);
+  open (`prepareUpdateRestart` → `/var/lib/drivetek-connect-client/restart-ui-after-update`);
   the new daemon reopens them with `systemd-run --user --machine=<user>@.host`.
 - The UI's update window shows progress; on Linux the "installing" phase is
   the small window shown while waiting.
@@ -157,24 +178,22 @@ override exists but is commented out).
 | `package-format` | Behavior |
 | --- | --- |
 | `deb`, `rpm`, `archlinux` | in-app updates (manual + silent) |
-| `aur` (written by the AUR PKGBUILD) | notify only; window shows `yay -Syu pangolin-client-bin` with Copy |
-| missing (tar.gz, `make install-linux`, hand builds) | notify only; link to GitHub releases `?q=linux-` |
+| `aur` (written by the AUR PKGBUILD) | notify only; window shows `yay -Syu drivetek-connect-client-bin` with Copy |
+| missing (tar.gz, `make install-linux`, hand builds) | notify only; link to the latest GitHub release |
 
 History: Arch originally was notify-only too (2026-10-30 decision). On
 2026-11-05 the owner chose in-app updates for the release `.pkg.tar.zst`
 (installed with `pacman -U`), because an AUR account couldn't be created
 (registrations restricted), and kept AUR installs on notify-only so the app
-and the AUR helper don't fight (`pangolin-client-bin` conflicts with
-`pangolin-client`).
+and the AUR helper don't fight (`drivetek-connect-client-bin` conflicts with
+`drivetek-connect-client`).
 
-## Releasing an update (summary; full steps in BUILD_STEPS.md)
+## Releasing an update
 
-1. Push tag `linux-X.Y.Z` / `windows-X.Y.Z`; CI builds a draft release with
-   assets and `<os>-latest.sig` (signed if `UPDATE_SIGNING_KEY` is set, else
-   `<os>-filelist.txt` to sign by hand).
-2. Publish the release (assets must be downloadable before clients see the manifest).
-3. Owner uploads `<os>-latest.sig` → `/<os>-client/latest.sig` (and
-   `<version>.sig` for Windows history).
+Push tag `dtc-X.Y`; `.github/workflows/drivetek-release.yml` builds the
+packages (with the Arch bridge) and the MSI, makes and signs both manifests
+(with the old-name Linux lines), publishes the GitHub release and then the
+channel on `gh-pages`. See `DRIVETEK.md`.
 
 ## Testing updates
 

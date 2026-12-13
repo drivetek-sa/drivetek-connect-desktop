@@ -28,23 +28,23 @@ before and after (`git worktree` for the old commit) and diff
 
 Laptop eDP-1 (3200x2000, 1.5) + external DP-1 4K (3840x2160, 1.25), panel
 usually on DP-1, auto-hide + floating. The installed package's daemon runs at
-`/usr/bin/pangolin-client --daemon`. To test a build: quit the running UI
-(tunnel stays up; the daemon owns it), run `./build/pangolin-client`. Debug
+`/usr/bin/drivetek-connect-client --daemon`. To test a build: quit the running UI
+(tunnel stays up; the daemon owns it), run `./build/drivetek-connect-client`. Debug
 logging: machine config `{"logLevel": "debug"}` in
-`/etc/pangolin-client/pangolin.json` (needs root) — UI log at
-`~/.local/state/pangolin-client/logs/pangolin.log`.
+`/etc/drivetek-connect-client/drivetek-connect.json` (needs root) — UI log at
+`~/.local/state/drivetek-connect-client/logs/drivetek-connect.log`.
 
 Run a background UI from a tool call without killing your shell:
 ```sh
-setsid nohup ./build/pangolin-client > $S/ui.log 2>&1 < /dev/null &
+setsid nohup ./build/drivetek-connect-client > $S/ui.log 2>&1 < /dev/null &
 ```
-Don't `pkill -f pangolin-client` with a pattern that also matches the shell
+Don't `pkill -f drivetek-connect-client` with a pattern that also matches the shell
 running the command (it killed the shell once).
 
 ### Simulated tray clicks (KDE, SNI)
 
 ```sh
-P=$(pgrep -f 'build/pangolin-client' | head -1)
+P=$(pgrep -f 'build/drivetek-connect-client' | head -1)
 ID=org.kde.StatusNotifierItem-$P-1
 busctl --user call $ID /StatusNotifierItem org.kde.StatusNotifierItem Activate ii 3448 2124
 busctl --user get-property $ID /StatusNotifierItem org.kde.StatusNotifierItem ToolTip
@@ -56,7 +56,7 @@ Log real clicks to see what Plasma sends:
 dbus-monitor --session "type='method_call',interface='org.kde.StatusNotifierItem',member='Activate'"
 ```
 Read popup geometry from X: `DISPLAY=:1` on this machine (XWayland), use
-`xdotool search --classname pangolin-client`, `xwininfo`, `xprop -root
+`xdotool search --classname drivetek-connect-client`, `xwininfo`, `xprop -root
 _NET_ACTIVE_WINDOW`, `xdpyinfo | grep dimensions`, `xrdb -query | grep dpi`.
 Layout: `kscreen-doctor -o`, `grep -A3 Xwayland ~/.config/kwinrc`.
 
@@ -71,16 +71,16 @@ simulated ones; simulated clicks once misled a scaling conclusion.
 
 ## Desktop containers
 
-Images on this machine (rebuildable): `pangolin-spike-xfce`,
-`pangolin-spike-gnome` (GNOME 51), `pangolin-upd-ubuntu`,
-`pangolin-upd-fedora`, `pangolin-upd-arch` (systemd + GUI deps). They're
+Images on this machine (rebuildable): `drivetek-connect-spike-xfce`,
+`drivetek-connect-spike-gnome` (GNOME 51), `drivetek-connect-upd-ubuntu`,
+`drivetek-connect-upd-fedora`, `drivetek-connect-upd-arch` (systemd + GUI deps). They're
 several GB each.
 
 XFCE: run Xvfb, `xfwm4 --compositor=on`, `xfce4-panel` (tray) and
 `xfdesktop` (needed for click-away on the desktop) under a user via `runuser -u
 alice -- env DISPLAY=:1 HOME=/home/alice dbus-run-session -- bash -c '…'`; real
 X11 clicks with `xdotool`; screenshots with `import -window root`. Run the
-daemon as root in the same container (`pangolin-client --daemon &`).
+daemon as root in the same container (`drivetek-connect-client --daemon &`).
 
 GNOME 51 in a container needs: a system D-Bus (gnome-shell crashes without
 one), a logind stub, ES-module paths (`resource:///org/gnome/shell/ui/...`; old
@@ -110,7 +110,7 @@ Recipe (used 2026-11-02, -05, -06):
    LD="-s -w -X github.com/fosrl/windows-linux/version.Number=0.16.0 \
      -X github.com/fosrl/windows-linux/updater.releasePublicKeyBase64=$PUB \
      -X github.com/fosrl/windows-linux/updater.updateBaseURL=http://172.17.0.1:8765"
-   CGO_ENABLED=1 go build -tags "gtk3 production" -ldflags="$LD" -o old/pangolin-client .
+   CGO_ENABLED=1 go build -tags "gtk3 production" -ldflags="$LD" -o old/drivetek-connect-client .
    # same with version.Number=0.16.1 → new/
    ```
    Package each with nfpm (`VERSION=… GOARCH=amd64 BINARY=… nfpm pkg -f
@@ -125,7 +125,7 @@ Recipe (used 2026-11-02, -05, -06):
    ```sh
    docker run -d --name pg-deb --privileged --cgroupns=host --tmpfs /run --tmpfs /run/lock \
      -v /sys/fs/cgroup:/sys/fs/cgroup:rw -v $S/pkgs:/pkgs:ro -v $S/e2e:/e2e:ro \
-     pangolin-upd-ubuntu /sbin/init
+     drivetek-connect-upd-ubuntu /sbin/init
    docker exec pg-deb /e2e/test.sh deb
    ```
 5. In the scenario script: install the old package, create a user (**uid 1001
@@ -133,13 +133,13 @@ Recipe (used 2026-11-02, -05, -06):
    logind session with `systemd-run --uid=1001 -p PAMName=login …` (needed for
    the quit-install `loginctl` check; Fedora's image has no `runuser` and its
    PAM stack doesn't open a logind session, so adapt), write their
-   `~/.config/pangolin-client/pangolin.json` with
+   `~/.config/drivetek-connect-client/drivetek-connect.json` with
    `{"autoDownloadUpdatesEnabled": true, "onboardingSeenWelcome": true,
    "onboardingAcknowledgedPrivacy": true}`, drive a fake UI client to attach /
    turn on downloads / quit, then assert the installed version
    (`dpkg-query`/`rpm -q`/`pacman -Q`), service enabled + new PID, staged dir
    emptied, relaunch file handled.
-6. UI "Updating Pangolin…" window: run the real UI in the XFCE container with
+6. UI "Updating Drivetek Connect…" window: run the real UI in the XFCE container with
    a fake `systemd-run` in PATH that sleeps then fails, screenshot it, check it
    re-execs and starts normally with the update offered again.
 
@@ -158,9 +158,9 @@ systemd container and ideally an OpenRC one (not done yet).
 
 ## What has never been tested
 
-- A real tunnel connection through the Linux daemon by Claude (no Pangolin
+- A real tunnel connection through the Linux daemon by Claude (no server
   account in sessions); the owner tested step 3 themselves on 2026-11-02.
-- `pangolin up` via companion mode against a real server.
+- `drivetek-connect up` (the CLI) via companion mode against a real server.
 - Polkit password dialog on a real desktop (no agent in containers).
 - GNOME fractional scaling; mixed-scale monitors on GNOME.
 - The tar.gz on a real OpenRC/systemd system; the AUR push.

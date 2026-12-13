@@ -16,24 +16,24 @@ details are in [linux-tray-popup.md](linux-tray-popup.md); updates in
   still has GTK3; we stayed on 3.0.0 because that's what was validated.
 - Renderer is WebKitGTK (not Chromium), so small rendering differences vs
   WebView2 are possible. RHEL 9 and rebuilds lack WebKitGTK 4.1, so they're unsupported.
-- `make build-linux` → `build/pangolin-client`. `go build` without the
+- `make build-linux` → `build/drivetek-connect-client`. `go build` without the
   Makefile's ldflags reports version `dev`.
 
 ## Process model
 
 ```
-systemd ── pangolin-client --daemon (root)
-              ├─ listens /run/pangolin-client/manager.sock (0666)
-              ├─ pangolin-client --tunnel /run/pangolin-client/tunnels/olm.json  (child, Pdeathsig)
-              │     └─ olm: TUN, routes, DNS; API on /run/pangolin-client/olm.sock
-              └─ systemd-run units: pangolin-client-update-<ts> (package installs),
-                 pangolin-client-ui-<ts> (UI relaunch in a user's systemd --user)
+systemd ── drivetek-connect-client --daemon (root)
+              ├─ listens /run/drivetek-connect-client/manager.sock (0666)
+              ├─ drivetek-connect-client --tunnel /run/drivetek-connect-client/tunnels/olm.json  (child, Pdeathsig)
+              │     └─ olm: TUN, routes, DNS; API on /run/drivetek-connect-client/olm.sock
+              └─ systemd-run units: drivetek-connect-client-update-<ts> (package installs),
+                 drivetek-connect-client-ui-<ts> (UI relaunch in a user's systemd --user)
 
-user session ── pangolin-client           (UI, GDK_BACKEND=x11, attaches to the daemon)
-            └── pangolin-client --autostart (from /etc/xdg/autostart; exits unless opted in)
+user session ── drivetek-connect-client           (UI, GDK_BACKEND=x11, attaches to the daemon)
+            └── drivetek-connect-client --autostart (from /etc/xdg/autostart; exits unless opted in)
 ```
 
-`--daemon` refuses to run unless euid 0. It creates `/run/pangolin-client`
+`--daemon` refuses to run unless euid 0. It creates `/run/drivetek-connect-client`
 (0755), removes a stale socket, listens, then: `loadStagedUpdate()`, tries to
 install a staged update before anything else (UIs that connect meanwhile get
 `attachUpdating`), relaunches UIs recorded before an update, and starts the
@@ -43,7 +43,7 @@ notify UIs (ManagerStopping), stop all tunnel processes (parallel), exit.
 Restart state (`managers/restartstate_linux.go`, Drivetek): a package upgrade
 outside the app (`pacman -U`, apt, dnf) or `systemctl restart` stops the daemon,
 which closes the UIs and stops their tunnels. So at SIGTERM the daemon writes the open UIs' and Always-On
-users' UIDs, with the boot ID, to `/var/lib/drivetek-connect/restart-state.json`.
+users' UIDs, with the boot ID, to `/var/lib/drivetek-connect-client/restart-state.json`.
 The next daemon in the same boot restores Always-On before accepting attaches
 and reopens those UIs (with the updater's list, for signed-in users only), and
 each UI resumes its tunnel through `resumeAlwaysOn`. A state from an earlier
@@ -66,7 +66,7 @@ Every connection: 10s deadline, `SO_PEERCRED` gives uid + pid, then one request 
 | `A` + u32 LE action | ask this uid's UI to do a `UIAction` (e.g. `UIActionShow`) | `0` delivered, `1` no UI |
 | `S` + u32 LE uid + CLI secrets request | CLI companion mode | see `managers/cli_secrets.go`; uid must equal the caller's unless caller is root (CLI under sudo sends `SUDO_UID`) |
 | `Q` | is an update installing? | `0` ready, `1` still installing |
-| `K` + u32 LE uid + op (`s` status, `p` pause, `r` resume) | `drivetek-connect --keepalive` (Drivetek) | u8 status (`0` OK, `1` error), u32 LE length, `KeepAliveStatus` JSON or error text; uid rule as `S` |
+| `K` + u32 LE uid + op (`s` status, `p` pause, `r` resume) | `drivetek-connect-client --keepalive` (Drivetek) | u8 status (`0` OK, `1` error), u32 LE length, `KeepAliveStatus` JSON or error text; uid rule as `S` |
 
 One UI per UID (`attachedUIs`). A second launch gets `attachAlreadyRunning`,
 and `main_linux.go` then sends `A UIActionShow` so the running UI shows a
@@ -77,14 +77,14 @@ for later authorization prompts.
 
 If the socket can't be reached, the UI still starts but shows a warning with
 the start command for this system's init (`daemonUnavailableWarning`: systemd,
-OpenRC, or `sudo pangolin-client --daemon`). Sign-in can't persist without the
+OpenRC, or `sudo drivetek-connect-client --daemon`). Sign-in can't persist without the
 daemon.
 
 That UI polls the daemon (`managers.WaitForDaemon`, the `Q` request, every 2s)
 and, once it answers, re-execs itself (`restartWhenDaemonReturns`) so it
 attaches normally. Without this, a UI started during a package upgrade or
 service restart stayed disconnected for good and sign-in failed with "failed to
-save session token". `PANGOLIN_UI_RECONNECTED=1` is set on the re-exec so a
+save session token". `DRIVETEK_CONNECT_UI_RECONNECTED=1` is set on the re-exec so a
 daemon that is up but refuses the attach can't cause a restart loop. A daemon
 that dies without sending the stopping notification still leaves a connected UI
 with a dead IPC; that case isn't handled.
@@ -110,7 +110,7 @@ and nothing started the UI again (the restart state above fixes that one
 case). Upstream also gave up after 5 relaunches in a minute or one failed
 launch and cleared Always-On, and a tunnel stopped by an error stayed down.
 
-- **Saved per user.** `/var/lib/drivetek-connect/keepalive/<uid>.json`
+- **Saved per user.** `/var/lib/drivetek-connect-client/keepalive/<uid>.json`
   (`{"alwaysOn","source","changed"}`, root, 0600). `userAlwaysOn` reads it the
   first time the daemon is asked about a uid; `setUserAlwaysOn` writes it when
   the value changes. A uid with no file gets `config.DefaultAlwaysOn` (true).
@@ -138,7 +138,7 @@ launch and cleared Always-On, and a tunnel stopped by an error stayed down.
   - No UI, the user has an active X11/Wayland session (`loginctl show-user`
     `Display` → `show-session` `Type`) for 15s → `launchUIForUser`
     (`systemd-run --user --machine=<user>@.host --collect
-    --unit=drivetek-connect-ui-<ms> --setenv=DRIVETEK_CONNECT_STARTED_BY_DAEMON=1
+    --unit=drivetek-connect-client-ui-<ms> --setenv=DRIVETEK_CONNECT_STARTED_BY_DAEMON=1
     <exe>`). Not attached 15s later, or systemd-run failed → retry later.
     The 15s grace lets the autostart entry or the post-update relaunch win.
   - No graphical session → wait (logged once).
@@ -147,7 +147,7 @@ launch and cleared Always-On, and a tunnel stopped by an error stayed down.
 - The UI still reconnects at once on a lost tunnel (`StopReasonLost`); the
   daemon's 20s grace leaves room for that, an account switch, or a connect
   in progress.
-- **Shell:** `drivetek-connect --keepalive [status|pause|resume]` (`K`
+- **Shell:** `drivetek-connect-client --keepalive [status|pause|resume]` (`K`
   request; under sudo it acts for `SUDO_UID`). Pause leaves the tunnel as it
   is; it only stops anything bringing it back.
 - Windows is unchanged: Always-On stays in memory and off by default
@@ -162,25 +162,24 @@ an already-staged update (equivalent to quitting).
 
 CLI install (`managers/cli_installer_linux.go`, `managers/polkit_linux.go`):
 admins install immediately; others are asked via polkit (`pkcheck
---allow-user-interaction`, action `net.pangolin.client.install-cli`,
+--allow-user-interaction`, action `sa.drivetek.connect.install-cli`,
 `auth_admin_keep` = 5 min) using the UI process as subject. Policy file
-`packaging/linux/net.pangolin.client.policy` must be installed (all packages
+`packaging/linux/sa.drivetek.connect.policy` must be installed (all packages
 and `install-linux` do). pkcheck exit codes: 1 not authorized, 2 no
 authentication agent in the session, 3 cancelled, 127 + "is not registered" =
-policy missing. The install gets the latest CLI version and asset checksums
-from the Fossorial API (`api.fossorial.io/api/v1/versions/cli`, as `get-cli.sh`
-does), downloads `pangolin-cli_linux_<arch>` from that version's GitHub release
-(`managers/cli_release.go`, shared with Windows), checks its sha256 and that
-it's an ELF, and renames it into `/usr/local/bin/pangolin` (same place
-`get-cli.sh` uses). Test with network: `PANGOLIN_TEST_CLI_DOWNLOAD=1 go test ./managers -run CLI`.
+policy missing. The install takes the latest GitHub release of the Drivetek
+Connect CLI (`t1nk333r/drivetek-connect-cli`, from the GitHub API), its
+`SHA256SUMS` and `drivetek-connect_linux_<arch>` (`managers/cli_release.go`,
+shared with Windows), checks the sha256 and that it's an ELF, and renames it
+into `/usr/local/bin/drivetek-connect` (where the CLI's install script puts it). Test with network: `DRIVETEK_CONNECT_TEST_CLI_DOWNLOAD=1 go test ./managers -run CLI`.
 
 ## Secrets (`managers/secretstore/filestore_linux.go`)
 
-Root-only files `/var/lib/pangolin-client/credentials/<uid>/<pangolinUserId>.secrets.json`.
+Root-only files `/var/lib/drivetek-connect-client/credentials/<uid>/<accountUserId>.secrets.json`.
 There's no DPAPI equivalent for a system service; protection is file
 permissions (same as NetworkManager system connections). `ValidateUID`
 rejects non-numeric keys (path traversal test exists). Per-UID separation is
-tested. `deb purge` deletes `/var/lib/pangolin-client`.
+tested. `deb purge` deletes `/var/lib/drivetek-connect-client`.
 
 ## Device posture and fingerprint (`fingerprint/fingerprint_linux.go`)
 
@@ -207,63 +206,46 @@ the root daemon, cached, refreshed every 3h.
 
 ## CLI companion mode
 
-The Pangolin CLI (`../cli`) can sign in using the desktop app's session. On
-Linux (built 2026-11-02, committed in `../cli` by the owner on 2026-11-05):
-- Daemon answers `S` on `manager.sock`; framing after the uid is identical to
-  the Windows pipe (shared `managers/cli_secrets.go`: u32 length + Pangolin
-  user id → u32 status, u32 length, JSON payload or error).
-- CLI side: provider shared between windows/linux, data dir
-  `~/.config/pangolin-client` (or the sudo user's home), override setting
-  `companion_app_data_dirs.linux`, agent name "Pangolin Linux".
-- **Deliberate difference from Windows**: on Linux, companion mode only turns on
-  when the desktop client is installed (`pangolin-client` on PATH or the daemon
-  socket exists), so standalone CLI users (servers) aren't locked out.
-- The CLI checks its own `/var/run/olm.sock` before the app's
-  `/run/pangolin-client/olm.sock`. `up` refuses while the app's tunnel runs.
-- One-time CLI notice for Linux users without the desktop client, linking
-  https://pangolin.net/downloads (`../cli/internal/notice/notices.go`).
-- Tested in containers with a static daemon harness; `pangolin up` through
-  companion mode against a real server is untested.
+The Drivetek Connect CLI (`t1nk333r/drivetek-connect-cli`, binary
+`drivetek-connect`) can sign in using the desktop app's session, and owns
+`drivetek-connect ssh`, which "Copy SSH Command" copies on Linux and Windows
+(`ui/resources.go`). What the CLI uses on Linux (NAMING.md in the umbrella
+repository):
+- Daemon answers `S` on `/run/drivetek-connect-client/manager.sock`; framing
+  after the uid is identical to the Windows pipe
+  `\\.\pipe\drivetek-connect-manager-cli-secrets` (shared
+  `managers/cli_secrets.go`: u32 length + account user id → u32 status, u32
+  length, JSON payload or error).
+- The tunnel's OLM API is `/run/drivetek-connect-client/olm.sock` (Windows
+  `\\.\pipe\drivetek-connect-olm`).
+- Accounts are in `accounts.json` in the user config folder,
+  `~/.config/drivetek-connect-client` (Windows
+  `%LOCALAPPDATA%\DrivetekConnect`); the agent name is "Drivetek Connect
+  Linux".
+- **Deliberate difference from Windows** (upstream's CLI): on Linux,
+  companion mode only turns on when the desktop client is installed
+  (`drivetek-connect-client` on PATH or the daemon socket exists), so
+  standalone CLI users (servers) aren't locked out.
+- Upstream's CLI was tested in containers with a static daemon harness;
+  `up` through companion mode against a real server is untested.
 
-## `drivetek-connect ssh` (Drivetek)
-
-`drivetek-connect ssh [user@]<resource> [ssh options] [command]` is the
-Pangolin CLI's `pangolin ssh` built into the app (`sshcmd/`, routed in
-`main_linux.go`), and "Copy SSH Command" copies it on Linux
-(`ui/sshcommand_linux.go`). It runs as the user, with no UI attached:
-
-1. Reads OLM's `/status` on `olm.sock` (0666); no tunnel → error.
-2. Reads the active account from `accounts.json` read-only (not
-   `NewAccountManager`, which writes the file when it's missing).
-3. Gets the session token from the daemon with the companion-mode `S` request
-   (`managers.LoadOwnSecrets`), for its own UID only.
-4. `POST /jit-connect` on OLM for the resource (errors ignored: older OLMs).
-5. Makes an Ed25519 key, `POST /org/{org}/ssh/sign-key`, polls
-   `/ws/round-trip-message/{id}` while the server pushes the key to the site.
-6. Waits up to 15 s for one of the returned sites to appear in OLM's peers,
-   then up to 30 s for it to connect.
-7. Writes the key and certificate to a 0700 temp dir and runs the system
-   `ssh` on the terminal (`-o HostName=` the server's host, the alias as the
-   destination so `~/.ssh/config` matches, no known_hosts), then deletes them.
-   With no certificate (manual/PAM authentication) ssh uses the user's own
-   keys.
-
-Left out from the CLI: the built-in Go SSH client (`--builtin`), the filter
-for options the native SSH server rejects, and `ssh sign`. Tested (13 Dec
-2026) against a self-hosted server with a host resource on one site (manual
-authentication). The signed-certificate path isn't tested against a real
-SSH-mode resource yet. A host resource on two sites gets the server's
-"Multiple sites associated with resource" error, as with the CLI.
+The app had its own `drivetek-connect ssh` from 1.1 to 1.4 (`sshcmd/`); it
+went in 1.5 when the CLI fork took the `drivetek-connect` name.
 
 ## Names and paths
 
-`pangolin-client` everywhere on Linux because the CLI already owns
-`~/.config/pangolin`, `/etc/pangolin`, `/var/log/pangolin` (with a conflicting
-`accounts.json`). Binary `/usr/bin/pangolin-client` (packages) or
-`/usr/local/bin` (tar.gz, `make install-linux`). X11 `WM_CLASS` class is
-`Pangolin-client` (desktop file `StartupWMClass=pangolin-client`). Desktop
-entry `pangolin-client.desktop`; icon `pangolin-client` (256px PNG). User agent
-`pangolin-linux-<version>` (server doesn't parse it). OS display name "Linux".
+`drivetek-connect-client` everywhere on Linux (binary, package, service,
+`/var/lib`, `/var/log`, `/etc`, `/run`, `~/.config`, `~/.local/state`) because
+the CLI fork owns `drivetek-connect` and `drivetek-connect-cli` (with a
+conflicting `accounts.json`). Until 1.4 these were `drivetek-connect`; see the
+migration in [architecture.md](architecture.md#names-before-14-migration).
+Binary `/usr/bin/drivetek-connect-client` (packages) or `/usr/local/bin`
+(tar.gz, `make install-linux`). X11 `WM_CLASS` is `drivetek-connect` /
+`Drivetek-connect` (desktop file `StartupWMClass=drivetek-connect`): it kept
+its pre-1.5 name because a running GNOME Shell keeps the old extension code,
+which finds the popup by it, until the user signs out (`ui/app_linux.go`). Desktop
+entry `drivetek-connect-client.desktop`; icon `drivetek-connect-client` (256px PNG). User agent
+`drivetek-connect-linux-<version>` (server doesn't parse it). OS display name "Linux".
 
 ## Opening URLs
 

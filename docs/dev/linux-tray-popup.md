@@ -33,7 +33,7 @@ Wails v3.0.0's Linux tray was unusable for us: click coordinates private,
 `org.kde.StatusNotifierItem` + `com.canonical.dbusmenu` with godbus:
 - `Activate(x, y)` reports the click → popup opens there.
 - Tooltip, icon (ICO frames ≤64px converted to ARGB pixmaps), right-click menu
-  with one item "Quit Pangolin".
+  with one item "Quit Drivetek Connect".
 - `SetPassive(true)` while our GNOME extension is active, so there's one icon.
 - `HostAvailable()`: if after 5s there's no SNI host and no GNOME extension,
   Settings opens so the app is reachable (`startLinuxTray` in `ui/tray_linux.go`).
@@ -57,7 +57,7 @@ Three unit systems (comment at top of `ui/tray_linux.go`):
 `[Xwayland] Scale=1.5`, `Xft.dpi=144`), X apps are unscaled physical pixels and
 only the DPI says how big things should be. When GTK scales by itself
 (`GDK_SCALE=2`), it reports unscaled DPI, so uiScale stays 1.
-`PANGOLIN_UI_SCALE=<0.5..4>` overrides it (useful for testing).
+`DRIVETEK_CONNECT_UI_SCALE=<0.5..4>` overrides it (useful for testing).
 
 All windows (Settings, setup, update, CLI) get `scaleWindowOptions`: sizes
 multiplied by uiScale and `Zoom` set.
@@ -160,18 +160,18 @@ opens the native menu, and only double-click activates (indicatorStatusIcon.js;
 no app setting changes this). Owner decided (2026-10-30) to ship our own
 extension.
 
-`packaging/linux/gnome-shell-extension/pangolin@pangolin.net/` (GNOME 45–51,
+`packaging/linux/gnome-shell-extension/drivetek-connect@drivetek.sa/` (GNOME 45–51,
 ES modules):
-- Owns `net.pangolin.Client.ShellExtension` on the session bus; the app sees
+- Owns `sa.drivetek.Connect.ShellExtension` on the session bus; the app sees
   that name and makes its SNI passive.
-- Watches `net.pangolin.Client`; the button only exists while the app runs.
-- App side (`ui/shell_linux.go`): object `/net/pangolin/Client`, interface
-  `net.pangolin.Client1`: `Activate(x,y,stageW,stageH)`, `ClickAway()`,
+- Watches `sa.drivetek.Connect`; the button only exists while the app runs.
+- App side (`ui/shell_linux.go`): object `/sa/drivetek/Connect`, interface
+  `sa.drivetek.Connect1`: `Activate(x,y,stageW,stageH)`, `ClickAway()`,
   `Quit()`, properties `Icon` (ay, .ico bytes), `Tooltip`, `PopupVisible`.
 - Left click → Activate with the button position; right click → native menu
   with Quit. While the popup is visible, a stage `captured-event` handler
   reports clicks outside the app's windows (matched by WM_CLASS
-  `pangolin-client`) as ClickAway.
+  `drivetek-connect-client`) as ClickAway.
 - GNOME 49+ PanelMenu.Button uses `Clutter.ClickGesture` (replaced by ours);
   older versions use `vfunc_event`.
 - Needs a `shell-version` bump in `metadata.json` for each new GNOME release.
@@ -181,12 +181,12 @@ ES modules):
 
 Install notes for users/testers: GNOME on Wayland only scans for new
 extensions at shell start, so **log out and back in**, then
-`gnome-extensions enable pangolin@pangolin.net`. Installed under
+`gnome-extensions enable drivetek-connect@drivetek.sa`. Installed under
 `/usr/share` (packages) or `$PREFIX/share` (tar.gz, `make install-linux` →
 `/usr/local/share`; check `XDG_DATA_DIRS` includes it). The make target is
 `install-linux`, not `linux-install`. Check `gsettings get org.gnome.shell
 disable-user-extensions` is false. Logs: `journalctl --user -b -o cat
-/usr/bin/gnome-shell | grep -i pangolin`.
+/usr/bin/gnome-shell | grep -i drivetek`.
 
 Tested: GNOME 51 container at 1x and 2x (2x needs `gsd-xsettings` running, as
 in real sessions), owner's GNOME 51 VM. Not tested: GNOME fractional scaling,
