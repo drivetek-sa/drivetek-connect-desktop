@@ -1,3 +1,3 @@
 untrusted comment: verify with release.pub
-RWRhBJ/PlCahGmd7ROpSimE7uW4bPkQmQLlDJP/CEgRaMCjYPbvZeDvfPD2YBky4JazN1SnhtmsS8SbxEeNI1wzn++j1aA9FfAo=
-96f735dd4d24ebd3bcdb4eaebd430518bba6ada1b83569e4e65afc82fbf9b56d  drivetek-connect-amd64-1.4.msi  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-1.4/drivetek-connect-amd64-1.4.msi
+RWRhBJ/PlCahGvcYSqSmXjnqtcE16aya4+gAerfTgCxqTSquDUdmozjA2pqSoLaFC1QQuTqKpPjGO9zUWa+A5NPhokftd69bkQE=
+ed61490ef82cae186665a85520ba3cf6bd8e6d9e2146e926fe88940402242518  drivetek-connect-amd64-1.5.msi  https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-1.5/drivetek-connect-amd64-1.5.msi
