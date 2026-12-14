@@ -60,11 +60,14 @@ can stop tunnels cleanly (restoring DNS/routes).
 
 Every connection: 10s deadline, `SO_PEERCRED` gives uid + pid, then one request byte.
 Only UIDs with a passwd entry are served (a user namespace's subordinate UIDs
-have none). The accept loop does no NSS lookup: it checks the per-UID and
-global allowances and refuses a UID recently found unknown; the request's own
-goroutine then runs `user.LookupId` (at most 4 at once). Answers are cached,
-known for 60s and unknown for 5s, since NSS (LDAP, SSSD) may not be up yet;
-a failed lookup lets the caller in.
+have none). The accept loop does no NSS lookup: it refuses a UID recently
+found unknown, takes one of the 4 lookup slots for a UID not in the cache
+without waiting (closing the connection when all are busy), and checks the
+per-UID and global allowances; the request's own goroutine then runs
+`user.LookupId` and gives the lookup slot back. Answers are cached, known for
+60s and unknown for 5s, since NSS (LDAP, SSSD) may not be up yet; a failed
+lookup lets the caller in. A full cache (4096) drops unknown and expired
+answers first, and a known user only if every entry is a fresh known one.
 
 | Byte | Request | Reply |
 | --- | --- | --- |
@@ -107,6 +110,16 @@ When the UI's IPC connection closes (`IPCServerListen` returns `done`):
    (below), which starts the UI again if Always-On is on.
 
 The UI's Quit clears Always-On first, so a quit doesn't trigger a relaunch.
+
+Whether a tunnel's owner is still signed in (so others can't replace or stop
+it: `tunnelHeldByOther`, the keepalive's `userTunnels`) is
+`userKeySessions` in `managers/install_linux.go`: the owner needs a logind
+session with `Class=user` in state `active` or `online`
+(`loginctl list-sessions`, then `show-session` for each). `/run/user/<uid>`
+and the user's own `State` don't count: both stay while the user lingers
+(`loginctl enable-linger`, open to every user by default) or while a closed
+session's processes live on (`KillUserProcesses=no`). When logind can't be
+asked the owner counts as signed in.
 
 ### Always-On keepalive (Drivetek, `managers/keepalive_linux.go`)
 
@@ -223,11 +236,11 @@ The Drivetek Connect CLI (`t1nk333r/drivetek-connect-cli`, binary
 repository):
 - Daemon answers `S` on `/run/drivetek-connect-client/manager.sock`; framing
   after the uid is identical to the Windows pipe
-  `\\.\pipe\drivetek-connect-manager-cli-secrets` (shared
+  `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\manager-cli-secrets` (shared
   `managers/cli_secrets.go`: u32 length + account user id → u32 status, u32
   length, JSON payload or error).
 - The tunnel's OLM API is `/run/drivetek-connect-client/olm.sock` (Windows
-  `\\.\pipe\drivetek-connect-olm`). The socket is 0666, but olm checks each
+  `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\olm`). The socket is 0666, but olm checks each
   connection's `SO_PEERCRED` and serves only root and the tunnel's owner
   (`third_party/olm/api/api_peercred_linux.go`).
 - Accounts are in `accounts.json` in the user config folder,

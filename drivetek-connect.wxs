@@ -154,12 +154,25 @@
                   Impersonate="no"
                   Return="ignore" />
 
-    <!-- Remove runtime-registered DrivetekConnectManager before MSI-owned ServiceInstall (upgrade from legacy MSI). -->
-    <SetProperty Id="CleanupOrphanedManagerService"
-                 Value="&quot;[%ComSpec]&quot; /c &quot;[System64Folder]sc.exe&quot; stop DrivetekConnectManager &amp; &quot;[System64Folder]sc.exe&quot; delete DrivetekConnectManager"
+    <!-- Remove runtime-registered DrivetekConnectManager before MSI-owned ServiceInstall (upgrade from legacy MSI).
+         sc.exe runs by its full System32 path, never through cmd.exe or an
+         environment variable ([%ComSpec] and the like), which the installing
+         user's registry can set. -->
+    <SetProperty Id="CleanupOrphanedManagerServiceStop"
+                 Value="&quot;[System64Folder]sc.exe&quot; stop DrivetekConnectManager"
                  Sequence="execute"
-                 Before="CleanupOrphanedManagerService" />
-    <CustomAction Id="CleanupOrphanedManagerService"
+                 Before="CleanupOrphanedManagerServiceStop" />
+    <CustomAction Id="CleanupOrphanedManagerServiceStop"
+                  BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+    <SetProperty Id="CleanupOrphanedManagerServiceDelete"
+                 Value="&quot;[System64Folder]sc.exe&quot; delete DrivetekConnectManager"
+                 Sequence="execute"
+                 Before="CleanupOrphanedManagerServiceDelete" />
+    <CustomAction Id="CleanupOrphanedManagerServiceDelete"
                   BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
                   DllEntry="WixQuietExec"
                   Execute="deferred"
@@ -183,7 +196,10 @@
       <Custom Action="UninstallCleanup"
               After="StopServices"
               Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
-      <Custom Action="CleanupOrphanedManagerService"
+      <Custom Action="CleanupOrphanedManagerServiceStop"
+              Before="CleanupOrphanedManagerServiceDelete"
+              Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="CleanupOrphanedManagerServiceDelete"
               Before="InstallServices"
               Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <!-- Before StartServices, so the runtime is there when the service launches the UI. -->

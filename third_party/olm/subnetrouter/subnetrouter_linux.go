@@ -139,12 +139,17 @@ func Enable(interfaceName string, tunnelIP, localOnly netip.Addr) error {
 			},
 		})
 	}
+	// Drivetek: iifname != tunnel too. Without it this rule, which comes
+	// before the iifname rules below, accepted (and SNATed) tunnel-to-tunnel
+	// traffic, so one peer could reach another through this host.
 	conn.AddRule(&nftables.Rule{
 		Table: table,
 		Chain: forward,
 		Exprs: []expr.Any{
 			&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
 			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname(interfaceName)},
+			&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},
+			&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: ifname(interfaceName)},
 			&expr.Verdict{Kind: expr.VerdictAccept},
 		},
 	})

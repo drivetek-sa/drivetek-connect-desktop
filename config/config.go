@@ -100,7 +100,13 @@ type ConfigManager struct {
 	// manager built by hand treats config as all its own).
 	machine, user *Config
 	configPath    string
-	mu            sync.RWMutex
+	// userLoadErr is why the user file couldn't be used when last loaded
+	// (unreadable, unparsable, too large, not a regular file), nil when it
+	// loaded or doesn't exist. While it is set the file is left alone: the
+	// next save reads it again, and if it still fails moves it aside (see
+	// moveAsideBrokenConfig) rather than overwriting the user's settings.
+	userLoadErr error
+	mu          sync.RWMutex
 }
 
 // NewConfigManager creates a new ConfigManager instance
@@ -141,8 +147,13 @@ func (cm *ConfigManager) load() *Config {
 	// Load machine-wide defaults first, then overlay user-specific values.
 	cm.machine = configFromSystemConfig(LoadSystemConfig())
 
-	userCfg, ok := cm.loadUserConfig()
-	if !ok {
+	userCfg, err := cm.loadUserConfig()
+	cm.userLoadErr = err
+	if err != nil {
+		logger.Error("Config: ignoring %s until it is fixed or the next save, which first keeps it as %s.broken-<time>: %v",
+			cm.configPath, filepath.Base(cm.configPath), err)
+	}
+	if userCfg == nil {
 		userCfg = &Config{}
 	}
 	cm.user = userCfg
@@ -169,14 +180,40 @@ func (cm *ConfigManager) Load() *Config {
 func (cm *ConfigManager) save(cfg *Config) bool {
 	user := cfg
 	if cm.machine != nil {
+		base := cm.user
+		if cm.userLoadErr != nil {
+			// The file couldn't be used at load (maybe only a race with
+			// another writer): if it reads now, apply the change to it.
+			if fresh, err := cm.loadUserConfig(); err == nil {
+				if fresh == nil {
+					fresh = &Config{}
+				}
+				base, cm.user, cm.userLoadErr = fresh, fresh, nil
+			}
+		}
 		var err error
-		user, err = userLayerAfterChange(cm.user, cm.config, cfg)
+		user, err = userLayerAfterChange(base, cm.config, cfg)
 		if err != nil {
 			logger.Error("Error encoding config: %v", err)
 			return false
 		}
+		// Only the machine config can lock settings; a copy in the user
+		// file (written by versions before the layered save) is dropped.
+		user.UserSettingsDisabled = nil
 	}
 	return cm.writeUserLayer(user, cfg)
+}
+
+// Update applies change to a copy of the current merged configuration and
+// saves it, all under the lock, so a change made elsewhere in between (a tray
+// toggle while the settings window saves) isn't undone. change must not call
+// back into cm.
+func (cm *ConfigManager) Update(change func(cfg *Config)) bool {
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+	cfg := cm.getConfigCopy()
+	change(cfg)
+	return cm.save(cfg)
 }
 
 // writeUserLayer writes user as the user config file and makes it the
@@ -190,8 +227,17 @@ func (cm *ConfigManager) writeUserLayer(user, merged *Config) bool {
 		return false
 	}
 
-	// Write to file
-	if err := os.WriteFile(cm.configPath, data, 0o644); err != nil {
+	// A file that couldn't be loaded is kept, never overwritten: the user's
+	// settings may still be in it.
+	if cm.userLoadErr != nil {
+		if err := moveAsideBrokenConfig(cm.configPath); err != nil {
+			logger.Error("Not saving settings: %s couldn't be loaded and can't be moved aside: %v", cm.configPath, err)
+			return false
+		}
+		cm.userLoadErr = nil
+	}
+
+	if err := writeConfigFileAtomic(cm.configPath, data); err != nil {
 		logger.Error("Error saving config: %v", err)
 		return false
 	}
@@ -612,7 +658,9 @@ func (cm *ConfigManager) GetUserSettingsDisabled() bool {
 	return false
 }
 
-// SetUserSettingsDisabled sets whether user settings are disabled and saves to config
+// SetUserSettingsDisabled sets whether user settings are disabled and saves to
+// config. Only a manager without layers (built by hand) keeps it: a loaded one
+// takes userSettingsDisabled from the machine config alone.
 func (cm *ConfigManager) SetUserSettingsDisabled(disabled bool) bool {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
@@ -883,45 +931,61 @@ func (cm *ConfigManager) getConfigCopy() *Config {
 	return copyConfig(cm.config)
 }
 
-// loadUserConfig loads the per-user config from disk.
-func (cm *ConfigManager) loadUserConfig() (*Config, bool) {
-	return loadConfigFile(cm.configPath)
+// loadUserConfig loads the per-user config from disk: nil and no error when
+// there is none. Only the user's own UI process uses a ConfigManager, so a
+// symlinked file (a dotfiles setup) is followed on every OS.
+func (cm *ConfigManager) loadUserConfig() (*Config, error) {
+	return parseConfigFile(cm.configPath, true)
+}
+
+// parseConfigFile reads and parses a config JSON file (see readConfigFile),
+// returning nil and no error when it doesn't exist.
+func parseConfigFile(path string, followLinks bool) (*Config, error) {
+	data, err := readConfigFile(path, followLinks)
+	if err != nil || data == nil {
+		return nil, err
+	}
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	return &cfg, nil
 }
 
 // loadConfigFile loads a config JSON file. A missing file is not an error.
 func loadConfigFile(path string) (*Config, bool) {
-	data, err := readConfigBytes(path)
+	cfg, err := parseConfigFile(path, readConfigFollowsLinks)
 	if err != nil {
 		logger.Error("Error loading config: %v", err)
 		return nil, false
 	}
-	if data == nil {
-		return nil, false
-	}
-
-	var cfg Config
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		logger.Error("Error parsing config: %v", err)
-		return nil, false
-	}
-
-	return &cfg, true
+	return cfg, cfg != nil
 }
 
 // maxConfigFileSize caps how much of a config file is read. Real ones are a
 // few KB.
 const maxConfigFileSize = 1 << 20
 
-// readConfigBytes reads a config file, returning nil and no error when it
-// doesn't exist. The Windows manager service reads users' files as SYSTEM, so
-// it must be a regular file (not a link, device or pipe) no bigger than
-// maxConfigFileSize: a huge or sparse file would otherwise exhaust the
-// service's memory.
+// readConfigFollowsLinks is whether readConfigBytes follows a symlink. On
+// Linux only the user's own UI reads these (the root daemon has its own
+// reader), and a symlinked config is a normal dotfiles setup. On Windows the
+// manager service reads machine and users' files (ReadUserConfigIn), so it
+// never follows a link there.
+const readConfigFollowsLinks = runtime.GOOS != "windows"
+
+// readConfigBytes is readConfigFile with readConfigFollowsLinks.
 func readConfigBytes(path string) ([]byte, error) {
-	// On Linux only the user's own UI reads these (the root daemon has its
-	// own reader), and a symlinked config is a normal dotfiles setup.
+	return readConfigFile(path, readConfigFollowsLinks)
+}
+
+// readConfigFile reads a config file, returning nil and no error when it
+// doesn't exist. It must be a regular file (not a device or pipe, and not a
+// link unless followLinks) no bigger than maxConfigFileSize: the Windows
+// manager service reads users' files, and a huge or sparse file would
+// otherwise exhaust its memory.
+func readConfigFile(path string, followLinks bool) ([]byte, error) {
 	stat := os.Lstat
-	if runtime.GOOS != "windows" {
+	if followLinks {
 		stat = os.Stat
 	}
 	before, err := stat(path)
@@ -936,9 +1000,9 @@ func readConfigBytes(path string) ([]byte, error) {
 	if !before.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	// openConfigFile doesn't follow a link at path on Windows and doesn't
+	// openConfigFile follows a link at path only if followLinks and doesn't
 	// block on a FIFO on Linux.
-	f, err := openConfigFile(path)
+	f, err := openConfigFile(path, followLinks)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -969,6 +1033,205 @@ func readConfigBytes(path string) ([]byte, error) {
 	return data, nil
 }
 
+// configWriteTarget returns the file to replace when saving path: path
+// itself, or the file a symlink there leads to, so a dotfiles link is kept
+// and its target updated. A link to a file that doesn't exist yet in a
+// folder that does gets that file created. A link that can't be resolved,
+// or anything other than a regular file, is refused rather than replaced.
+func configWriteTarget(path string) (string, error) {
+	fi, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return path, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	target := path
+	if fi.Mode()&os.ModeSymlink != 0 {
+		if target, err = resolveConfigLink(path); err != nil {
+			return "", fmt.Errorf("%s is a link that can't be followed, so it is left as it is: %w", path, err)
+		}
+		if fi, err = os.Lstat(target); os.IsNotExist(err) {
+			return target, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", target)
+	}
+	return target, nil
+}
+
+// resolveConfigLink returns the file the symlink at path leads to, with
+// every link on the way resolved. When the last link in the chain leads to
+// a file that doesn't exist, it returns that file's path in its (resolved)
+// folder, which must exist.
+func resolveConfigLink(path string) (string, error) {
+	target, err := filepath.EvalSymlinks(path)
+	if err == nil || !os.IsNotExist(err) {
+		return target, err
+	}
+	cur := path
+	for range 40 {
+		fi, err := os.Lstat(cur)
+		if os.IsNotExist(err) {
+			dir, err := filepath.EvalSymlinks(filepath.Dir(cur))
+			if err != nil {
+				return "", err
+			}
+			return filepath.Join(dir, filepath.Base(cur)), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			return filepath.EvalSymlinks(cur)
+		}
+		next, err := os.Readlink(cur)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(next) {
+			next = filepath.Join(filepath.Dir(cur), next)
+		}
+		cur = next
+	}
+	return "", fmt.Errorf("too many links from %s", path)
+}
+
+// writeConfigFileAtomic replaces the config file at path (or a symlink's
+// target, see configWriteTarget) with data: written to a temporary file in
+// the same folder, synced, then renamed over it, so a crash leaves the old
+// file or the new one, never a cut-off one.
+func writeConfigFileAtomic(path string, data []byte) error {
+	target, err := configWriteTarget(path)
+	if err != nil {
+		return err
+	}
+	mode := os.FileMode(0o644)
+	if fi, err := os.Stat(target); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	dir := filepath.Dir(target)
+	f, err := os.CreateTemp(dir, "."+filepath.Base(target)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			f.Close()
+			os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		return err
+	}
+	ok = true
+	if runtime.GOOS != "windows" {
+		// Make the rename itself durable; best effort.
+		if d, err := os.Open(dir); err == nil {
+			d.Sync()
+			d.Close()
+		}
+	}
+	return nil
+}
+
+// moveAsideBrokenConfig keeps the config file at path, which couldn't be
+// loaded, as <name>.broken-<time> so the next save doesn't overwrite it:
+// renamed, or for a symlink copied from the link's target, which stays (as
+// the file the link leads to) for the save to replace. Nothing there is not
+// an error.
+func moveAsideBrokenConfig(path string) error {
+	target := path
+	fi, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	linked := fi.Mode()&os.ModeSymlink != 0
+	if linked {
+		if target, err = resolveConfigLink(path); err != nil {
+			return fmt.Errorf("%s is a link that can't be followed: %w", path, err)
+		}
+		if _, err := os.Lstat(target); os.IsNotExist(err) {
+			return nil
+		}
+	}
+	base := target + ".broken-" + time.Now().Format("20060102-150405")
+	aside := base
+	for i := 2; ; i++ {
+		if _, err := os.Lstat(aside); os.IsNotExist(err) {
+			break
+		}
+		if i > 100 {
+			return fmt.Errorf("no free name next to %s", base)
+		}
+		aside = fmt.Sprintf("%s-%d", base, i)
+	}
+	if linked {
+		// Renaming the target would leave the link dangling (and the
+		// dotfiles copy gone): copy it, and the save replaces the target.
+		if err := copyBrokenConfig(target, aside); err != nil {
+			return err
+		}
+	} else if err := os.Rename(target, aside); err != nil {
+		return err
+	}
+	logger.Error("Config: %s couldn't be loaded, so it was kept as %s and settings start over", target, aside)
+	return nil
+}
+
+// copyBrokenConfig copies the regular file src to the new file dst, with
+// src's permissions, synced before it returns. dst must not exist.
+func copyBrokenConfig(src, dst string) (err error) {
+	fi, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", src)
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fi.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			os.Remove(dst)
+		}
+	}()
+	if _, err = io.Copy(out, in); err != nil {
+		return err
+	}
+	return out.Sync()
+}
+
 // configFromSystemConfig extracts shared config fields from system config.
 func configFromSystemConfig(sys *SystemConfig) *Config {
 	if sys == nil {
@@ -980,8 +1243,8 @@ func configFromSystemConfig(sys *SystemConfig) *Config {
 // mergeConfig overlays override values onto base values. base is the machine
 // config and override the user's, so the machine's policy holds: when base
 // sets userSettingsDisabled, override can set only the user's own state
-// (userOnlyLayer), not settings; and userSettingsDisabled and
-// autoDownloadUpdatesEnabled set in base can't be overridden.
+// (userOnlyLayer), not settings; autoDownloadUpdatesEnabled set in base
+// can't be overridden; and userSettingsDisabled comes only from base.
 func mergeConfig(base, override *Config) *Config {
 	merged := copyConfig(base)
 	if override == nil {
@@ -990,12 +1253,13 @@ func mergeConfig(base, override *Config) *Config {
 	if base != nil && base.UserSettingsDisabled != nil && *base.UserSettingsDisabled {
 		override = userOnlyLayer(override)
 	}
-	if base != nil && (base.UserSettingsDisabled != nil || base.AutoDownloadUpdatesEnabled != nil) {
+	// userSettingsDisabled is the machine's alone: a user file may hold a
+	// copy (versions before the layered save wrote the merged config), which
+	// must not lock the user out or lift the machine's lock.
+	if override.UserSettingsDisabled != nil || (base != nil && base.AutoDownloadUpdatesEnabled != nil) {
 		override = copyConfig(override)
-		if base.UserSettingsDisabled != nil {
-			override.UserSettingsDisabled = nil
-		}
-		if base.AutoDownloadUpdatesEnabled != nil {
+		override.UserSettingsDisabled = nil
+		if base != nil && base.AutoDownloadUpdatesEnabled != nil {
 			override.AutoDownloadUpdatesEnabled = nil
 		}
 	}
@@ -1027,10 +1291,7 @@ func mergeConfig(base, override *Config) *Config {
 		v := *override.DefaultServerURL
 		merged.DefaultServerURL = &v
 	}
-	if override.UserSettingsDisabled != nil {
-		v := *override.UserSettingsDisabled
-		merged.UserSettingsDisabled = &v
-	}
+	// UserSettingsDisabled: never from the user layer (cleared above).
 	if override.AuthPath != nil {
 		v := *override.AuthPath
 		merged.AuthPath = &v

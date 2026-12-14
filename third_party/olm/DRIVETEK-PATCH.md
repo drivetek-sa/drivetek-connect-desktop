@@ -89,7 +89,9 @@ From the fork's security sweep. Each is marked `Drivetek` in the code.
 - **No credentials in debug logs** (`websocket/client.go`, `olm/olm.go`,
   `peers/peer.go`): the token request body, the token, sent message data and
   pings (both can carry the user token), `TunnelConfig`'s secret and user
-  token, and the WireGuard private key.
+  token, its `InitialFingerprint` and `InitialPostures` (serial number,
+  hostname, username) in "Starting tunnel with config", and the WireGuard
+  private key.
 - **Websocket message size limits** (`websocket/client.go`: `maxMessageSize`,
   `SetReadLimit` in `establishConnection`, `gunzipMessage`). Upstream read
   messages with no limit and gunzipped binary frames with `io.ReadAll`, so a
@@ -97,7 +99,8 @@ From the fork's security sweep. Each is marked `Drivetek` in the code.
   or a gzip bomb. A message is now capped at 32 MiB on the wire and after
   inflating. The largest legitimate one is `olm/dns/blocklist` (up to three
   zlib+base64 domain lists, about 9 MiB for a million domains); connect
-  and sync messages for a big org can also pass 4 MiB. A larger frame closes the connection (1009) and
+  and sync messages for a big org can also pass 4 MiB (their `data` is
+  capped at 16 MiB, see "Raw message data"). A larger frame closes the connection (1009) and
   the client reconnects; an inflated message over the cap is dropped and
   logged. Tests: `TestGunzipMessage` (`websocket/limits_test.go`).
   The 32 MiB cap alone did not bound memory: the message was decoded into
@@ -160,17 +163,45 @@ From the fork's security sweep. Each is marked `Drivetek` in the code.
   `json.RawMessage`, `maxDataSize`; every handler in `olm/`). Handlers decode
   the raw JSON straight into their own types instead of the
   `interface{}`-then-re-marshal round trip, and a message's `data` is capped
-  per type: 32 MiB for `olm/dns/blocklist` and for the two messages that
-  carry the org's whole site and peer set, `olm/wg/connect` and `olm/sync`
-  (a big org can pass 4 MiB, and a dropped connect would leave the client
-  never connecting); 4 MiB for everything else, which carries one site, peer
-  or exit node. An oversized message is dropped and logged at Error with its
-  type and size. A message with no `data` key gets JSON `null`
+  per type: 32 MiB for `olm/dns/blocklist`, 16 MiB
+  (`maxFullSetDataSize`) for the two messages that carry the org's whole
+  site and peer set, `olm/wg/connect` and `olm/sync` (a big org can pass
+  4 MiB, and a dropped connect would leave the client never connecting);
+  4 MiB for everything else, which carries one site, peer or exit node. An
+  oversized message is dropped and logged at Error with its type and size. A message with no `data` key gets JSON `null`
   (`normalizeData`), as upstream's decode gave, since an empty
   `json.RawMessage` fails to unmarshal and `olm/error` and `olm/terminate`
   would otherwise be ignored. Outgoing messages use `outgoingMessage`.
   Tests: `TestMessageDataLimits`, `TestFullSetMessagesKeepMessageLimit`,
   `TestReadPumpMessageWithoutData`.
+- **Message shape limits** (`websocket/shape.go` `checkJSONShape`, called
+  in `readPumpWithDisconnectDetection` before any handler). The byte caps
+  did not bound memory: each 3-byte `{}` in `{"sites":[{},{},…]}` decodes to
+  a 216-byte `SiteConfig`, so a 32 MiB connect or sync reached about
+  8.3 GiB, `SyncData.ExitNodes` about 21x, and a batched
+  `olm/wg/peer/add` under 4 MiB about 1 GiB. A message's `data` is now
+  scanned first (no allocation) and dropped, logged at Error, when an array
+  has over 20,000 elements (`maxJSONArrayLen`; one client never runs that
+  many site peers, and 20,000 `SiteConfig`s are about 4 MiB), it holds
+  over 500,000 values (`maxJSONValues`; a 5,000-site org with three local
+  endpoints, four subnets and ten aliases a site is about 250,000 values
+  and 5.5 MiB), or nests over 32 deep (`maxJSONDepth`; real messages nest
+  four). The largest `{}` flood the caps allow decodes in about 20 MiB.
+  With the value cap in place connect and sync need no more than 16 MiB.
+  Tests: `websocket/shape_test.go` (the flood, a 5,000-site org, the read
+  pump).
+- **Dropped connect and sync in the status** (`OnMessageRejected`,
+  `rejectMessage` in `websocket/client.go`; `rejectedMessageError` in
+  `olm/olm.go`). A connect or sync dropped by the size or shape limits
+  left the client never registering (or on stale sites) with only a log
+  line. The read pump now reports it, and olm sets the status error
+  (`SetOlmError`, and `OnOlmError`) to `CONNECT_MESSAGE_TOO_LARGE` or
+  `SYNC_MESSAGE_TOO_LARGE` with the limit it broke, while the client is
+  still the current tunnel's. The desktop app stops a tunnel that reports
+  an error before it is running and shows the message; a sync error while
+  running stays in the status until the next registration clears it.
+  Other dropped messages are still only logged. Tests:
+  `TestReadPumpReportsRejectedFullSet`, `TestRejectedMessageError`.
 - **Local API limits** (`api/api.go` `Start`; `/jit-connect` and
   `SwitchOrg`/`StartTunnel`/`StopTunnel` in `olm/olm.go`). Request bodies are
   capped at 64 KiB (`http.MaxBytesHandler`), headers at 16 KiB, and the
@@ -179,13 +210,30 @@ From the fork's security sweep. Each is marked `Drivetek` in the code.
   while). `/jit-connect` refuses past 256 pending peer-init senders and drops
   each entry after 30 s (its sender gives up after 10 tries 2 s apart).
   `lifecycleMu` serializes `SwitchOrg`, `StopTunnel` and `StartTunnel`'s
-  check-and-set of `tunnelRunning` and setup (released once it is running),
+  check-and-set of `tunnelRunning` and setup (released once it is running,
+  after `Connect`, which now goes through the local `ws`),
   so parallel `/switch-org` and `/disconnect` calls can't run two tunnels.
   `SwitchOrg` starts the new tunnel in a goroutine after releasing the lock,
   so every stop bumps `stopGen` (even with nothing running) and the switch's
   start (`startTunnel` with the `stopGen` it captured) gives up if a stop
   took the lock first. Tests: `TestRequestBodyLimit`,
   `TestStopCancelsPendingSwitchOrgStart`.
+- **Teardown under lifecycleMu** (`Close`, `closeLocked`, `closeFor` in
+  `olm/olm.go`; `handleTerminate`, `handleRestart` in `olm/connect.go`).
+  The `/exit` API, `olm/terminate` and an auth error called `Close`
+  unlocked: one between `NewClient` and `Connect` set `o.websocket` to nil
+  under `startTunnel` (a nil-pointer panic in the root process, routes and
+  DNS left behind), and two at once raced. `Close` now takes `lifecycleMu`
+  and runs once per tunnel (`closed`, cleared when a tunnel starts);
+  `stopTunnelLocked` calls `closeLocked`. The terminate and auth-error
+  handlers change the status and close only while their client is still
+  `o.websocket` (`isCurrentClient`, `closeFor`), so one that waited out a
+  stop and a new start leaves the new tunnel alone. `olm/restart` stops under the lock only if its client is
+  still current, then starts with `startTunnel(cfg, gen, true)` and the
+  `stopGen` of that stop, so a `/disconnect` or `/switch-org` in between is
+  no longer undone. `Close` never waits for the websocket's goroutines,
+  which is what lets a handler take the lock. Tests:
+  `olm/close_race_test.go` (run with `-race`).
 - **Restricted socket mode** (`api/api_unix.go`,
   `restrictListener` in `api/api_peercred_linux.go`). A restricted socket was
   0666 and filtered by `SO_PEERCRED` only after accept, so any local user
@@ -211,20 +259,44 @@ From the fork's security sweep. Each is marked `Drivetek` in the code.
   tunnel's own address or the DNS proxy address is refused. If `IpcSet`
   fails the secondary address is removed again, and the DNS proxy accepts
   the address as a source (`SetExitNodeSource`) only after `IpcSet`
-  succeeds. Tests: `TestCheckExitNodeAddrs`, `TestExitNodeIdentity`,
+  succeeds. The resolved endpoint must also parse as ip:port
+  (`peers.CheckEndpoint`), since `host:99999` passed the value check and
+  failed `IpcSet` half way, after the old exit node was gone; if `IpcSet`
+  fails anyway, the half-added peer is removed (`peers.RemovePeer`). Tests:
+  `TestCheckExitNodeAddrs`, `TestExitNodeIdentity`,
   `TestConnectExitNodeKeepsOldOnBadNew`.
 - **DNS proxy source check** (`fromThisHost`, `SetExitNodeSource` in
   `dns/dns_proxy.go`). The host-direction rule served any source, so with IP
   forwarding on (a Docker host, say) a LAN host routing the utility subnet
   through this machine could use the proxy and the block page. Only packets
   from the tunnel IP, or the connected exit node's secondary address (which
-  the OS may pick as the source), are served; others are dropped. Test:
-  `dns/source_check_test.go`.
+  the OS may pick as the source), are served; others are dropped. On Linux
+  that is not enough with a generic MASQUERADE out of the tunnel, which
+  gives a forwarded LAN query the tunnel IP, so while the proxy runs (as
+  root) an nftables table `olm_dns_proxy` drops forwarded packets to the
+  proxy IP (`dns/forward_guard_linux.go`, added in `Start`, removed in
+  `Stop`; a failure is logged, not fatal). Packets that came in on a local
+  container or VM bridge are accepted first (`localBridgePrefixes`:
+  `iifname` `docker*`, `br-*`, `virbr*`, `cni*`, `podman*`, `veth*`,
+  `lxcbr*`, `lxdbr*`, `incusbr*`): with systemd-resolved, Docker gives
+  containers on the default bridge the tunnel link's DNS server, the proxy
+  IP, and their queries reach it forwarded and MASQUERADEd to the tunnel
+  IP, as upstream allowed. The trade-off: those containers and VMs use the
+  proxy (and the tunnel's private DNS) like the host does, and the
+  exemption goes by interface name only, so a physical NIC enslaved to a
+  bridge with one of those names (a hand-made `virbr0` bridging the LAN,
+  say) lets that LAN through too; a LAN bridge named `br0` is still
+  blocked, since `br-*` needs Docker's hyphen. Tests:
+  `dns/source_check_test.go`, `TestForwardGuardRulesExemptLocalBridges`
+  (the rules built; applying the table needs root and has no automated
+  test).
 - **Subnet router** (`subnetrouter/subnetrouter_linux.go`; not reachable
   from the desktop app, which never sets `SubnetRouter`). The forward chain
   accepted everything to and from the tunnel. Now forwarding to the DNS
   proxy address is dropped (SNAT would otherwise make LAN queries look like
-  the host's own), the LAN may open connections into the tunnel, and from
+  the host's own), the LAN may open connections into the tunnel (the accept
+  rule also requires `iifname` not the tunnel, so peer-to-peer traffic
+  through this host is not forwarded and SNATed), and from
   the tunnel only `ct state established,related` is accepted, the rest
   dropped. `enableIPForward` records that it turned forwarding on, and the
   value it wrote, in `/run/olm-subnetrouter-ip_forward` first. After a
@@ -258,11 +330,37 @@ From the fork's security sweep. Each is marked `Drivetek` in the code.
   `TestCADirCheckedBeforeUse`, `TestRemoveCAFilesMissingFolder`,
   `TestEnsureTrustedDirFailsClosed`, `TestEnsureTrustedDirOwnFolderUntrusted`
   (`blockpage/cadir_unix_test.go`).
+- **Block page CA template** (`checkCATemplate` in `blockpage/ca.go`,
+  called by `readCA`, so on load and reload). olm adds the CA it finds in
+  its folder to the machine's trusted roots, and checked only that the key
+  matched. A loaded CA must now be what `generateCA` makes: a self-issued,
+  self-signed P-256 ECDSA certificate with olm's subject (common name
+  `Pangolin Block Page CA` with an optional ` (host)`, organization
+  `Pangolin`, nothing else), basic constraints CA with path length 0, key
+  usage cert and CRL sign only, extended key usage server auth only, a
+  subject key ID matching the key, no extensions beyond those five, and a
+  validity of `caValidity` plus the backdate (within a minute) that has
+  started. Anything else is unusable and replaced with a new CA, so a CA
+  planted in the folder (no EKU restriction, code signing, intermediates)
+  is never trusted. The macOS app makes its own CA for olm
+  (`BlockPageCA.swift` in drivetek-connect-apple) to the same template but
+  encodes it differently, so the subject is compared as parsed attributes
+  (exactly one common name and one organization, any order, any string
+  type; `onlyCAName`), the issuer must hold the same attributes as the
+  subject (`sameNames`), and the subject key ID may be either the SHA-1
+  of the SubjectPublicKeyInfo (`keyID`, Go) or of the raw public key point
+  (`pointKeyID`, the app). Tests: `blockpage/ca_template_test.go`
+  (`TestMacAppCAPassesTemplateCheck` builds a CA the way the app does).
 - **WireGuard config values** (`peers/wgkey.go` `CheckUAPIValue`,
   `CheckAllowedIP`; used in `peers/peer.go`, `peers/manager.go`,
   `olm/exitnode.go`): server-sent allowed IPs and endpoints are written into
   WireGuard's line-based config, so a newline could add lines of the server's
   choosing. Allowed IPs must parse as prefixes and endpoints may contain no
-  whitespace, control characters or `=`. Test: `peers/uapi_values_test.go`.
+  whitespace, control characters or `=`, and must parse as ip:port
+  (`CheckEndpoint`, in `ConfigurePeer` and `connectExitNode`). `AddPeer`,
+  `UpdatePeer` (`checkSiteAllowedIPs`), `AddRemoteSubnet`, `AddAlias` and
+  `addAllowedIp` check the allowed IPs before claiming or recording any, so
+  a refused value no longer leaves a claim behind. Tests:
+  `peers/uapi_values_test.go`.
 
 When bumping olm, re-apply these with the monitor fix above.

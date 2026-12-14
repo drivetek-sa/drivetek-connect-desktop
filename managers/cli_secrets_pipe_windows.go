@@ -10,7 +10,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const cliSecretsPipePath = `\\.\pipe\drivetek-connect-manager-cli-secrets`
+// cliSecretsPipePath is the CLI's pipe to the manager, under
+// ProtectedPrefix\Administrators like the UI's (see uiLaunchPipePath). The
+// CLI fork dials the same name.
+const cliSecretsPipePath = `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\manager-cli-secrets`
 
 var (
 	modKernel32                     = windows.NewLazySystemDLL("kernel32.dll")

@@ -61,6 +61,10 @@ type Olm struct {
 	// starts its new tunnel in a goroutine; a stop that takes the lock
 	// first bumps this, and the pending start sees it and gives up.
 	stopGen uint64
+	// closed is set once Close has torn the tunnel's resources down, and
+	// cleared when a tunnel starts (Drivetek; under lifecycleMu). A second
+	// Close (a terminate, then StopTunnel) does nothing.
+	closed bool
 
 	uapiListener net.Listener
 	dev          *device.Device
@@ -486,7 +490,7 @@ func (o *Olm) registerAPICallbacks() {
 		// onExit
 		func() error {
 			logger.Info("Processing shutdown request via API")
-			o.Close()
+			o.Close() // Drivetek: takes lifecycleMu, so it can't interleave with a start
 			if o.olmConfig.OnExit != nil {
 				o.olmConfig.OnExit()
 			}
@@ -625,12 +629,15 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 		return
 	}
 
-	// debug print out the whole config, without its credentials (Drivetek)
+	// debug print out the whole config, without its credentials or the
+	// device fingerprint and postures (serial, hostname, username) (Drivetek)
 	logged := config
 	logged.Secret, logged.UserToken = "<redacted>", "<redacted>"
+	logged.InitialFingerprint, logged.InitialPostures = nil, nil
 	logger.Debug("Starting tunnel with config: %+v", logged)
 
 	o.tunnelRunning = true // Also set it here in case it is called externally
+	o.closed = false       // Drivetek: this tunnel's resources need a Close
 	o.tunnelConfig = config
 	o.startConfig = config
 	network.PreferLocalRoutes = config.PreferLocalRoutes
@@ -768,6 +775,10 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 		logger.Error("Failed to create olm: %v", err)
 		return
 	}
+	// Drivetek: this tunnel's client. A Close (terminate, auth error, /exit)
+	// sets o.websocket to nil, and the handlers below use ws to tell whether
+	// they still belong to the running tunnel.
+	ws := o.websocket
 
 	o.peerSendMu.Lock()
 	o.peerAddBatch.Close()
@@ -783,8 +794,8 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 	// Handlers for managing connection status
 	o.websocket.RegisterHandler("olm/wg/connect", o.handleConnect)
 	o.websocket.RegisterHandler("olm/error", o.handleOlmError)
-	o.websocket.RegisterHandler("olm/terminate", o.handleTerminate)
-	o.websocket.RegisterHandler("olm/restart", o.handleRestart)
+	o.websocket.RegisterHandler("olm/terminate", func(msg websocket.WSMessage) { o.handleTerminate(ws, msg) })
+	o.websocket.RegisterHandler("olm/restart", func(msg websocket.WSMessage) { o.handleRestart(ws, msg) })
 
 	// Handlers for managing peers
 	o.websocket.RegisterHandler("olm/wg/peer/add", o.handleWgPeerAdd)
@@ -1016,7 +1027,8 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 
 	o.websocket.OnAuthError(func(statusCode int, message string) {
 		// Check if tunnel is still running
-		if !o.tunnelRunning {
+		// Drivetek: and still this one (see closeFor).
+		if !o.tunnelRunning || !o.isCurrentClient(ws) {
 			logger.Debug("Tunnel stopped, ignoring auth error")
 			return
 		}
@@ -1030,7 +1042,11 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 		o.apiServer.SetGatewayStatus(false, 0, nil)
 		network.ClearNetworkSettings()
 
-		o.Close()
+		// Drivetek: under lifecycleMu, and only while ws is still this
+		// tunnel's client (a stop and a new start may have come first).
+		if !o.closeFor(ws) {
+			return
+		}
 
 		if o.olmConfig.OnAuthError != nil {
 			go o.olmConfig.OnAuthError(statusCode, message)
@@ -1041,24 +1057,100 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 		}
 	})
 
+	// Drivetek: a connect or sync the websocket limits dropped would
+	// otherwise leave the client never registering (or on stale sites) with
+	// only a log line; put the reason in the status so the app shows it.
+	o.websocket.OnMessageRejected(func(messageType, reason string) {
+		if !o.tunnelRunning || !o.isCurrentClient(ws) {
+			return
+		}
+		code, message := rejectedMessageError(messageType, reason)
+		o.apiServer.SetOlmError(code, message)
+		if o.olmConfig.OnOlmError != nil {
+			go o.olmConfig.OnOlmError(code, message)
+		}
+	})
+
 	// Indicate that tunnel is starting
 	o.tunnelWg.Add(1)
 	defer o.tunnelWg.Done()
-	releaseLifecycle() // Drivetek: StopTunnel can now cancel and wait for us
 
 	// Connect to the WebSocket server
-	if err := o.websocket.Connect(); err != nil {
+	// Drivetek: through ws and before releasing lifecycleMu. Upstream
+	// connected through o.websocket after the setup, which a Close in
+	// between (a terminate or /exit) had set to nil: a nil-pointer panic in
+	// the privileged process, leaving its routes and DNS behind.
+	if err := ws.Connect(); err != nil {
 		logger.Error("Failed to connect to server: %v", err)
 		return
 	}
-	defer func() { _ = o.websocket.Close() }()
+	defer func() { _ = ws.Close() }()
+	releaseLifecycle() // Drivetek: StopTunnel can now cancel and wait for us
 
 	// Wait for context cancellation
 	<-tunnelCtx.Done()
 	logger.Info("Tunnel process context cancelled, cleaning up")
 }
 
+// Close tears down the tunnel's resources.
+//
+// Drivetek: under lifecycleMu, like StopTunnel and StartTunnel's setup, and
+// only once per tunnel. Upstream's callers (the /exit API, olm/terminate,
+// an auth error) ran it unlocked, so it could interleave with a start and
+// set o.websocket to nil under it, and two at once raced over every field.
+// It never waits for the websocket's goroutines, so a message handler may
+// call it.
 func (o *Olm) Close() {
+	o.lifecycleMu.Lock()
+	defer o.lifecycleMu.Unlock()
+	o.closeLocked()
+}
+
+// closeFor is Close for a handler of ws (Drivetek): it does nothing and
+// returns false when ws is no longer the running tunnel's client, since a
+// stop and a new start may have run while the handler waited for the lock.
+func (o *Olm) closeFor(ws *websocket.Client) bool {
+	o.lifecycleMu.Lock()
+	defer o.lifecycleMu.Unlock()
+	if ws == nil || o.websocket != ws {
+		logger.Debug("Ignoring a close from a tunnel that is no longer running")
+		return false
+	}
+	o.closeLocked()
+	return true
+}
+
+// isCurrentClient reports whether ws is the running tunnel's client
+// (Drivetek), for handlers that change the status before closeFor.
+func (o *Olm) isCurrentClient(ws *websocket.Client) bool {
+	o.lifecycleMu.Lock()
+	defer o.lifecycleMu.Unlock()
+	return ws != nil && o.websocket == ws
+}
+
+// Error codes for a connect or sync message the websocket limits dropped
+// (Drivetek, see OnMessageRejected).
+const (
+	ErrCodeConnectTooLarge = "CONNECT_MESSAGE_TOO_LARGE"
+	ErrCodeSyncTooLarge    = "SYNC_MESSAGE_TOO_LARGE"
+)
+
+// rejectedMessageError is the status error for a dropped connect or sync
+// message (Drivetek).
+func rejectedMessageError(messageType, reason string) (code, message string) {
+	if messageType == "olm/sync" {
+		return ErrCodeSyncTooLarge, fmt.Sprintf("The server sent a site update too large for this client to load, so sites may be out of date (%s).", reason)
+	}
+	return ErrCodeConnectTooLarge, fmt.Sprintf("The server sent a site list too large for this client to load, so it can't connect (%s).", reason)
+}
+
+// closeLocked is Close with lifecycleMu held (Drivetek).
+func (o *Olm) closeLocked() {
+	if o.closed {
+		return
+	}
+	o.closed = true
+
 	// Stop registration first to prevent it from trying to use closed websocket
 	if o.stopRegister != nil {
 		logger.Debug("Stopping registration interval")
@@ -1262,7 +1354,7 @@ func (o *Olm) stopTunnelLocked() error {
 	logger.Debug("Tunnel goroutine finished")
 
 	// Close() will handle sending disconnect message and closing websocket
-	o.Close()
+	o.closeLocked() // Drivetek: lifecycleMu is held
 
 	// Update API server status
 	o.apiServer.SetConnectionStatus(false)

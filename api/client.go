@@ -376,22 +376,27 @@ func (c *APIClient) makeRequestCtx(ctx context.Context, ep *endpoint, method, pa
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, nil, ctxErr
 		}
-		// Handle network errors with more specific messages
+		// Handle network errors with more specific messages. A *url.Error
+		// prints the full URL, whose path can hold a sign-in secret (the
+		// device code), so only its cause is shown, with logURL.
 		if urlErr, ok := err.(*url.Error); ok {
 			if urlErr.Timeout() {
 				msg := fmt.Sprintf("Connection to %s timed out. Please check your network connection.", ep.baseURL)
-				logger.Error("%s", msg)
+				logger.Error("%s (%s %s)", msg, method, logURL)
 				return nil, nil, &APIError{Type: ErrorTypeHTTPError, Message: msg, Err: err}
 			}
 			if urlErr.Temporary() {
-				msg := fmt.Sprintf("Temporary network error connecting to %s: %v", ep.baseURL, urlErr)
-				logger.Error("%s", msg)
+				msg := fmt.Sprintf("Temporary network error connecting to %s: %v", ep.baseURL, urlErr.Err)
+				logger.Error("%s (%s %s)", msg, method, logURL)
 				return nil, nil, &APIError{Type: ErrorTypeNetworkError, Message: msg, Err: err}
 			}
+			msg := fmt.Sprintf("Network error connecting to %s: %v", ep.baseURL, urlErr.Err)
+			logger.Error("%s (%s %s)", msg, method, logURL)
+			return nil, nil, &APIError{Type: ErrorTypeNetworkError, Message: msg, Err: err}
 		}
 
 		// Generic network error
-		logger.Error("Network error: %v", err)
+		logger.Error("Network error (%s %s): %v", method, logURL, err)
 		return nil, nil, &APIError{Type: ErrorTypeNetworkError, Err: err}
 	}
 	defer resp.Body.Close()

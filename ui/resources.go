@@ -12,6 +12,7 @@ import (
 
 	"github.com/fosrl/newt/logger"
 	"github.com/t1nk333r/drivetek-connect-desktop/api"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
 	"github.com/t1nk333r/drivetek-connect-desktop/tunnel"
 )
 
@@ -127,7 +128,12 @@ func listResources(query string, page int) ResourcesPage {
 	if scope == "" {
 		return result
 	}
+	// Read once: the org can change (or go) while loading, and the scope
+	// check below catches that.
 	org := authManager.CurrentOrg()
+	if org == nil || !strings.HasSuffix(scope, "|"+org.Id) {
+		return ResourcesPage{Scope: currentResourcesScope(), Items: []ResourceRow{}}
+	}
 	if page < 1 {
 		page = 1
 	}
@@ -225,7 +231,9 @@ func rememberedResource(key string) (api.LauncherResource, bool) {
 }
 
 func setResourcesCollapsed(collapsed bool) {
-	if configManager != nil && !configManager.SetResourcesCollapsed(collapsed) {
+	// Update applies the change to the config as it is when saved, so a
+	// Settings save running at the same time can't undo it (or this undo it).
+	if configManager != nil && !configManager.Update(func(cfg *config.Config) { cfg.ResourcesCollapsed = &collapsed }) {
 		logger.Warn("Could not save whether the Resources section is collapsed")
 	}
 	publish()
@@ -374,18 +382,34 @@ const maxCopyAddressLen = 2048
 // often into a terminal, so it is offered only when it is one line of
 // printable text: no control characters (a newline would run a pasted
 // command), no invisible format characters such as bidi overrides that make
-// it read differently, and at most maxCopyAddressLen bytes.
+// it read differently, and at most maxCopyAddressLen bytes. It must also
+// either look like a host or URL (copyAddressChar only: no whitespace and no
+// shell syntax such as $, `, ;, | or quotes) or be exactly the address the
+// row shows, so what is copied is what the user saw.
 func resourceCopyAddress(r api.LauncherResource) string {
 	v := r.AccessCopyValue
 	if v == "" || len(v) > maxCopyAddressLen || !utf8.ValidString(v) {
 		return ""
 	}
+	hostLike := true
 	for _, c := range v {
-		if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) || c == ' ' || c == ' ' {
+		if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) || c == '\u2028' || c == '\u2029' {
 			return ""
 		}
+		hostLike = hostLike && copyAddressChar(c)
+	}
+	if !hostLike && v != resourceAddress(r) {
+		return ""
 	}
 	return v
+}
+
+// copyAddressChar reports whether c may appear in a host or URL offered for
+// "Copy Address" when the row shows something else: ASCII letters and digits
+// and . - _ : / [ ] @ % ? = & # ~ +.
+func copyAddressChar(c rune) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+		strings.ContainsRune(".-_:/[]@%?=&#~+", c)
 }
 
 // sshCommandName starts a copied SSH command: the Drivetek Connect CLI's ssh

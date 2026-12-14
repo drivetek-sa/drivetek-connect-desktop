@@ -20,7 +20,7 @@ func TestReadConfigBytesFIFO(t *testing.T) {
 	// the open; the check on the opened file then refuses it.
 	done := make(chan error, 1)
 	go func() {
-		f, err := openConfigFile(fifo)
+		f, err := openConfigFile(fifo, true)
 		if err == nil {
 			f.Close()
 		}

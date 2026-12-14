@@ -318,12 +318,36 @@ func handleMenuOpen() {
 			return
 		}
 
+		// The account and the session the request is for. The user can
+		// switch accounts (or sign in) while it is out; its answer then
+		// belongs to the previous account and must not touch the new one.
+		var activeAccount *config.Account
+		if accountManager != nil {
+			activeAccount, _ = accountManager.ActiveAccount()
+		}
+		base, token := apiClient.Endpoint()
+		moved := func() bool {
+			b, t := apiClient.Endpoint()
+			if b != base || t != token {
+				return true
+			}
+			return activeAccount != nil && accountManager.GetActiveUserID() != activeAccount.UserID
+		}
+
 		user, err := apiClient.GetUser()
 		if err != nil {
+			if moved() {
+				publish()
+				return
+			}
 			var apiErr *api.APIError
 			if errors.As(err, &apiErr) && (apiErr.Status == 401 || apiErr.Status == 403) {
 				if apiErr.Status == 403 {
-					authManager.MarkSessionExpired()
+					if activeAccount != nil {
+						authManager.MarkSessionExpiredForAccount(activeAccount.UserID, base, token)
+					} else {
+						authManager.MarkSessionExpiredFor(base, token)
+					}
 				}
 			} else {
 				setLoggedOut(true)
@@ -335,17 +359,20 @@ func handleMenuOpen() {
 		// The server picks the user it reports. Only the active account's
 		// own user may become the current user; any other answer (or no
 		// active account) asks to sign in again instead.
-		var activeAccount *config.Account
-		if accountManager != nil {
-			activeAccount, _ = accountManager.ActiveAccount()
-		}
 		if activeAccount == nil {
 			logger.Warn("Menu: not updating the current user: no active account")
 			publish()
 			return
 		}
+		if moved() {
+			logger.Debug("Menu: the account changed while its user was fetched; ignoring the answer")
+			publish()
+			return
+		}
 		if err := auth.CheckUserMatches(user, activeAccount.UserID); err != nil {
-			authManager.MarkSessionExpired()
+			// Checks again, under the auth lock, that neither the session
+			// nor the active account has changed.
+			authManager.MarkSessionExpiredForAccount(activeAccount.UserID, base, token)
 			publish()
 			return
 		}

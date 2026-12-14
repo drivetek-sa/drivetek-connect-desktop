@@ -55,10 +55,16 @@ var ErrStalled = errors.New("download stalled")
 // file or the server's answer about it: the request couldn't be sent or its
 // answer read (*url.Error, net.Error, a body cut short), a download stalled,
 // or a deadline passed. Such a failure says nothing about the file, so it
-// doesn't count toward putting it on hold.
+// doesn't count toward putting it on hold. A redirect CheckRedirect refused
+// arrives as a *url.Error too, but it is the server's answer, not the
+// connection, so it isn't one.
 func IsNetworkError(err error) bool {
 	var urlErr *url.Error
 	var netErr net.Error
+	var redirectErr *RedirectError
+	if errors.As(err, &redirectErr) {
+		return false
+	}
 	return errors.As(err, &urlErr) || errors.As(err, &netErr) ||
 		errors.Is(err, ErrStalled) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
@@ -432,6 +438,7 @@ func SafeFileName(name string) string {
 		}
 		return r
 	}, name)
+	name = collapseSpaces(name)
 	name = strings.TrimLeft(strings.TrimSpace(name), ".")
 	// Trimmed again after the cut, which can leave a trailing dot or space
 	// (Windows drops those, so the file would get another name than shown).
@@ -450,19 +457,54 @@ func SafeFileName(name string) string {
 	return name
 }
 
-// spoofingFormatChar reports whether r is an invisible format character that
-// can disguise a name: the bidi embeddings, overrides and isolates (which can
-// show "invoice\u202Efdp.exe" as "invoiceexe.pdf"), the zero-width space and
-// the BOM. The zero-width joiner and non-joiner (emoji sequences, Persian) and
-// the LRM, RLM and ALM marks common in Arabic text are kept: they can't
-// reorder a name.
+// spoofingFormatChar reports whether r is an invisible character that can
+// disguise a name: every format character (Unicode category Cf: the bidi
+// embeddings, overrides and isolates, which can show "invoice\u202Efdp.exe"
+// as "invoiceexe.pdf", the zero-width space, word joiner, BOM, soft hyphen
+// and tag characters U+E0000-U+E007F among them) and the blank Hangul
+// fillers U+115F, U+1160, U+3164 and U+FFA0. The zero-width joiner and
+// non-joiner (emoji sequences, Persian) and the LRM, RLM and ALM marks common
+// in Arabic text are kept: they can't reorder a name.
 func spoofingFormatChar(r rune) bool {
-	switch {
-	case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069,
-		r == 0x200B, r == 0xFEFF, r == 0x2060, r == 0x180E, r == 0x00AD:
+	switch r {
+	case 0x200C, 0x200D, 0x200E, 0x200F, 0x061C:
+		return false
+	case 0x115F, 0x1160, 0x3164, 0xFFA0:
 		return true
 	}
-	return false
+	return r >= 0xE0000 && r <= 0xE007F || unicode.Is(unicode.Cf, r)
+}
+
+// collapseSpaces replaces each run of two or more whitespace characters in s
+// with one space, so a name can't push its real extension out of sight
+// ("report.pdf<many spaces>.exe").
+func collapseSpaces(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	var first rune
+	run := 0
+	flush := func() {
+		switch {
+		case run == 1:
+			b.WriteRune(first)
+		case run > 1:
+			b.WriteByte(' ')
+		}
+		run = 0
+	}
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			if run == 0 {
+				first = r
+			}
+			run++
+			continue
+		}
+		flush()
+		b.WriteRune(r)
+	}
+	flush()
+	return b.String()
 }
 
 // truncateName shortens name to at most max bytes, keeping its extension and

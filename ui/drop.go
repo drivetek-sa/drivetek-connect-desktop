@@ -38,6 +38,9 @@ import (
 const (
 	dropResourceName = "drop"
 	dropPollInterval = 3 * time.Second
+	// dropFastWaitUnder is how soon a /.wait/ answer counts as at once (see
+	// dropPause).
+	dropFastWaitUnder = time.Second
 	// dropInboxesEvery is how often the other inboxes' waiting counts are
 	// refreshed (each is one request per inbox).
 	dropInboxesEvery = 30 * time.Second
@@ -103,12 +106,24 @@ var (
 	dropWaitReady []string
 	// dropNoWaitUntil: the server had no /.wait/, so poll until then.
 	dropNoWaitUntil time.Time
-	// dropLastCollectErr is the last per-file collect error logged, so a file
-	// that keeps failing is logged once rather than every poll.
+	// dropLastCollectErr is the last per-file collect error logged at Error
+	// level, so a file that keeps failing is logged once rather than every
+	// poll.
 	dropLastCollectErr string
+	// dropCollectErrHeld is the last different collect error only logged at
+	// debug level since then, logged at Error once the quiet minute is over.
+	dropCollectErrHeld string
 	// dropSkip holds files (drop.Entry.Key) that were saved but couldn't be
-	// deleted from the server, so they aren't downloaded again every poll.
-	dropSkip = map[string]bool{}
+	// deleted from the server, so they aren't downloaded again every poll,
+	// with the order they were added in (oldest goes first when full). Files
+	// no longer listed are forgotten (dropSkipListed).
+	dropSkip     = map[string]uint64{}
+	dropSkipNext uint64
+	// dropSkipListed is the keys listed in the current round, nil until the
+	// round lists the inbox.
+	dropSkipListed map[string]bool
+	// dropFastWait is set when the last /.wait/ answered at once.
+	dropFastWait bool
 	// dropFailures puts a file that keeps failing on hold (drop.Failures),
 	// so it isn't downloaded again every round.
 	dropFailures = &drop.Failures{}
@@ -189,10 +204,12 @@ func dropPause() {
 		}
 	}()
 	c := &drop.Client{Base: base, HTTP: dropHTTP}
+	started := time.Now()
 	r, err := c.Wait(ctx, me, state, drop.WaitHold)
 	close(done)
 	kicked := ctx.Err() != nil
 	cancel()
+	elapsed := time.Since(started)
 
 	dropMu.Lock()
 	switch {
@@ -201,6 +218,18 @@ func dropPause() {
 		dropWaitReady = r.Ready
 		if dropWaitReady == nil {
 			dropWaitReady = []string{}
+		}
+		// A wait answered at once is normal now and then (the first one, or
+		// a file that was ready already), but a server that always does
+		// would drive a tight loop: after two in a row, wait out
+		// dropPollInterval.
+		fast := elapsed < dropFastWaitUnder
+		throttle := fast && dropFastWait
+		dropFastWait = fast
+		if throttle {
+			dropMu.Unlock()
+			dropSleep(dropPollInterval - elapsed)
+			return
 		}
 	case kicked:
 		dropWaitReady = nil
@@ -317,7 +346,7 @@ func dropRoundOnce() {
 		(scope != dropScope || time.Since(dropDiscovered) > dropRediscoverAfter)
 	if scope != dropScope || !enabled {
 		dropBase, dropInboxes, dropError, dropReadyInbox = "", nil, "", ""
-		dropSkip = map[string]bool{}
+		dropSkip = map[string]uint64{}
 		dropFailures.Reset()
 		dropResetHeldLocked()
 		dropScope = scope
@@ -340,7 +369,7 @@ func dropRoundOnce() {
 				if base != dropBase {
 					logger.Info("Drop: server %q", base)
 					dropInboxes, dropReadyInbox = nil, ""
-					dropSkip = map[string]bool{}
+					dropSkip = map[string]uint64{}
 					dropFailures.Reset()
 					dropResetHeldLocked()
 				}
@@ -412,10 +441,17 @@ func dropServe(base string) {
 		// so files no longer listed are forgotten.
 		held := dropFailures.Skip(e)
 		dropMu.Lock()
-		skipped := dropSkip[e.Key()]
+		if dropSkipListed == nil {
+			dropSkipListed = map[string]bool{}
+		}
+		dropSkipListed[e.Key()] = true
+		_, skipped := dropSkip[e.Key()]
 		dropMu.Unlock()
 		return skipped || held
 	}
+	dropMu.Lock()
+	dropSkipListed = nil
+	dropMu.Unlock()
 	var got []drop.Arrival
 	var err error
 	if waitReady != nil {
@@ -426,21 +462,18 @@ func dropServe(base string) {
 	}
 	// A file that keeps failing is put on hold and reported once.
 	dropReportHeld(me, dropFailures.Record(got, err))
+	dropMu.Lock()
+	dropNoteSkipsLocked(got)
+	dropMu.Unlock()
 	if len(got) > 0 {
-		dropMu.Lock()
-		for _, a := range got {
-			// Bounded like drop.Failures; past it a file is downloaded again.
-			if a.Undeleted && len(dropSkip) < drop.MaxTrackedFailures {
-				dropSkip[a.Entry.Key()] = true
-			}
-		}
-		dropMu.Unlock()
 		dropReceived(got, dir)
 	}
 	var urlErr *url.Error
 	var statusErr *drop.StatusError
 	switch {
 	case err == nil:
+		// Logs a different error held back during the quiet minute.
+		dropLogCollectErr(me, "")
 	case errors.As(err, &statusErr) && statusErr.Code == http.StatusNotFound && statusErr.URL == c.URL(me)+"/?json":
 		// The inbox itself is gone (the server was rebuilt or cleaned):
 		// create it again next round.
@@ -458,23 +491,7 @@ func dropServe(base string) {
 		// the server refused); the others are fine. Log each problem once,
 		// and new ones at most once a minute (the rest at debug level), so a
 		// server that keeps changing its files can't flood the log.
-		text := dropErrText(err)
-		now := time.Now()
-		dropMu.Lock()
-		repeat := dropLastCollectErr == text
-		quiet := now.Sub(dropLastCollectErrAt) < dropCollectErrLogEvery
-		dropLastCollectErr = text
-		if !repeat && !quiet {
-			dropLastCollectErrAt = now
-		}
-		dropMu.Unlock()
-		switch {
-		case repeat:
-		case quiet:
-			logger.Debug("Drop: collecting %s: %s", me, text)
-		default:
-			logger.Error("Drop: collecting %s: %s", me, text)
-		}
+		dropLogCollectErr(me, dropErrText(err))
 	}
 
 	if listInboxes {
@@ -530,6 +547,76 @@ func dropErrText(err error) string {
 		return fes[0].Error()
 	}
 	return fmt.Sprintf("%v (and %d more files)", fes[0], len(fes)-1)
+}
+
+// dropLogCollectErr logs a collect error (text, "" for none this round):
+// each problem once, and new ones at most once a minute (the rest at debug
+// level), so a server that keeps changing its files can't flood the log. One
+// held back is logged once the minute is over, so a new lasting error isn't
+// hidden behind the last one logged.
+func dropLogCollectErr(me, text string) {
+	errs, debug := dropCollectErrLogLines(text, time.Now())
+	for _, e := range errs {
+		logger.Error("Drop: collecting %s: %s", me, e)
+	}
+	if debug != "" {
+		logger.Debug("Drop: collecting %s: %s", me, debug)
+	}
+}
+
+// dropCollectErrLogLines decides what dropLogCollectErr logs at Error level
+// and at debug level.
+func dropCollectErrLogLines(text string, now time.Time) (errs []string, debug string) {
+	dropMu.Lock()
+	defer dropMu.Unlock()
+	quiet := now.Sub(dropLastCollectErrAt) < dropCollectErrLogEvery
+	if held := dropCollectErrHeld; held != "" && !quiet && held != text {
+		errs = append(errs, held)
+		dropLastCollectErr, dropLastCollectErrAt, dropCollectErrHeld = held, now, ""
+		quiet = true
+	}
+	if text == "" || text == dropLastCollectErr {
+		return errs, ""
+	}
+	if quiet {
+		dropCollectErrHeld = text
+		return errs, text
+	}
+	errs = append(errs, text)
+	dropLastCollectErr, dropLastCollectErrAt, dropCollectErrHeld = text, now, ""
+	return errs, ""
+}
+
+// dropNoteSkipsLocked updates dropSkip after a collect: files saved but not
+// deleted are added (the oldest goes when it holds drop.MaxTrackedFailures),
+// and, when the round listed the inbox, files no longer listed are
+// forgotten. Caller holds dropMu.
+func dropNoteSkipsLocked(got []drop.Arrival) {
+	if dropSkipListed != nil {
+		for key := range dropSkip {
+			if !dropSkipListed[key] {
+				delete(dropSkip, key)
+			}
+		}
+		dropSkipListed = nil
+	}
+	for _, a := range got {
+		key := a.Entry.Key()
+		if _, ok := dropSkip[key]; !a.Undeleted || ok {
+			continue
+		}
+		if len(dropSkip) >= drop.MaxTrackedFailures {
+			oldest, found := "", false
+			for k, seq := range dropSkip {
+				if !found || seq < dropSkip[oldest] {
+					oldest, found = k, true
+				}
+			}
+			delete(dropSkip, oldest)
+		}
+		dropSkip[key] = dropSkipNext
+		dropSkipNext++
+	}
 }
 
 // dropReportHeld logs the files Failures.Record just put on hold and shows at

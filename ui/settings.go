@@ -342,14 +342,18 @@ func applySettings(form Settings) SettingsResult {
 	invalid := func(field, message string) SettingsResult {
 		return SettingsResult{Settings: currentSettings(), Field: field, Error: message}
 	}
+	// What the server manages isn't saved (tunnelChanges), so it isn't
+	// checked either: a value the server sets must not block every save.
+	prev := currentSettings()
+	managed := func(field string) bool { return slices.Contains(prev.Managed, field) }
 	mtu, err := strconv.Atoi(mtuText)
-	if mtuText == "" || err != nil || mtu < minMTU || mtu > maxMTU {
+	if !managed("mtu") && (mtuText == "" || err != nil || mtu < minMTU || mtu > maxMTU) {
 		return invalid("mtu", fmt.Sprintf("Enter an integer between %d and %d (e.g., 1280)", minMTU, maxMTU))
 	}
-	if primaryDNS != "" && !isValidIPAddress(primaryDNS) {
+	if !managed("primaryDns") && primaryDNS != "" && !isValidIPAddress(primaryDNS) {
 		return invalid("primaryDns", "Enter an IP address for the DNS server (e.g., 1.1.1.1)")
 	}
-	if secondaryDNS != "" && !isValidIPAddress(secondaryDNS) {
+	if !managed("secondaryDns") && secondaryDNS != "" && !isValidIPAddress(secondaryDNS) {
 		return invalid("secondaryDns", "Enter an IP address for the DNS server (e.g., 1.1.1.1)")
 	}
 	dropInbox := strings.TrimSpace(form.DropInbox)
@@ -360,37 +364,58 @@ func applySettings(form Settings) SettingsResult {
 		dropInbox = ""
 	}
 
-	changes := tunnelChanges(currentSettings(), form, mtu, primaryDNS, secondaryDNS)
+	changes := tunnelChanges(prev, form, mtu, primaryDNS, secondaryDNS)
 	orgID, _ := currentOrgInfo()
 	saveToOrg := orgID != "" && configManager.GetOrgConfig(orgID).HasOwnSettings()
 
-	// Start from the current config so fields not on this form (e.g.
-	// defaultServerURL, userSettingsDisabled) are preserved.
-	cfg := configManager.GetConfigCopy()
-	if cfg == nil {
-		cfg = &config.Config{}
-	}
+	// Only what the form changes is set: setting a value the user left alone
+	// would pin it in the user file, and a later change to the machine
+	// config would no longer reach them.
 	autoConnect := form.AutoConnect
-	autoDownloadUpdates := form.AutoDownloadUpdates && autoDownloadUpdatesUnavailable() == ""
-	turnedOnAutoDownloadUpdates := autoDownloadUpdates && !configManager.GetAutoDownloadUpdates()
+	autoConnectChanged := autoConnect != configManager.GetAutoConnectAtLogin()
+	openUIAtLogin := configManager.GetOpenUIAtLogin()
+	// Open at login shows as on while connect at start is; keep it on when
+	// connect at start is turned off with it still checked.
+	openAtLoginChanged := openAtLogin != (openUIAtLogin || configManager.GetAutoConnectAtLogin()) ||
+		(!autoConnect && openAtLogin != openUIAtLogin)
+	autoDownloadUpdates := form.AutoDownloadUpdates
+	autoDownloadUpdatesChanged := autoDownloadUpdatesUnavailable() == "" && autoDownloadUpdates != configManager.GetAutoDownloadUpdates()
+	turnedOnAutoDownloadUpdates := autoDownloadUpdatesChanged && autoDownloadUpdates
 	resourcesToggled := form.ShowResources != configManager.GetShowResourcesInMenu()
 	showResources := form.ShowResources
-	cfg.ShowResourcesInMenu = &showResources
-	dropChanged := form.DropEnabled != configManager.GetDropEnabled() || dropInbox != configManager.GetDropInbox()
+	dropEnabledChanged := form.DropEnabled != configManager.GetDropEnabled()
 	dropEnabled := form.DropEnabled
-	cfg.DropEnabled = &dropEnabled
-	cfg.DropInbox = nil
-	if dropInbox != "" {
-		cfg.DropInbox = &dropInbox
-	}
-	cfg.AutoConnectAtLogin = &autoConnect
-	cfg.OpenUIAtLogin = &openAtLogin
-	cfg.AutoDownloadUpdatesEnabled = &autoDownloadUpdates
-	if !saveToOrg {
-		applyGlobalChanges(cfg, changes)
-	}
+	dropInboxChanged := dropInbox != configManager.GetDropInbox()
+	dropChanged := dropEnabledChanged || dropInboxChanged
 
-	saved := configManager.Save(cfg)
+	// Applied to the config as it is when saved, so a change made meanwhile
+	// (a tray toggle) isn't undone.
+	saved := configManager.Update(func(cfg *config.Config) {
+		if resourcesToggled {
+			cfg.ShowResourcesInMenu = &showResources
+		}
+		if dropEnabledChanged {
+			cfg.DropEnabled = &dropEnabled
+		}
+		if dropInboxChanged {
+			cfg.DropInbox = nil
+			if dropInbox != "" {
+				cfg.DropInbox = &dropInbox
+			}
+		}
+		if autoConnectChanged {
+			cfg.AutoConnectAtLogin = &autoConnect
+		}
+		if openAtLoginChanged {
+			cfg.OpenUIAtLogin = &openAtLogin
+		}
+		if autoDownloadUpdatesChanged {
+			cfg.AutoDownloadUpdatesEnabled = &autoDownloadUpdates
+		}
+		if !saveToOrg {
+			applyGlobalChanges(cfg, changes)
+		}
+	})
 	if saved && saveToOrg && !changes.IsEmpty() {
 		saved = configManager.UpdateOrgConfig(orgID, changes)
 	}

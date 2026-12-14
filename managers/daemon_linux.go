@@ -166,10 +166,12 @@ const daemonFirstByteTimeout = time.Second
 // anything: it runs on the accept loop, so a slow step here would hold up
 // every client. Any local user can connect, so the caller's UID must be
 // within its per-UID allowance, then within the global one. A UID already
-// known to have no passwd entry is refused at once; any other is looked up
-// by the request's own goroutine (handleDaemonConn), where a slow NSS lookup
-// delays only that request. Each admitted request holds a goroutine for up
-// to 10 s plus that lookup.
+// known to have no passwd entry is refused at once. Any other UID not in
+// the cache needs a lookup slot, taken here without waiting: when all
+// maxConcurrentUIDLookups are busy the connection is closed, so requests
+// waiting on a slow NSS lookup can't pile up and hold the global slots. The
+// lookup itself runs on the request's own goroutine (handleDaemonConn). Each
+// admitted request holds a goroutine for up to 10 s plus that lookup.
 func acceptDaemonConn(conn *net.UnixConn) {
 	uid, pid, err := peerCred(conn)
 	if err != nil {
@@ -181,13 +183,32 @@ func acceptDaemonConn(conn *net.UnixConn) {
 	// (100000 and up) with no passwd entry; refusing those it has asked
 	// about lately keeps its 65536 UIDs from each taking a global slot
 	// while being looked up again.
-	if known, cached := cachedUIDKnown(uid, time.Now()); cached && !known {
-		conn.Close()
-		return
+	lookup := false
+	if uid != 0 {
+		known, cached := cachedUIDKnown(uid, time.Now())
+		if cached && !known {
+			conn.Close()
+			return
+		}
+		if !cached {
+			select {
+			case uidLookupSlots <- struct{}{}:
+				lookup = true
+			default:
+				conn.Close()
+				return
+			}
+		}
+	}
+	releaseLookup := func() {
+		if lookup {
+			<-uidLookupSlots
+		}
 	}
 	daemonConnsByLock.Lock()
 	if daemonConnsByUID[uid] >= maxDaemonConnsPerUID {
 		daemonConnsByLock.Unlock()
+		releaseLookup()
 		conn.Close()
 		return
 	}
@@ -205,10 +226,11 @@ func acceptDaemonConn(conn *net.UnixConn) {
 		go func() {
 			defer func() { <-daemonConnSlots }()
 			defer releaseUID()
-			handleDaemonConn(conn, uid, pid)
+			handleDaemonConn(conn, uid, pid, lookup)
 		}()
 	default:
 		releaseUID()
+		releaseLookup()
 		conn.Close()
 	}
 }
@@ -221,7 +243,9 @@ const (
 	uidUnknownTTL = 5 * time.Second
 )
 
-// maxUIDLookups bounds the remembered lookups; the cache is emptied when full.
+// maxUIDLookups bounds the remembered lookups. When the cache is full,
+// "no such user" and expired answers go first; a known user is dropped only
+// if every entry is a fresh known one, and then only the oldest.
 const maxUIDLookups = 4096
 
 // maxConcurrentUIDLookups bounds the NSS lookups running at once, so many
@@ -263,16 +287,70 @@ func cachedUIDKnown(uid uint32, now time.Time) (known, cached bool) {
 func rememberUIDLookup(uid uint32, known bool, now time.Time) {
 	uidLookupsLock.Lock()
 	defer uidLookupsLock.Unlock()
-	if len(uidLookups) >= maxUIDLookups {
-		uidLookups = make(map[uint32]uidLookup)
+	if _, ok := uidLookups[uid]; !ok && len(uidLookups) >= maxUIDLookups {
+		evictUIDLookups(now)
 	}
 	uidLookups[uid] = uidLookup{known: known, at: now}
 }
 
-// localUIDKnown reports whether uid has a passwd entry. Only an account that
-// is definitely unknown counts as such: a failed lookup (NSS unavailable)
-// lets the caller in and is not remembered. At most maxConcurrentUIDLookups
-// lookups run at once; the rest wait their turn. Replaced in tests.
+// evictUIDLookups makes room in the full cache (uidLookupsLock held) without
+// forgetting the users who are known: unknown and expired entries go, and
+// only if none is, the oldest entry.
+func evictUIDLookups(now time.Time) {
+	for uid, l := range uidLookups {
+		if !l.known || !l.fresh(now) {
+			delete(uidLookups, uid)
+		}
+	}
+	if len(uidLookups) < maxUIDLookups {
+		return
+	}
+	var oldest uint32
+	var oldestAt time.Time
+	first := true
+	for uid, l := range uidLookups {
+		if first || l.at.Before(oldestAt) {
+			oldest, oldestAt, first = uid, l.at, false
+		}
+	}
+	delete(uidLookups, oldest)
+}
+
+// lookupUID asks NSS whether uid has a passwd entry; ok is false when the
+// lookup itself failed (NSS unavailable). Replaced in tests.
+var lookupUID = func(uid uint32) (known, ok bool) {
+	_, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
+	var unknown user.UnknownUserIdError
+	if err != nil && !errors.As(err, &unknown) {
+		logger.Error("Daemon: looking up uid %d failed: %v", uid, err)
+		return false, false
+	}
+	return err == nil, true
+}
+
+// resolveUID reports whether uid has a passwd entry, for a caller holding
+// a uidLookupSlots slot. Only an account that is definitely unknown counts
+// as such: a failed lookup lets the caller in and is not remembered.
+func resolveUID(uid uint32) bool {
+	// Another request may have looked it up meanwhile.
+	if known, cached := cachedUIDKnown(uid, time.Now()); cached {
+		return known
+	}
+	known, ok := lookupUID(uid)
+	if !ok {
+		return true
+	}
+	rememberUIDLookup(uid, known, time.Now())
+	if !known {
+		// Debug: a user namespace can bring tens of thousands of these.
+		logger.Debug("Daemon: refusing uid %d, which has no passwd entry", uid)
+	}
+	return known
+}
+
+// localUIDKnown reports whether uid has a passwd entry (see resolveUID). At
+// most maxConcurrentUIDLookups lookups run at once; here the rest wait their
+// turn (the accept path doesn't wait: acceptDaemonConn). Replaced in tests.
 var localUIDKnown = func(uid uint32) bool {
 	if uid == 0 {
 		return true
@@ -282,30 +360,22 @@ var localUIDKnown = func(uid uint32) bool {
 	}
 	uidLookupSlots <- struct{}{}
 	defer func() { <-uidLookupSlots }()
-	// Another request may have looked it up while this one waited.
-	if known, cached := cachedUIDKnown(uid, time.Now()); cached {
-		return known
-	}
-
-	_, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
-	var unknown user.UnknownUserIdError
-	if err != nil && !errors.As(err, &unknown) {
-		logger.Error("Daemon: looking up uid %d failed: %v", uid, err)
-		return true
-	}
-	known := err == nil
-	rememberUIDLookup(uid, known, time.Now())
-	if !known {
-		// Debug: a user namespace can bring tens of thousands of these.
-		logger.Debug("Daemon: refusing uid %d, which has no passwd entry", uid)
-	}
-	return known
+	return resolveUID(uid)
 }
 
-func handleDaemonConn(conn *net.UnixConn, uid uint32, pid int32) {
+// handleDaemonConn serves one request. lookup means acceptDaemonConn took a
+// uidLookupSlots slot for this UID, which is given back once it is looked up.
+func handleDaemonConn(conn *net.UnixConn, uid uint32, pid int32, lookup bool) {
 	defer conn.Close()
 	// Only real accounts are served (see acceptDaemonConn).
-	if !localUIDKnown(uid) {
+	var known bool
+	if lookup {
+		known = resolveUID(uid)
+		<-uidLookupSlots
+	} else {
+		known = localUIDKnown(uid)
+	}
+	if !known {
 		return
 	}
 	deadline := time.Now().Add(10 * time.Second)

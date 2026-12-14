@@ -234,7 +234,8 @@ func runSystemQueryOnce(timeout time.Duration) (windowsSystemQueryResult, error)
 	}
 
 	rawOutput := strings.TrimSpace(string(out))
-	logger.Debug("Fingerprint: system query raw output: %q", rawOutput)
+	// Only the length: the output holds the device's serial number.
+	logger.Debug("Fingerprint: system query returned %d bytes", len(rawOutput))
 
 	var result windowsSystemQueryResult
 	if err := json.Unmarshal([]byte(rawOutput), &result); err != nil {

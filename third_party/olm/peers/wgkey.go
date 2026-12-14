@@ -62,6 +62,17 @@ func CheckUAPIValue(v string) error {
 	return nil
 }
 
+// CheckEndpoint refuses a resolved endpoint that is not ip:port (Drivetek).
+// CheckUAPIValue lets through values such as host:99999, which WireGuard
+// refuses only part way through IpcSet, after it has added the peer and its
+// allowed IPs.
+func CheckEndpoint(v string) error {
+	if _, err := netip.ParseAddrPort(v); err != nil {
+		return fmt.Errorf("invalid endpoint %q: %w", truncateKey(v), err)
+	}
+	return nil
+}
+
 // CheckAllowedIP refuses an allowed IP that is not a CIDR prefix.
 func CheckAllowedIP(v string) error {
 	if _, err := netip.ParsePrefix(v); err != nil {

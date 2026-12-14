@@ -11,9 +11,17 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// The manager's pipes are under ProtectedPrefix\Administrators: only SYSTEM
+// and administrators can create a pipe there, so a user can't create one of
+// these names before the service does and answer the UI's requests.
 const (
-	uiLaunchPipePath = `\\.\pipe\drivetek-connect-manager-ui-launch`
-	uiActionPipePath = `\\.\pipe\drivetek-connect-manager-ui-action`
+	uiLaunchPipePath = `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\manager-ui-launch`
+	uiActionPipePath = `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\manager-ui-action`
+
+	// managerPipeSDDL is the manager pipes' DACL: SYSTEM and Administrators
+	// full control, Everyone read and write, so no one else may change the
+	// pipe's permissions or owner.
+	managerPipeSDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;WD)"
 )
 
 // currentSessionID returns the Windows session of this process, or 0 if unknown.

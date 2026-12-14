@@ -70,10 +70,15 @@ func runMsi(msi *tempFile, userToken uintptr, silent bool) error {
 	logger.Debug("Updater: MSI directory: %s", filepath.Dir(msiPath))
 	logger.Debug("Updater: MSI filename: %s", filepath.Base(msiPath))
 
+	env, err := MsiexecEnv(filepath.Dir(msiPath))
+	if err != nil {
+		return err
+	}
 	attr := &os.ProcAttr{
 		Sys: &syscall.SysProcAttr{
 			Token: syscall.Token(userToken),
 		},
+		Env:   env,
 		Files: []*os.File{devNull, devNull, devNull},
 		Dir:   filepath.Dir(msiPath),
 	}
@@ -106,6 +111,48 @@ func runMsi(msi *tempFile, userToken uintptr, silent bool) error {
 	}
 	logger.Debug("Updater: MSI installation completed successfully")
 	return nil
+}
+
+// msiexecEnvFromService lists the variables MsiexecEnv copies from the
+// service's own environment, which SYSTEM's machine-wide settings make.
+var msiexecEnvFromService = []string{
+	"SystemDrive", "ProgramData", "ALLUSERSPROFILE",
+	"ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
+	"CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432",
+	"PROCESSOR_ARCHITECTURE", "OS", "PATHEXT",
+}
+
+// MsiexecEnv returns the environment for an msiexec the manager service
+// starts with an administrator's token. Left to Go, a process started with a
+// token gets that user's environment (CreateEnvironmentBlock), which takes
+// variables from their HKCU\Environment, so whoever controls the account
+// unelevated could point PATH, TEMP or ComSpec of an elevated installer at
+// their own files. Instead the system values come from the service's own
+// environment (SYSTEM's), the Windows folders from the system, PATH and
+// ComSpec are System32's, and TEMP and TMP are tempDir.
+func MsiexecEnv(tempDir string) ([]string, error) {
+	system32, err := windows.GetSystemDirectory()
+	if err != nil {
+		return nil, fmt.Errorf("finding the System32 folder: %w", err)
+	}
+	windir, err := windows.GetSystemWindowsDirectory()
+	if err != nil {
+		return nil, fmt.Errorf("finding the Windows folder: %w", err)
+	}
+	env := []string{
+		"SystemRoot=" + windir,
+		"windir=" + windir,
+		"ComSpec=" + filepath.Join(system32, "cmd.exe"),
+		"PATH=" + system32 + ";" + filepath.Join(system32, "Wbem"),
+		"TEMP=" + tempDir,
+		"TMP=" + tempDir,
+	}
+	for _, name := range msiexecEnvFromService {
+		if v := os.Getenv(name); v != "" {
+			env = append(env, name+"="+v)
+		}
+	}
+	return env, nil
 }
 
 // runMsiInSession installs the MSI as SYSTEM, showing basic progress without a cancel

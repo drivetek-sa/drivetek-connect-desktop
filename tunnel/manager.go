@@ -226,7 +226,11 @@ func (tm *Manager) buildConfig() (Config, error) {
 		return Config{}, fmt.Errorf("no organization selected")
 	}
 
-	userId := tm.authManager.CurrentUser().UserId
+	currentUser := tm.authManager.CurrentUser()
+	if currentUser == nil {
+		return Config{}, fmt.Errorf("not signed in")
+	}
+	userId := currentUser.UserId
 	// Only credentials the account's own server issued (see
 	// secrets.GetOlmCredentialsFor).
 	olmId, olmSecret, found := tm.secretManager.GetOlmCredentialsFor(userId, activeAccount.Hostname)

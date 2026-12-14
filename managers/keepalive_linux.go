@@ -543,12 +543,19 @@ func userTunnels(uid uint32) (mine, other bool) {
 		}
 	}
 	activeTunnelsLock.RUnlock()
+	key := strconv.FormatUint(uint64(uid), 10)
 	for _, name := range names {
 		owner, ok := owners[name]
+		ownerKey := strconv.FormatUint(uint64(owner), 10)
+		if !ok {
+			// Not started over IPC: judged by the owner in its config, as
+			// tunnelHeldByOther does.
+			ownerKey = runningTunnelOwner(name)
+		}
 		switch {
-		case ok && owner == uid:
+		case ownerKey == key:
 			mine = true
-		case ok && !tunnelOwnerSignedIn(strconv.FormatUint(uint64(owner), 10)):
+		case ownerKey != "" && !tunnelOwnerSignedIn(ownerKey):
 			// Its owner signed out: free.
 		default:
 			other = true

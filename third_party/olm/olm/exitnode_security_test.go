@@ -67,6 +67,16 @@ func TestConnectExitNodeKeepsOldOnBadNew(t *testing.T) {
 	if o.exitNode != old {
 		t.Error("the current exit node was removed before the new one was checked")
 	}
+
+	// Drivetek: a port out of range passes the value check but failed IpcSet
+	// half way, after the old exit node was removed.
+	err = o.connectExitNode(ExitNodeConfig{Connect: true, PublicKey: testExitNodeKey, Endpoint: "192.0.2.2:99999", ServerIP: "100.89.0.1", TunnelIP: "100.89.0.8"})
+	if err == nil {
+		t.Fatal("endpoint with port 99999 accepted")
+	}
+	if o.exitNode != old {
+		t.Error("the current exit node was removed for an endpoint with a bad port")
+	}
 }
 
 func TestCheckExitNodeAddrs(t *testing.T) {

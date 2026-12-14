@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -401,61 +403,54 @@ func pollOutcome(message string, seenPending bool) devicePollOutcome {
 // If account is provided, it will use that account's stored org ID.
 // Otherwise, it will use the active account's stored org ID.
 func (am *AuthManager) ensureOrgIsSelected(account *config.Account) string {
-	var selectedOrgID string
-
 	am.mu.RLock()
 	userID := am.currentUser.UserId
 	am.mu.RUnlock()
 
-	orgsResponse, err := am.apiClient.ListUserOrgs(userID)
-	if err != nil {
-		// Non-fatal error, continue without org
-		logger.Error("Failed to load organizations: %v", err)
-		am.mu.Lock()
-		am.organizations = []api.Org{}
-		am.mu.Unlock()
-	} else {
-		am.mu.Lock()
-		am.organizations = orgsResponse.Orgs
-		am.mu.Unlock()
-
-		// Restore last selected org from config,
-		// or auto-select a random one.
-		var accountToUse *config.Account
-		if account != nil {
-			// Use the provided account (e.g., when switching accounts)
-			accountToUse = account
-		} else {
-			// Fall back to active account (e.g., during initial login)
-			if activeAccount, _ := am.accountManager.ActiveAccount(); activeAccount != nil {
-				accountToUse = activeAccount
-			}
-		}
-
-		if accountToUse != nil && accountToUse.OrgID != "" {
-			// Try to restore the last selected org for this account
-			for _, org := range orgsResponse.Orgs {
-				if org.Id == accountToUse.OrgID {
-					am.mu.Lock()
-					am.currentOrg = &org
-					selectedOrgID = am.currentOrg.Id
-					am.mu.Unlock()
-					break
-				}
-			}
-		}
-
-		// If no org was selected (either no stored org ID or stored org no longer exists),
-		// auto-select the first available org
-		if selectedOrgID == "" && len(orgsResponse.Orgs) > 0 {
-			am.mu.Lock()
-			am.currentOrg = &orgsResponse.Orgs[0]
-			selectedOrgID = am.currentOrg.Id
-			am.mu.Unlock()
-		}
+	if account == nil {
+		// Fall back to the active account.
+		account, _ = am.accountManager.ActiveAccount()
 	}
 
-	return selectedOrgID
+	orgs, org, err := selectOrg(am.apiClient, userID, account)
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if err != nil {
+		// Non-fatal error, continue without org
+		am.organizations = []api.Org{}
+		return ""
+	}
+	am.organizations = orgs
+	if org == nil {
+		return ""
+	}
+	am.currentOrg = org
+	return org.Id
+}
+
+// selectOrg lists userID's organizations with client and picks account's
+// stored one, or the first when it has none or it is gone (nil when there are
+// no organizations). It changes no state.
+func selectOrg(client *api.APIClient, userID string, account *config.Account) ([]api.Org, *api.Org, error) {
+	orgsResponse, err := client.ListUserOrgs(userID)
+	if err != nil {
+		logger.Error("Failed to load organizations: %v", err)
+		return nil, nil, err
+	}
+	orgs := orgsResponse.Orgs
+	if account != nil && account.OrgID != "" {
+		for i := range orgs {
+			if orgs[i].Id == account.OrgID {
+				org := orgs[i]
+				return orgs, &org, nil
+			}
+		}
+	}
+	if len(orgs) > 0 {
+		org := orgs[0]
+		return orgs, &org, nil
+	}
+	return orgs, nil, nil
 }
 
 // handleSuccessfulAuth handles successful authentication
@@ -467,9 +462,10 @@ func (am *AuthManager) handleSuccessfulAuth(user *api.User, hostname string, tok
 	if userID == "" {
 		return errors.New("the server did not report a user ID")
 	}
-	if existing, exists := am.accountManager.Account(userID); exists && !sameServerOrHTTPSUpgrade(existing.Hostname, hostname) {
-		logger.Warn("Auth: refusing sign-in: %s reported user ID %s, which belongs to the account on %s", hostname, userID, existing.Hostname)
-		return fmt.Errorf("this server reported the same account ID as your account on %s; sign out of that account first", existing.Hostname)
+	existingAccount, existed := am.accountManager.Account(userID)
+	if existed && !sameServerOrHTTPSUpgrade(existingAccount.Hostname, hostname) {
+		logger.Warn("Auth: refusing sign-in: %s reported user ID %s, which belongs to the account on %s", hostname, userID, existingAccount.Hostname)
+		return fmt.Errorf("this server reported the same account ID as your account on %s; sign out of that account first", existingAccount.Hostname)
 	}
 
 	// Ensure userId is set (map from Id if needed)
@@ -484,17 +480,31 @@ func (am *AuthManager) handleSuccessfulAuth(user *api.User, hostname string, tok
 		return fmt.Errorf("failed to save session token")
 	}
 
-	am.apiClient.SetEndpoint(hostname, token)
-
-	am.UpdateCurrentUser(user)
-
-	// Check if account already exists to use its stored org ID
-	var existingAccount *config.Account
-	if existingAcc, exists := am.accountManager.Account(user.UserId); exists {
-		existingAccount = &existingAcc
+	// Credentials with no server recorded under a user ID that had no
+	// account belong to an account signed out before 1.7, not necessarily
+	// on this server: this one may only be reporting the same user ID.
+	if !existed && am.secretManager.DeleteUnboundOlmCredentials(user.UserId, hostname) {
+		logger.Info("Auth: deleted OLM credentials of a signed-out account with no server recorded (userId=%s)", user.UserId)
 	}
 
-	selectedOrgID := am.ensureOrgIsSelected(existingAccount)
+	// The new account's organizations come from a client of its own. The
+	// main client moves only below, together with the active account, so
+	// nothing sees the new session under the previous account (a check of
+	// the previous account's user would expire the new session).
+	client := api.NewAPIClient(hostname, token)
+	client.SetSessionCookieName(am.configManager.GetSessionCookieName())
+	var prev *config.Account
+	if existed {
+		prev = &existingAccount
+	}
+	orgs, org, orgErr := selectOrg(client, user.UserId, prev)
+	selectedOrgID := ""
+	if org != nil {
+		selectedOrgID = org.Id
+	} else if orgErr != nil && prev != nil {
+		// Keep the stored organization until the server can list them.
+		selectedOrgID = prev.OrgID
+	}
 
 	var username string
 	if user.Username != nil {
@@ -512,13 +522,25 @@ func (am *AuthManager) handleSuccessfulAuth(user *api.User, hostname string, tok
 		OrgID:    selectedOrgID,
 		Username: username,
 		Name:     name,
-		Hostname: am.apiClient.CurrentBaseURL(),
+		Hostname: client.CurrentBaseURL(),
 	}
 
-	_ = am.accountManager.AddAccount(newAccount)
-	_ = am.accountManager.SetActiveUser(user.UserId)
-
+	// Move the client, the active account and the per-session state in one
+	// step under am.mu, which MarkSessionExpiredFor and
+	// MarkSessionExpiredForAccount take to check the session is current.
 	am.mu.Lock()
+	_ = am.accountManager.AddAccount(newAccount)
+	am.apiClient.SetEndpoint(hostname, token)
+	_ = am.accountManager.SetActiveUser(user.UserId)
+	am.currentUser = user
+	if orgErr != nil {
+		am.organizations = []api.Org{}
+		am.currentOrg = nil
+		am.restoreCachedOrganizationLocked(&newAccount)
+	} else {
+		am.organizations = orgs
+		am.currentOrg = org
+	}
 	am.isAuthenticated = true
 	am.sessionExpired = false
 	am.startDeviceAuthImmediately = false
@@ -590,6 +612,30 @@ func (am *AuthManager) MarkSessionExpiredFor(baseURL, sessionToken string) {
 		return
 	}
 	am.markSessionExpiredLocked()
+}
+
+// MarkSessionExpiredForAccount is MarkSessionExpiredFor for a request made
+// for the account userID: it also does nothing once another account is
+// active. Sign-in and account switches move the client and the active
+// account together under am.mu, so a check of one account's user can't
+// expire the session of the account taking its place.
+func (am *AuthManager) MarkSessionExpiredForAccount(userID, baseURL, sessionToken string) {
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if !am.isCurrentLocked(userID, baseURL, sessionToken) {
+		logger.Debug("Auth: ignoring a refused session of an account that is no longer current (userId=%s)", userID)
+		return
+	}
+	am.markSessionExpiredLocked()
+}
+
+// isCurrentLocked reports whether userID is the active account and the API
+// client still uses baseURL with sessionToken. Caller must hold am.mu.
+func (am *AuthManager) isCurrentLocked(userID, baseURL, sessionToken string) bool {
+	if curBase, curToken := am.apiClient.Endpoint(); curBase != baseURL || curToken != sessionToken {
+		return false
+	}
+	return am.accountManager.GetActiveUserID() == userID
 }
 
 func (am *AuthManager) markSessionExpiredLocked() {
@@ -785,15 +831,55 @@ func (am *AuthManager) GetOlmId() (string, bool) {
 // account a user ID could have is the one saved, so those credentials are its
 // own. Credentials whose account was signed out stay unbound and are only
 // trusted for the built-in server (secrets.OlmHostMatches).
+//
+// It runs once, as a migration recorded by legacyOlmMigrationMarker: only
+// the accounts saved when it first runs are known to own those credentials.
+// Run again, it would bind a signed-out account's credentials to whatever
+// server later signed in under the same user ID.
 func (am *AuthManager) bindLegacyOlmCredentials() {
+	marker := legacyOlmMigrationMarker()
+	if marker == "" {
+		return
+	}
+	if _, err := os.Lstat(marker); err == nil {
+		return
+	}
+	done := true
 	for userID, acc := range am.accountManager.AccountsSnapshot() {
 		if acc.Hostname == "" {
 			continue
 		}
-		if am.secretManager.BindLegacyOlmHost(userID, acc.Hostname) {
+		bound, err := am.secretManager.BindLegacyOlmHost(userID, acc.Hostname)
+		if err != nil {
+			// Try again at the next start.
+			logger.Warn("Auth: could not record the server of saved OLM credentials (userId=%s): %v", userID, err)
+			done = false
+			continue
+		}
+		if bound {
 			logger.Info("Auth: recorded the server of saved OLM credentials (userId=%s)", userID)
 		}
 	}
+	if !done {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		logger.Warn("Auth: could not record the OLM credentials migration: %v", err)
+		return
+	}
+	if err := os.WriteFile(marker, []byte("1\n"), 0o600); err != nil {
+		logger.Warn("Auth: could not record the OLM credentials migration: %v", err)
+	}
+}
+
+// legacyOlmMigrationMarker is the file whose presence records that
+// bindLegacyOlmCredentials has run for this OS user.
+var legacyOlmMigrationMarker = func() string {
+	dir := config.UserDataDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "olm-host-migrated")
 }
 
 // accountHost returns the server of the saved account userId, or the API
@@ -1002,12 +1088,16 @@ func (am *AuthManager) SwitchAccount(userID string) error {
 		return errors.New("session token does not exist for this user")
 	}
 
-	// Step 1: Switch locally first (optimistic switch)
-	_ = am.accountManager.SetActiveUser(userID)
+	// Step 1: Switch locally first (optimistic switch). The client moves
+	// first, and with the active account and the per-session state in one
+	// step under am.mu (see MarkSessionExpiredForAccount), so nothing sees
+	// this account with the previous account's session.
+	am.mu.Lock()
 	am.apiClient.SetEndpoint(accountToSwitchTo.Hostname, token)
+	_ = am.accountManager.SetActiveUser(userID)
+	baseURL, sessionToken := am.apiClient.Endpoint()
 
 	// Step 2: Clear user data and per-session state immediately
-	am.mu.Lock()
 	am.currentUser = nil
 	am.currentOrg = nil
 	am.organizations = []api.Org{}
@@ -1037,12 +1127,15 @@ func (am *AuthManager) SwitchAccount(userID string) error {
 	if err != nil {
 		var apiErr *api.APIError
 		if errors.As(err, &apiErr) && (apiErr.Status == 401 || apiErr.Status == 403) {
-			am.MarkSessionExpired()
+			am.MarkSessionExpiredForAccount(userID, baseURL, sessionToken)
 		} else {
 			am.mu.Lock()
-			msg := err.Error()
-			am.errorMessage = &msg
-			am.restoreCachedOrganizationLocked(&accountToSwitchTo)
+			// Only while this account is still the one switched to.
+			if am.isCurrentLocked(userID, baseURL, sessionToken) {
+				msg := err.Error()
+				am.errorMessage = &msg
+				am.restoreCachedOrganizationLocked(&accountToSwitchTo)
+			}
 			am.mu.Unlock()
 		}
 		logger.Error("Failed to fetch user after account switch: %v", err)
@@ -1050,11 +1143,15 @@ func (am *AuthManager) SwitchAccount(userID string) error {
 	}
 	// The server must report the account being switched to, or its answer
 	// (and its orgs) would show under this account: ask to sign in again.
+	// Not when the user has moved on to another account (or signed in)
+	// since: the answer is then about an account no longer current.
 	if err := CheckUserMatches(user, userID); err != nil {
-		am.MarkSessionExpired()
 		am.mu.Lock()
-		msg := err.Error()
-		am.errorMessage = &msg
+		if am.isCurrentLocked(userID, baseURL, sessionToken) {
+			am.markSessionExpiredLocked()
+			msg := err.Error()
+			am.errorMessage = &msg
+		}
 		am.mu.Unlock()
 		return err
 	}

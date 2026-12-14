@@ -996,6 +996,11 @@ func (pm *PeerManager) AddPeer(siteConfig SiteConfig) error {
 			return fmt.Errorf("refusing site %d: %w", siteConfig.SiteId, err)
 		}
 	}
+	// Drivetek: and its allowed IPs, before any is claimed (see
+	// checkSiteAllowedIPs).
+	if err := checkSiteAllowedIPs(siteConfig); err != nil {
+		return fmt.Errorf("refusing site %d: %w", siteConfig.SiteId, err)
+	}
 
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
@@ -1242,6 +1247,10 @@ func (pm *PeerManager) UpdatePeer(siteConfig SiteConfig) error {
 		if err := ValidateKey(siteConfig.PublicKey); err != nil {
 			return fmt.Errorf("refusing update for site %d: %w", siteConfig.SiteId, err)
 		}
+	}
+	// Drivetek: see AddPeer.
+	if err := checkSiteAllowedIPs(siteConfig); err != nil {
+		return fmt.Errorf("refusing update for site %d: %w", siteConfig.SiteId, err)
 	}
 
 	pm.mu.Lock()
@@ -1499,10 +1508,33 @@ func (pm *PeerManager) getOwnedAllowedIPs(siteId int) []string {
 	return owned
 }
 
+// checkSiteAllowedIPs refuses a site whose remote subnets or alias
+// addresses don't make valid allowed IPs (Drivetek). ConfigurePeer refused
+// such a site anyway, but only after AddPeer and UpdatePeer had claimed and
+// recorded every allowed IP, which then stayed claimed with no peer using it.
+func checkSiteAllowedIPs(siteConfig SiteConfig) error {
+	for _, subnet := range siteConfig.RemoteSubnets {
+		if err := CheckAllowedIP(subnet); err != nil {
+			return err
+		}
+	}
+	for _, alias := range siteConfig.Aliases {
+		if err := CheckAllowedIP(alias.AliasAddress + "/32"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // addAllowedIp adds an IP (subnet) to the allowed IPs list of a peer
 // and updates WireGuard configuration if this peer owns the IP.
 // Must be called with lock held.
 func (pm *PeerManager) addAllowedIp(siteId int, ip string) error {
+	// Drivetek: before claiming and recording it; AddAllowedIP refused a bad
+	// one only after that, leaving the claim behind.
+	if err := CheckAllowedIP(ip); err != nil {
+		return err
+	}
 	peer, exists := pm.peers[siteId]
 	if !exists {
 		return fmt.Errorf("peer with site ID %d not found", siteId)
@@ -1607,6 +1639,11 @@ func (pm *PeerManager) AddRemoteSubnet(siteId int, cidr string) error {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 
+	// Drivetek: before it is recorded in RemoteSubnets (see addAllowedIp).
+	if err := CheckAllowedIP(cidr); err != nil {
+		return err
+	}
+
 	peer, exists := pm.peers[siteId]
 	if !exists {
 		return fmt.Errorf("peer with site ID %d not found", siteId)
@@ -1700,6 +1737,11 @@ func (pm *PeerManager) RemoveRemoteSubnet(siteId int, ip string) error {
 func (pm *PeerManager) AddAlias(siteId int, alias Alias) error {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
+
+	// Drivetek: before the alias is recorded (see addAllowedIp).
+	if err := CheckAllowedIP(alias.AliasAddress + "/32"); err != nil {
+		return err
+	}
 
 	peer, exists := pm.peers[siteId]
 	if !exists {

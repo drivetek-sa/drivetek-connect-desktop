@@ -102,6 +102,11 @@ type DNSProxy struct {
 	// tunnelIP. Nil or invalid when none.
 	exitNodeSource atomic.Pointer[netip.Addr]
 
+	// forwardGuard is whether Start added the nftables table that drops
+	// forwarded packets to proxyIP (Drivetek; Linux, see
+	// forward_guard_linux.go), so Stop removes it.
+	forwardGuard bool
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -302,6 +307,9 @@ func (p *DNSProxy) Start() error {
 	// would route them straight back into the tunnel and the upstream rule.
 	p.middleDevice.AddDirectedRule(p.proxyIP, device.RuleUpstream, p.handlePacket)
 	p.middleDevice.AddDirectedRule(p.proxyIP, device.RuleDownstream, dropPacket)
+	// Drivetek: and forwarded LAN packets, which a MASQUERADE out of the
+	// tunnel would give the tunnel IP that fromThisHost accepts.
+	p.forwardGuard = installForwardGuard(p.proxyIP)
 
 	// Start DNS listeners
 	p.wg.Add(3)
@@ -328,6 +336,10 @@ func (p *DNSProxy) Stop() {
 		}
 	}
 	p.cancel()
+	if p.forwardGuard {
+		removeForwardGuard() // Drivetek: see Start
+		p.forwardGuard = false
+	}
 
 	// Flush any pending query log entries while the websocket is still up.
 	p.SetQueryLogSender(nil)

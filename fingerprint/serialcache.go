@@ -59,7 +59,15 @@ func saveCachedSerial(serial string) {
 		return
 	}
 
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	// The raw serial is kept from other local users: only the owner (the
+	// root/SYSTEM manager or the user it belongs to) may read it. WriteFile
+	// keeps an existing file's mode, so a cache written 0644 by an older
+	// version is tightened too.
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		logger.Debug("Fingerprint: failed to write serial cache: %v", err)
+		return
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		logger.Debug("Fingerprint: failed to restrict the serial cache: %v", err)
 	}
 }

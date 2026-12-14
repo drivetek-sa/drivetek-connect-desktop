@@ -162,16 +162,30 @@ func autoDownloadUpdatesEnabled() {
 	}()
 }
 
-// takeStagedUpdate reports whether an update is staged, handing it to the
+// takeStagedUpdate returns the staged update, or nil, handing it to the
 // caller to install. The check and the take are one locked step, so a
 // standard user's Update can't pass a check and then install an update that
 // another caller took (or one that was never staged).
-func takeStagedUpdate() bool {
+func takeStagedUpdate() *updater.StagedUpdate {
 	updateLock.Lock()
 	defer updateLock.Unlock()
-	staged := stagedUpdate != nil
+	staged := stagedUpdate
 	stagedUpdate = nil
 	return staged
+}
+
+// putBackStagedUpdate returns an update taken by takeStagedUpdate whose
+// install never started (the updater refused it), so it is still installed
+// later. A newer one staged meanwhile is kept instead.
+func putBackStagedUpdate(staged *updater.StagedUpdate) {
+	if staged == nil {
+		return
+	}
+	updateLock.Lock()
+	defer updateLock.Unlock()
+	if stagedUpdate == nil && !installingStagedUpdate {
+		stagedUpdate = staged
+	}
 }
 
 // installStagedUpdate installs the staged update, if one is waiting and the user in

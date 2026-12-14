@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/fosrl/newt/logger"
@@ -19,6 +21,17 @@ type tunnelService struct {
 	configJSON string
 
 	olm *olmpkg.Olm
+}
+
+// BlockPageDir is where tunnels keep the DNS block page CA, or "" for olm's
+// default (Linux, /var/lib/olm/blockpage, which only root can write). On
+// Windows it is inside the data folder the manager service locks (see
+// buildTunnel).
+func BlockPageDir() string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	return filepath.Join(configpkg.GetProgramDataDir(), "blockpage", "ca")
 }
 
 // buildTunnel builds the tunnel
@@ -51,6 +64,16 @@ func (s *tunnelService) buildTunnel(config Config) error {
 		OnTerminated: func() {
 			logger.Info("Tunnel: OLM terminated")
 		},
+	}
+
+	// Windows: keep the DNS block page CA, which olm adds to the machine's
+	// trusted roots, in %ProgramData%\DrivetekConnect\blockpage\ca. olm's
+	// default, %ProgramData%\olm\blockpage, is in a tree where users can
+	// create and rename entries; the manager service creates blockpage
+	// (config.SecureSystemDirs) where only SYSTEM and Administrators can.
+	// Linux keeps olm's default.
+	if dir := BlockPageDir(); dir != "" {
+		olmInitConfig.BlockPageDir = dir
 	}
 
 	// Initialize OLM with context and GlobalConfig

@@ -14,8 +14,9 @@ const (
 	// more try.
 	DefaultFailureHold = 30 * time.Minute
 	// MaxTrackedFailures bounds how many files Failures remembers. Past it,
-	// further failing files aren't counted (they're tried every round), so a
-	// server listing a huge number of failing files can't grow the memory.
+	// the file that first failed longest ago (in an earlier round) is
+	// forgotten to make room, so a server listing a huge number of failing
+	// files can't grow the memory, and new failures still count.
 	MaxTrackedFailures = 1024
 )
 
@@ -30,7 +31,8 @@ const (
 // Only files in the server's current listing are remembered: Collect calls
 // skip for every listed file, so Skip notes which files are listed, and
 // Record then forgets the others. A file whose size or mtime changed is a new
-// key, and the old one goes. At most MaxTrackedFailures files are remembered.
+// key, and the old one goes. At most MaxTrackedFailures files are remembered;
+// past that the oldest is forgotten.
 type Failures struct {
 	Max  int
 	Hold time.Duration
@@ -40,6 +42,10 @@ type Failures struct {
 	mu    sync.Mutex
 	count map[string]int
 	until map[string]time.Time
+	// order is when each counted key was first counted (a sequence number,
+	// next is the next one), for evicting the oldest.
+	order map[string]uint64
+	next  uint64
 	// listed holds the keys Skip saw since the last Record; nil when no
 	// listing was seen, which keeps everything.
 	listed map[string]bool
@@ -90,12 +96,12 @@ func (f *Failures) Record(got []Arrival, err error) []*FileError {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.count == nil {
-		f.count, f.until = map[string]int{}, map[string]time.Time{}
+		f.count, f.until, f.order = map[string]int{}, map[string]time.Time{}, map[string]uint64{}
 	}
 	if f.listed != nil {
 		for key := range f.count {
 			if !f.listed[key] {
-				delete(f.count, key)
+				f.forgetLocked(key)
 			}
 		}
 		for key := range f.until {
@@ -107,18 +113,26 @@ func (f *Failures) Record(got []Arrival, err error) []*FileError {
 	}
 	for _, a := range got {
 		if !a.Undeleted {
-			delete(f.count, a.Entry.Key())
-			delete(f.until, a.Entry.Key())
+			f.forgetLocked(a.Entry.Key())
 		}
 	}
 	var held []*FileError
+	// Keys first counted in this Record aren't evicted to make room for
+	// others in it: past MaxTrackedFailures new ones a round, the rest
+	// aren't counted this time.
+	added := map[string]bool{}
 	for _, fe := range FileErrors(err) {
 		if errors.Is(fe.Err, ErrNotDeleted) || errors.Is(fe.Err, context.Canceled) || IsNetworkError(fe.Err) {
 			continue
 		}
 		key := fe.Entry.Key()
-		if _, known := f.count[key]; !known && len(f.count) >= MaxTrackedFailures {
-			continue
+		if _, known := f.count[key]; !known {
+			if len(f.count) >= MaxTrackedFailures && !f.evictOldestLocked(added) {
+				continue
+			}
+			added[key] = true
+			f.order[key] = f.next
+			f.next++
 		}
 		n := f.count[key] + 1
 		if errors.Is(fe.Err, ErrTooLarge) && n < f.max() {
@@ -135,9 +149,31 @@ func (f *Failures) Record(got []Arrival, err error) []*FileError {
 	return held
 }
 
+// forgetLocked forgets key. Caller holds f.mu.
+func (f *Failures) forgetLocked(key string) {
+	delete(f.count, key)
+	delete(f.until, key)
+	delete(f.order, key)
+}
+
+// evictOldestLocked forgets the key first counted longest ago, other than
+// those in keep, and reports whether there was one. Caller holds f.mu.
+func (f *Failures) evictOldestLocked(keep map[string]bool) bool {
+	oldest, found := "", false
+	for key, seq := range f.order {
+		if !keep[key] && (!found || seq < f.order[oldest]) {
+			oldest, found = key, true
+		}
+	}
+	if found {
+		f.forgetLocked(oldest)
+	}
+	return found
+}
+
 // Reset forgets every count, e.g. when the server changes.
 func (f *Failures) Reset() {
 	f.mu.Lock()
-	f.count, f.until, f.listed = nil, nil, nil
+	f.count, f.until, f.order, f.listed = nil, nil, nil, nil
 	f.mu.Unlock()
 }

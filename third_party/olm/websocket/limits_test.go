@@ -132,12 +132,12 @@ func TestMessageDataLimits(t *testing.T) {
 	}
 }
 
-// Drivetek: the whole site and peer set may use the full message limit, so a
-// big org's connect or sync isn't dropped.
+// Drivetek: the whole site and peer set gets a larger limit than other
+// messages, so a big org's connect or sync isn't dropped.
 func TestFullSetMessagesKeepMessageLimit(t *testing.T) {
 	for _, typ := range []string{"olm/wg/connect", "olm/sync"} {
-		if got := maxDataSize(typ); got != maxMessageSize {
-			t.Errorf("%s limit %d, want %d", typ, got, maxMessageSize)
+		if got := maxDataSize(typ); got != maxFullSetDataSize || got <= defaultMaxDataSize {
+			t.Errorf("%s limit %d, want %d", typ, got, maxFullSetDataSize)
 		}
 	}
 	if got := maxDataSize("olm/wg/peer/add"); got != defaultMaxDataSize {

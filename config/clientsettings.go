@@ -1,5 +1,7 @@
 package config
 
+import "net"
+
 // ClientSettings is the server's GET /org/:orgId/my-client-settings response. A
 // nil/empty field isn't managed by the server.
 type ClientSettings struct {
@@ -27,7 +29,25 @@ func (s *ClientSettings) LockedExitNode() int {
 // ManagesUpstreamDNS reports whether the server sets either upstream
 // DNS server. They are managed together, since they form one list.
 func (s *ClientSettings) ManagesUpstreamDNS() bool {
-	return s != nil && (s.PrimaryDNS != "" || s.SecondaryDNS != "")
+	primary, secondary := s.UpstreamDNS()
+	return primary != "" || secondary != ""
+}
+
+// UpstreamDNS returns the upstream DNS servers the server sets, each "" when
+// it sets none. A value that isn't an IP address is ignored, like an MTU out
+// of range: it can't be used, and the user couldn't save their Settings
+// while the form showed it.
+func (s *ClientSettings) UpstreamDNS() (primary, secondary string) {
+	if s == nil {
+		return "", ""
+	}
+	ip := func(v string) string {
+		if net.ParseIP(v) == nil {
+			return ""
+		}
+		return v
+	}
+	return ip(s.PrimaryDNS), ip(s.SecondaryDNS)
 }
 
 // OrgConfig is the "orgs" section of drivetek-connect.json: the settings of Config that
@@ -165,8 +185,7 @@ func (cm *ConfigManager) EffectiveSettings(orgID string, server *ClientSettings)
 		settings.DNSTunnel = *server.TunnelDNS
 	}
 	if server.ManagesUpstreamDNS() {
-		settings.PrimaryDNS = server.PrimaryDNS
-		settings.SecondaryDNS = server.SecondaryDNS
+		settings.PrimaryDNS, settings.SecondaryDNS = server.UpstreamDNS()
 	}
 	if len(server.MatchDomains) > 0 {
 		settings.MatchDomains = server.MatchDomains

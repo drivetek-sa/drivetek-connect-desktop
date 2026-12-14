@@ -10,13 +10,16 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// OLMSocketPath is the named pipe OLM serves its API on.
-const OLMSocketPath = `\\.\pipe\drivetek-connect-olm`
+// OLMSocketPath is the named pipe OLM serves its API on. It is under
+// ProtectedPrefix\Administrators, where only SYSTEM and administrators can
+// create pipes, so no user can create it before the tunnel starts. It starts
+// with `\\`, so olm uses it as it is.
+const OLMSocketPath = `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\olm`
 
 // dialOLM connects to the tunnel's API pipe and makes sure the tunnel
-// service (SYSTEM) serves it. Any user can create a pipe under this name
-// before the tunnel starts; the UI would then send that user its requests
-// and show what they answer.
+// service (SYSTEM) serves it. The protected name already keeps users from
+// creating it; this also refuses a pipe an administrator's process (not the
+// tunnel service) created, whose answers the UI would otherwise show.
 func dialOLM(ctx context.Context) (net.Conn, error) {
 	conn, err := winio.DialPipeContext(ctx, OLMSocketPath)
 	if err != nil {

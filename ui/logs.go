@@ -45,6 +45,10 @@ var (
 	logsSeq     uint64
 	logsFilePos int64
 	logsSize    int64
+	// logsInTail is set when logsFilePos is inside an over-long line whose
+	// start was already shown: the rest of it is dropped, not parsed as an
+	// entry of its own.
+	logsInTail bool
 )
 
 // logFilePath is the log the Logs tab shows: the one the manager service and
@@ -97,7 +101,7 @@ func startLogTail() {
 	logsQuit = make(chan struct{})
 	quit := logsQuit
 	logsItems = nil
-	logsFilePos, logsSize = 0, 0
+	logsFilePos, logsSize, logsInTail = 0, 0, false
 	loadInitialLogsLocked()
 	snapshot := logsSnapshotLocked()
 	logsMu.Unlock()
@@ -142,7 +146,7 @@ func loadInitialLogsLocked() {
 	logsSize = info.Size()
 
 	lines := make([]string, 0, maxInitialLogLines)
-	consumed, _ := scanLogLines(io.LimitReader(file, logsSize), func(line string) {
+	consumed, inTail, _ := scanLogLines(io.LimitReader(file, logsSize), false, func(line string) {
 		lines = append(lines, line)
 		if len(lines) > maxInitialLogLines {
 			lines = lines[1:]
@@ -156,7 +160,7 @@ func loadInitialLogsLocked() {
 		}
 	}
 	appendLogLinesLocked(parsed)
-	logsFilePos = consumed
+	logsFilePos, logsInTail = consumed, inTail
 }
 
 // maxLogLineLen is the most of one log line kept for display; the rest of a
@@ -164,13 +168,15 @@ func loadInitialLogsLocked() {
 const maxLogLineLen = 16 << 10
 
 // scanLogLines calls emit with each complete line in r, cut to maxLogLineLen
-// and cleaned for display (see cleanLogLine), and returns how many bytes it
-// consumed. Unlike bufio.Scanner, a long line doesn't stop it. A last line
-// without its newline isn't consumed, so the next read sees it whole, unless
-// it is already longer than maxLogLineLen.
-func scanLogLines(r io.Reader, emit func(string)) (int64, error) {
+// (not counting its newline) and cleaned for display (see cleanLogLine), and
+// returns how many bytes it consumed. Unlike bufio.Scanner, a long line
+// doesn't stop it. A last line without its newline isn't consumed, so the
+// next read sees it whole, unless it is already longer than maxLogLineLen:
+// then its start is emitted and consumed, and inTail reports that r ended
+// inside that line. Pass inTail as tail to the next call, which then drops
+// the rest of the line (a continuation, not an entry of its own).
+func scanLogLines(r io.Reader, tail bool, emit func(string)) (consumed int64, inTail bool, err error) {
 	br := bufio.NewReaderSize(r, 64<<10)
-	var consumed int64
 	for {
 		var line []byte
 		var n int64
@@ -178,6 +184,9 @@ func scanLogLines(r io.Reader, emit func(string)) (int64, error) {
 		for {
 			chunk, err := br.ReadSlice('\n')
 			n += int64(len(chunk))
+			if err == nil {
+				chunk = chunk[:len(chunk)-1] // the newline doesn't count
+			}
 			if room := maxLogLineLen - len(line); room > 0 {
 				if len(chunk) > room {
 					chunk, long = chunk[:room], true
@@ -192,16 +201,22 @@ func scanLogLines(r io.Reader, emit func(string)) (int64, error) {
 			case err == io.EOF:
 				if n > maxLogLineLen {
 					consumed += n
-					emit(cleanLogLine(line, true))
+					if !tail {
+						emit(cleanLogLine(line, true))
+					}
+					return consumed, true, nil
 				}
-				return consumed, nil
+				return consumed, tail, nil
 			case err != nil:
-				return consumed, err
+				return consumed, tail, err
 			}
 			break
 		}
 		consumed += n
-		emit(cleanLogLine(line, long))
+		if !tail {
+			emit(cleanLogLine(line, long))
+		}
+		tail = false
 	}
 }
 
@@ -251,7 +266,7 @@ func readNewLogLines(quit chan struct{}) {
 	rotated := false
 	if currentSize < logsSize {
 		// The file was rotated; start over.
-		logsFilePos = 0
+		logsFilePos, logsInTail = 0, false
 		logsItems = nil
 		rotated = true
 	}
@@ -269,12 +284,13 @@ func readNewLogLines(quit chan struct{}) {
 	var newLines []LogLine
 	// Only up to the size checked above, and the position moves only past
 	// what was read: a line still being written is read next time.
-	consumed, _ := scanLogLines(io.LimitReader(file, currentSize-logsFilePos), func(line string) {
+	consumed, inTail, _ := scanLogLines(io.LimitReader(file, currentSize-logsFilePos), logsInTail, func(line string) {
 		if p := parseLogLine(line); p != nil {
 			newLines = append(newLines, *p)
 		}
 	})
 	logsFilePos += consumed
+	logsInTail = inTail
 	logsSize = currentSize
 
 	added := appendLogLinesLocked(newLines)

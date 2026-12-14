@@ -41,7 +41,7 @@ the same gob IPC protocol, so everything above the transport is shared.
   │  tray: Wails systray     │            │  tray: own SNI / GNOME ext.  │
   └──────────────────────────┘            └──────────────────────────────┘
   Tunnel: Windows service per tunnel      Tunnel: child process per tunnel
-  OLM API: \\.\pipe\drivetek-connect-olm          OLM API: /run/drivetek-connect-client/olm.sock
+  OLM API: …\DrivetekConnect\olm pipe     OLM API: /run/drivetek-connect-client/olm.sock
 ```
 
 ## Package map
@@ -101,9 +101,13 @@ Linux UID string), `session` (Windows session ID or UID), and `elevatedToken`
 sudo/wheel/admin, else 0). `notifyAll(..., adminOnly)` skips non-admins.
 
 Side channels outside the gob IPC:
-- Windows named pipes: `\\.\pipe\drivetek-connect-manager-ui-launch` (u32 session →
-  0 launching / 1 already running / 2 no session), `...-ui-action` (session,
-  action → 0/1), `...-cli-secrets` (CLI companion mode). All allow Everyone to
+- Windows named pipes, under
+  `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\` (a prefix only
+  administrators and SYSTEM can create pipes in, so no user can squat the
+  names): `manager-ui-launch` (u32 session → 0 launching / 1 already running /
+  2 no session), `manager-ui-action` (session, action → 0/1),
+  `manager-cli-secrets` (CLI companion mode); the tunnel's OLM API is `olm`
+  there. The manager pipes allow Everyone to
   connect; ui-launch and ui-action act only on the caller's own session
   (`GetNamedPipeClientSessionId`).
 - Linux socket `/run/drivetek-connect-client/manager.sock` (0666, SO_PEERCRED checks):
@@ -127,10 +131,14 @@ Side channels outside the gob IPC:
    or SID the manager took from the IPC caller), root or SYSTEM, and on
    Windows administrators get in, and `/connect` and `/metadata` are refused. The
    manager forces `Config.Name` to `DefaultTunnelName` and won't let a
-   standard user replace or stop another session's running tunnel
-   (`tunnelHeldByOther`, under `tunnelOwnershipLock`; a tunnel it didn't
-   start is judged by `Owner` in its config file). It also drops any posture
-   the client sent. The UI polls status over that socket
+   user replace or stop another signed-in user's running tunnel
+   (`tunnelHeldByOther`, under `tunnelOwnershipLock`; the owner is `Owner` in
+   the tunnel's config file, so the same user's other Windows session counts
+   as the owner). It also drops any posture the client sent, and while the
+   machine config sets `userSettingsDisabled` it replaces the client's tunnel
+   settings with the machine's plus what the server manages, fetched by the
+   manager itself (`enforceMachineTunnelSettings`); the MTU is always clamped
+   to 576–9000. The UI polls status over that socket
    (`StartStatusPolling`, `GetOLMStatus`), switches org, selects gateway.
 5. Stop: IPC `StopTunnel` → `UninstallTunnel` (Linux: SIGTERM, 30s, then
    kill; olm restores DNS and routes on SIGTERM).
@@ -184,8 +192,14 @@ Merge: machine first, user overrides (`mergeConfig`). When the machine config
 sets `userSettingsDisabled`, the user file keeps only its own state (the user
 layer in `userOnlyLayer`: folded sections, onboarding progress, each org's exit
 node), and the machine's `userSettingsDisabled` and
-`autoDownloadUpdatesEnabled` always win. Saving writes only the user's own
-layer, never machine values. A server-pushed MTU outside 576–9000 is ignored.
+`autoDownloadUpdatesEnabled` always win, and `userSettingsDisabled` is
+machine-only (ignored in, and removed from, the user file). Saving writes only
+the user's own layer, never machine values, and only fields that changed
+(`ConfigManager.Update` applies a change under the lock); the file is written
+atomically (temp file, fsync, rename), through a symlink to its target. A user
+file that can't be read is left alone and, on the next save, kept as
+`<name>.broken-<time>`. A server-pushed MTU outside 576–9000, or a DNS server
+that isn't an IP address, is ignored.
 The Windows service reads a user's file while impersonating them, from their
 profile folder, never a UNC or device path (`config.CheckLocalDrivePath`).
 Some keys are machine-only
@@ -216,8 +230,11 @@ node, match domains and prefer-local-routes. There is no per-change prompt.
 `userSettingsDisabled` locks both tabs.
 
 The privileged process must read a user's config **for that user** (it can't use
-its own env): Windows reads the session token's `LOCALAPPDATA`
-(`localAppDataForSession`); Linux reads `~user/.config/drivetek-connect-client/drivetek-connect.json`
+its own env): Windows reads `<profile>\AppData\Local\DrivetekConnect`, the
+profile folder coming from the session token's profile directory
+(`localAppDataForToken`, which must be a plain local path), not the user's
+own `LOCALAPPDATA`, and opens the file while impersonating the user
+(`sessionUserConfig`, `config.ReadUserConfigIn`); Linux reads `~user/.config/drivetek-connect-client/drivetek-connect.json`
 safely with `O_NOFOLLOW`, regular file owned by that UID, 1 MiB cap
 (`managers/autoupdate_linux.go` `readUserConfig`).
 

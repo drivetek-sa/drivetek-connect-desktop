@@ -1,6 +1,8 @@
 package secrets
 
 import (
+	"errors"
+
 	"github.com/fosrl/newt/logger"
 	"github.com/t1nk333r/drivetek-connect-desktop/config"
 	"github.com/t1nk333r/drivetek-connect-desktop/managers/secretstore"
@@ -89,17 +91,41 @@ func (sm *SecretManager) SaveOlmCredentials(userId, olmId, secret, host string) 
 	})
 }
 
+// errSecretsUnavailable is returned when the manager couldn't load or save
+// a user's secrets.
+var errSecretsUnavailable = errors.New("the manager couldn't read or save the secrets")
+
 // BindLegacyOlmHost records host on the user's OLM credentials when they
-// have none recorded, and reports whether it did.
-func (sm *SecretManager) BindLegacyOlmHost(userId, host string) bool {
+// have none recorded, and reports whether it did. The error is set when the
+// secrets couldn't be read or saved, so the caller can try again later.
+func (sm *SecretManager) BindLegacyOlmHost(userId, host string) (bool, error) {
 	secrets, ok := sm.load(userId)
-	if !ok || secrets.OlmId == "" || secrets.OlmHost != "" {
-		return false
+	if !ok {
+		return false, errSecretsUnavailable
 	}
-	return sm.saveUpdate(userId, secretstore.SecretsUpdate{
+	if secrets.OlmId == "" || secrets.OlmHost != "" {
+		return false, nil
+	}
+	if !sm.saveUpdate(userId, secretstore.SecretsUpdate{
 		Secrets:    secretstore.UserSecrets{OlmHost: host},
 		SetOlmHost: true,
-	})
+	}) {
+		return false, errSecretsUnavailable
+	}
+	return true, nil
+}
+
+// DeleteUnboundOlmCredentials deletes the user's OLM credentials when they
+// have no server recorded and host would not be trusted with them
+// (OlmHostMatches), and reports whether it did. Such credentials were saved
+// before 1.7 for an account that has since been signed out; a server that now
+// reports the same user ID is not known to be the one that issued them.
+func (sm *SecretManager) DeleteUnboundOlmCredentials(userId, host string) bool {
+	secrets, ok := sm.load(userId)
+	if !ok || secrets.OlmId == "" || secrets.OlmHost != "" || OlmHostMatches("", host) {
+		return false
+	}
+	return sm.DeleteOlmCredentials(userId)
 }
 
 // GetOlmCredentialsFor returns the user's OLM ID and secret when they were

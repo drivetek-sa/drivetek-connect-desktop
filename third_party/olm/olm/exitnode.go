@@ -87,6 +87,11 @@ func (o *Olm) connectExitNode(cfg ExitNodeConfig) error {
 	if err := peers.CheckUAPIValue(resolvedEndpoint); err != nil {
 		return fmt.Errorf("exit node endpoint: %w", err)
 	}
+	// Drivetek: host:99999 passes the check above but fails IpcSet half way,
+	// after the old exit node was removed.
+	if err := peers.CheckEndpoint(resolvedEndpoint); err != nil {
+		return fmt.Errorf("exit node endpoint: %w", err)
+	}
 
 	// Drivetek: remove the old peer whenever anything but the aliases changed.
 	// Upstream did it only for a new public key, so a changed TunnelIP,
@@ -126,7 +131,11 @@ endpoint=%s
 persistent_keepalive_interval=%d`, publicKeyHex, allowedIP, resolvedEndpoint, persistentKeepalive)
 
 	if err := dev.IpcSet(wgConfig); err != nil {
-		// Drivetek: don't leave the secondary address behind.
+		// Drivetek: don't leave the secondary address behind, nor the peer
+		// IpcSet may have added before it failed.
+		if rmErr := peers.RemovePeer(dev, exitNodeAliasSiteId, cfg.PublicKey); rmErr != nil {
+			logger.Warn("Failed to remove half-configured exit node peer: %v", rmErr)
+		}
 		if rmErr := network.RemoveSecondaryAddress(interfaceName, tunnelIP); rmErr != nil {
 			logger.Warn("Failed to remove secondary address %s for exit node: %v", tunnelIP, rmErr)
 		}

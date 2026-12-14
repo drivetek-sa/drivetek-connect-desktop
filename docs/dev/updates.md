@@ -70,7 +70,9 @@ folders didn't change.
 
 ## Update server
 
-GitHub Pages of this repository, from the `gh-pages` branch:
+GitHub Pages of this repository, deployed by the release workflow with
+actions/deploy-pages (Pages source "GitHub Actions", `github-pages`
+environment limited to `dtc-*` tags; no branch):
 `https://t1nk333r.github.io/drivetek-connect-desktop/` (`updater/constants*.go`)
 with `windows-client/latest.sig`, `linux-client/latest.sig`,
 `linux-client/version.json` and `get-linux.sh`. The release workflow
@@ -148,9 +150,14 @@ on disk and the next daemon start installs them.
 | Sign-out / reboot / shutdown | never | never (logind check; shutdown check) |
 | Manual "Install Update" | admin (UAC token) if nothing staged; **anyone** if staged | admin (root/sudo/wheel/admin) if nothing staged; **anyone** if staged (same as quitting) |
 
-For a standard user `Update` checks and takes the staged update in one locked
+For a standard user `Update` is refused while another user has a UI attached
+or a tunnel of theirs running (`otherUsersActive`), since the update
+disconnects everyone; then it checks and takes the staged update in one locked
 step (`takeStagedUpdate`) and is refused when none is staged, before
-`prepareUpdateRestart`. On Windows the update runs with its own duplicate of
+`prepareUpdateRestart`. If `DownloadVerifyAndExecute` then refuses (an update
+already in progress, a build that can't update itself, no elevation), its
+error comes right after "Initializing", before any install step touches the
+staged files, and `putBackStagedUpdate` returns the staged update. On Windows the update runs with its own duplicate of
 the administrator's elevated token (`holdUpdateToken`), closed when the update
 reports completion or an error, since the UI's token is closed when the UI
 exits.
@@ -207,8 +214,9 @@ and the AUR helper don't fight (`drivetek-connect-client-bin` conflicts with
 
 Push tag `dtc-X.Y`; `.github/workflows/drivetek-release.yml` builds the
 packages (with the Arch bridge) and the MSI, makes and signs both manifests
-(with the old-name Linux lines), publishes the GitHub release and then the
-channel on `gh-pages`. See `DRIVETEK.md`.
+(with the old-name Linux lines), publishes the GitHub release and then
+deploys the channel to GitHub Pages. The Windows exe and MSI are signed in
+jobs of their own, apart from the build and WiX jobs. See `DRIVETEK.md`.
 
 ## Testing updates
 

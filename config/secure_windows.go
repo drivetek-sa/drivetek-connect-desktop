@@ -50,7 +50,24 @@ const (
 	UpdatesDirSDDL = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 	// updatesFileSDDL is what a file in updates inherits from UpdatesDirSDDL.
 	updatesFileSDDL = "D:PAI(A;;FA;;;SY)(A;;FA;;;BA)"
+
+	// blockPageDirSDDL is the DACL of the block page folder, which holds the
+	// CA olm adds to the machine's trusted roots: SYSTEM and Administrators
+	// only, the same entries olm gives it.
+	blockPageDirSDDL = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+
+	// rootFileSDDL is the DACL of each file directly in the data folder (the
+	// machine-wide config, an earlier version's config, the restart flag):
+	// what such a file inherits from dataDirSDDL, set on it explicitly.
+	rootFileSDDL = "D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)(A;;RC;;;OW)"
 )
+
+// blockPageDirName is the folder in the data folder where tunnels keep the
+// DNS block page CA. olm's BlockPageDir is its "ca" folder (set in
+// tunnel/build.go), so the parent olm also restricts (to SYSTEM and
+// Administrators) is this folder, not the data folder, which users must be
+// able to read. Like Tunnels, users can't create anything in it.
+const blockPageDirName = "blockpage"
 
 // untrustedMarker is in the name of everything set aside.
 const untrustedMarker = ".untrusted-"
@@ -61,8 +78,9 @@ func TunnelConfigDir() string {
 	return filepath.Join(GetProgramDataDir(), "Tunnels")
 }
 
-// SecureSystemDirs gives %ProgramData%\DrivetekConnect, its Tunnels folder
-// and its logs folder their permissions, after moving aside anything in them
+// SecureSystemDirs gives %ProgramData%\DrivetekConnect, the files in it, and
+// its Tunnels, logs and blockpage folders their permissions (creating
+// Tunnels, logs and blockpage if needed), after moving aside anything in them
 // that SYSTEM or Administrators do not own. Only the manager service (SYSTEM)
 // calls it, before it opens its log, so it returns what it did as notes for
 // the caller to log.
@@ -116,8 +134,16 @@ func SecureSystemDirs() (notes []string, err error) {
 		}
 		return false
 	}
+	// Files there (the machine-wide config, say) kept whatever DACL they
+	// were created with; the root's is not passed on to them.
+	n, err = secureRootFiles(root, isStuck)
+	addNote(n)
+	if err != nil {
+		errs = append(errs, err)
+	}
 
 	tunnels, logs, updates := TunnelConfigDir(), GetLogDir(), filepath.Join(root, UpdatesDirName)
+	blockPage := filepath.Join(root, blockPageDirName)
 	if !isStuck(tunnels) {
 		_, tunnelNotes, err := EnsureTunnelConfigDir()
 		notes = append(notes, tunnelNotes...)
@@ -135,13 +161,18 @@ func SecureSystemDirs() (notes []string, err error) {
 			errs = append(errs, err)
 		}
 	}
+	if !isStuck(blockPage) {
+		if err := secureBlockPageDir(blockPage, addNote); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if len(errs) > 0 {
 		return notes, errors.Join(errs...)
 	}
 
 	// Everything the service goes on to use must still be trusted. updates
 	// may not exist yet; the updater creates it, and checks it, when needed.
-	for _, p := range []string{root, tunnels, logs} {
+	for _, p := range []string{root, tunnels, logs, blockPage} {
 		if err := requireTrustedDir(p); err != nil {
 			return notes, err
 		}
@@ -192,6 +223,59 @@ func secureUpdatesDir(updates string, addNote func(string)) error {
 	n, err := secureFilesIn(updates, updatesFileSDDL, true)
 	addNote(n)
 	return err
+}
+
+// secureBlockPageDir creates the block page folder if needed, gives it
+// SYSTEM and Administrators only access, and sets aside anything in it they
+// don't own. olm keeps its CA in the ca folder inside and checks that, and
+// what it holds, itself before using it.
+//
+// Before, olm kept the CA in %ProgramData%\olm\blockpage, a tree where users
+// could create entries; that folder is left alone (olm's uninstall cleanup
+// still takes its CA out of the trusted roots, which it finds by subject).
+func secureBlockPageDir(dir string, addNote func(string)) error {
+	n, err := ensureTrustedDir(dir)
+	addNote(n)
+	if err != nil {
+		return err
+	}
+	if err := setDACL(dir, blockPageDirSDDL); err != nil {
+		return fmt.Errorf("restrict %s: %w", dir, err)
+	}
+	n, _, err = setAsideUntrustedIn(dir)
+	addNote(n)
+	return err
+}
+
+// secureRootFiles gives each file directly in the data folder rootFileSDDL,
+// through its handle, and sets aside any that is not a regular file with one
+// name owned by SYSTEM or Administrators. Folders are left to the steps that
+// handle each one, and entries isStuck reports have been reported already.
+func secureRootFiles(root string, isStuck func(string) bool) (string, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return "", err
+	}
+	var notes []string
+	var errs []error
+	for _, e := range entries {
+		path := filepath.Join(root, e.Name())
+		if e.IsDir() || strings.Contains(e.Name(), untrustedMarker) || isStuck(path) {
+			continue
+		}
+		why := secureFile(path, rootFileSDDL, true)
+		if why == "" {
+			continue
+		}
+		n, err := setAside(path, why)
+		if n != "" {
+			notes = append(notes, n)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return strings.Join(notes, "; "), errors.Join(errs...)
 }
 
 // setAsideUntrustedIn sets aside each untrusted entry directly in dir,

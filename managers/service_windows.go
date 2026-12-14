@@ -326,8 +326,8 @@ func (service *managerService) Execute(args []string, r <-chan svc.ChangeRequest
 
 	loadStagedUpdate()
 	go checkForUpdates()
-	// A tunnel still running from before this manager started belongs to the
-	// session its owner is signed in to, so their sign-out stops it.
+	// A tunnel still running from before this manager started is judged by
+	// the owner in its config file, so the owner's sign-out stops it.
 	adoptRunningTunnel()
 
 	// TODO: Add driver cleanup when driver package is implemented
@@ -365,8 +365,13 @@ func (service *managerService) Execute(args []string, r <-chan svc.ChangeRequest
 	requestUILaunchChan := make(chan uint32)
 	var pipeListener net.Listener
 	var cliSecretsPipeListener net.Listener
+	// Everyone may connect (read and write), but only SYSTEM and
+	// Administrators may change the pipe's permissions or owner. The names
+	// are under ProtectedPrefix\Administrators, where only SYSTEM and
+	// administrators can create pipes, so no user can take a name first or
+	// add an instance of their own.
 	pipeConfig := &winio.PipeConfig{
-		SecurityDescriptor: "D:(A;;GA;;;WD)", // Allow Everyone to connect
+		SecurityDescriptor: managerPipeSDDL,
 	}
 	listener, listenErr := winio.ListenPipe(uiLaunchPipePath, pipeConfig)
 	if listenErr != nil {

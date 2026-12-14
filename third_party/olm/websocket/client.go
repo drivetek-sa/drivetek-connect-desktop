@@ -44,6 +44,13 @@ const (
 	// for a big org can pass 4 MiB, so 32 MiB leaves room for them while
 	// bounding a single frame or a gzip bomb.
 	maxMessageSize = 32 << 20
+	// maxFullSetDataSize bounds the "data" of olm/wg/connect and olm/sync,
+	// which carry the org's whole site set. checkJSONShape caps a message at
+	// maxJSONValues values; real values average well under 32 bytes of JSON
+	// (a 5,000-site org with ten aliases a site is about 5.5 MiB for some
+	// 250,000 values), so anything within that cap fits in 16 MiB, and the
+	// cap keeps the copies a message makes on its way to a handler smaller.
+	maxFullSetDataSize = 16 << 20
 	// defaultMaxDataSize bounds the "data" field of every other message type
 	// (see maxDataSize).
 	defaultMaxDataSize = 4 << 20
@@ -106,16 +113,19 @@ type outgoingMessage struct {
 }
 
 // maxDataSize returns the largest "data" field accepted for a message type
-// (Drivetek). The blocklist (compressed domain lists) and the messages that
-// carry the org's whole site and peer set (olm/wg/connect, olm/sync) may use
-// the whole maxMessageSize: a big org can push those past 4 MiB, and a
-// dropped connect would leave the client never connecting. Every other
-// message carries one site, peer or exit node and stays under
-// defaultMaxDataSize.
+// (Drivetek). The blocklist (compressed domain lists) may use the whole
+// maxMessageSize. The messages that carry the org's whole site and peer set
+// (olm/wg/connect, olm/sync) get maxFullSetDataSize: a big org can push
+// those past 4 MiB, and a dropped connect would leave the client never
+// connecting. Every other message carries one site, peer or exit node and
+// stays under defaultMaxDataSize. checkJSONShape then bounds what any of
+// them decodes to.
 func maxDataSize(messageType string) int {
 	switch messageType {
-	case "olm/dns/blocklist", "olm/wg/connect", "olm/sync":
+	case "olm/dns/blocklist":
 		return maxMessageSize
+	case "olm/wg/connect", "olm/sync":
+		return maxFullSetDataSize
 	}
 	return defaultMaxDataSize
 }
@@ -157,6 +167,7 @@ type Client struct {
 	onConnect         func() error
 	onTokenUpdate     func(token string, exitNodes []ExitNode)
 	onAuthError       func(statusCode int, message string) // Callback for auth errors
+	onMessageRejected func(messageType, reason string)     // Drivetek: a connect or sync dropped by the limits, see OnMessageRejected
 	onDialTargets     func(ips []string)                   // Callback with the server IPs about to be dialed, see dialContext
 	publicDNS         func() []string                      // Provides the DNS servers used to resolve the server host, see dialContext
 	writeMux          sync.Mutex
@@ -239,6 +250,28 @@ func (c *Client) OnTokenUpdate(callback func(token string, exitNodes []ExitNode)
 
 func (c *Client) OnAuthError(callback func(statusCode int, message string)) {
 	c.onAuthError = callback
+}
+
+// OnMessageRejected sets a callback invoked, on the read pump, when an
+// olm/wg/connect or olm/sync message is dropped for exceeding the size or
+// shape limits (Drivetek). Without the connect message the client never
+// registers, and without a sync it keeps stale sites, so the caller can
+// report why instead of leaving only a log line. reason is
+// human-readable.
+func (c *Client) OnMessageRejected(callback func(messageType, reason string)) {
+	c.onMessageRejected = callback
+}
+
+// rejectMessage logs a dropped message and reports a dropped connect or
+// sync through onMessageRejected (Drivetek).
+func (c *Client) rejectMessage(messageType, reason string) {
+	logger.Error("websocket: dropping %s message: %s", messageType, reason)
+	switch messageType {
+	case "olm/wg/connect", "olm/sync":
+		if c.onMessageRejected != nil {
+			c.onMessageRejected(messageType, reason)
+		}
+	}
 }
 
 // OnDialTargets sets a callback invoked synchronously with every IP address
@@ -1136,8 +1169,15 @@ func (c *Client) readPumpWithDisconnectDetection(conn *websocket.Conn) {
 			}
 			// Drivetek: only the blocklist, connect and sync may be large (see
 			// maxDataSize).
+			// A dropped connect or sync is also reported (rejectMessage).
 			if limit := maxDataSize(msg.Type); len(msg.Data) > limit {
-				logger.Error("websocket: dropping %s message: data is %d bytes, over the %d byte limit", msg.Type, len(msg.Data), limit)
+				c.rejectMessage(msg.Type, fmt.Sprintf("data is %d bytes, over the %d byte limit", len(msg.Data), limit))
+				continue
+			}
+			// Drivetek: bound what the handler's decode can build (see
+			// checkJSONShape) before any handler sees the data.
+			if err := checkJSONShape(msg.Data); err != nil {
+				c.rejectMessage(msg.Type, err.Error())
 				continue
 			}
 			normalizeData(&msg)

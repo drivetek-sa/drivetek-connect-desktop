@@ -1,6 +1,7 @@
 package managers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,13 +87,16 @@ func InstallTunnel(configJSON string) error {
 	go func() {
 		err := cmd.Wait()
 		logger.Info("Tunnel process %q (pid %d) exited: %v", name, cmd.Process.Pid, err)
-		close(proc.exited)
+		// The config and the record go before exited is closed: a new tunnel
+		// of the same name waits for exited (UninstallTunnel), then writes the
+		// same path, so a later remove would delete the new tunnel's config.
+		os.Remove(configPath)
 		tunnelProcsLock.Lock()
 		if tunnelProcs[name] == proc {
 			delete(tunnelProcs, name)
 		}
 		tunnelProcsLock.Unlock()
-		os.Remove(configPath)
+		close(proc.exited)
 	}()
 
 	tunnelProcsLock.Lock()
@@ -160,21 +164,79 @@ func runningTunnelOwner(name string) string {
 }
 
 // userKeySessions returns the sessions of the user key names, a UID: the UID
-// itself (a session is a UID on Linux) while logind has /run/user/<uid> or a
-// session for them, none once they signed out. except is only used on
+// itself (a session is a UID on Linux) while logind has a signed-in session
+// for them, none once they signed out. ok is false when logind can't be
+// asked, so the caller counts them as signed in. except is only used on
 // Windows. A key that is not a UID names no one.
 func userKeySessions(key string, except uint32) (sessions []uint32, ok bool) {
 	uid, err := strconv.ParseUint(key, 10, 32)
 	if err != nil {
 		return nil, true
 	}
-	if st, err := os.Stat(filepath.Join("/run/user", key)); err == nil && st.IsDir() {
-		return []uint32{uint32(uid)}, true
+	signedIn, ok := uidSignedIn(uint32(uid))
+	if !ok {
+		return nil, false
 	}
-	if userSignedIn(uint32(uid)) {
+	if signedIn {
 		return []uint32{uint32(uid)}, true
 	}
 	return nil, true
+}
+
+// uidSignedIn reports whether uid has a logind session that a person signed
+// in to (Class=user) and that is active or online, not closing. Neither
+// /run/user/<uid> nor the user's own State counts: both stay while the user
+// lingers (loginctl enable-linger, which any user may turn on for
+// themselves) or while processes keep a closed session around
+// (KillUserProcesses=no), and a signed-out user's tunnel must still be
+// freed. ok is false when logind can't be asked. Replaced in tests.
+var uidSignedIn = logindUIDSignedIn
+
+func logindUIDSignedIn(uid uint32) (signedIn, ok bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "loginctl", "list-sessions", "--no-legend", "--no-pager").Output()
+	if err != nil {
+		logger.Error("Listing logind sessions failed: %v", err)
+		return false, false
+	}
+	for _, id := range logindSessionsOf(string(out), uid) {
+		props := loginctlProperties("show-session", id, "Class", "State")
+		if props["Class"] == "" || props["State"] == "" {
+			// logind didn't answer, or the session just ended: ask again
+			// later rather than free the tunnel on a guess.
+			return false, false
+		}
+		if logindSessionSignedIn(props["Class"], props["State"]) {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// logindSessionsOf returns the IDs of uid's sessions in the output of
+// `loginctl list-sessions --no-legend`, whose first two columns are the
+// session ID and the UID in every systemd version.
+func logindSessionsOf(listing string, uid uint32) []string {
+	var ids []string
+	for line := range strings.SplitSeq(listing, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		if u, err := strconv.ParseUint(fields[1], 10, 32); err == nil && uint32(u) == uid {
+			ids = append(ids, fields[0])
+		}
+	}
+	return ids
+}
+
+// logindSessionSignedIn reports whether a session with these logind Class
+// and State properties is a person's that is still signed in. The user's
+// service manager (Class=manager), a greeter or a background session
+// doesn't count.
+func logindSessionSignedIn(class, state string) bool {
+	return class == "user" && (state == "active" || state == "online")
 }
 
 // stopAllTunnelProcesses stops every tunnel, for daemon shutdown.

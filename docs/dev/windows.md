@@ -10,7 +10,8 @@ the update key/server overridable via ldflags.
 
 Double-clicking `DrivetekConnect.exe` (no args):
 1. `managers.RequestUILaunch()` writes the caller's session ID to
-   `\\.\pipe\drivetek-connect-manager-ui-launch`. If the service is running it
+   `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\manager-ui-launch`.
+   If the service is running it
    launches the UI in that session and this process exits. Standard users never
    need SCM access or UAC in this path.
 2. If the pipe isn't there: open SCM. Access denied or service missing →
@@ -31,7 +32,8 @@ The service (`/managerservice`, `managers/service_windows.go`):
   see Data folder below). If that fails it doesn't run at all: it writes why
   to the Application event log (source `DrivetekConnectManager`) and stderr,
   not to its log file, which is in the folder it couldn't secure, and exits
-  with code 1.
+  with code 1. The log is opened by handle (`logfile_windows.go`), refusing
+  a reparse point or hard link, since users can create files in `logs`.
 - Enables `SeTcbPrivilege` so `WTSQueryUserToken` works.
 - `startProcess(session)`: gets the user token, determines admin-ness (elevated,
   linked token, or Administrators member), creates 3 pipes, calls
@@ -68,14 +70,14 @@ The service (`/managerservice`, `managers/service_windows.go`):
 
 | Area | Files | Notes |
 | --- | --- | --- |
-| Service install/uninstall, tunnel services | `managers/install_windows.go` | Tunnel service name `DrivetekConnectTunnel$<name>`; Wintun driver DLL shipped in MSI |
+| Service install/uninstall, tunnel services | `managers/install_windows.go` | Tunnel service name `DrivetekConnectTunnel$<name>`; Wintun driver DLL shipped in MSI. Tunnel services get a DACL for SYSTEM and Administrators only (`tunnelServiceSDDL`), set right after `CreateService` and on any existing one found, since a handle anyone holds open keeps a deleted service, and its name, around. Every wait for a service to go away gives up after 30 s with an error. `CheckManagerLocation` also checks, by handle, that the exe and each folder up to Program Files is owned by SYSTEM, Administrators or TrustedInstaller and lets Users, Authenticated Users, Everyone and INTERACTIVE change none of it |
 | UI process creation | `managers/uiprocess_windows.go` | env block from token, inherited handles via `EXTENDED_STARTUPINFO_PRESENT` |
-| Named pipes | `managers/ui_launcher_windows.go`, `managers/cli_secrets_pipe_windows.go` | SDDL `D:(A;;GA;;;WD)` (Everyone); ui-launch and ui-action refuse a session other than the caller's (`pipeClientSessionID`); CLI secrets identifies caller by client PID → token SID. The OLM pipe allows only SYSTEM, Administrators and the tunnel's owner SID; the UI's `dialOLM` (`tunnel/olmsocket_windows.go`) refuses a pipe whose server process isn't SYSTEM (or, when a standard user can't read that process's token, whose owner isn't SYSTEM or Administrators), since anyone can create the name first |
-| Data folder | `config/secure_windows.go` | The manager service locks `%ProgramData%\DrivetekConnect` at startup, before logging: Users read, `Tunnels` SYSTEM+Admins only, `logs` create-and-append for Users, OWNER RIGHTS entries so owning something never gives WRITE_DAC. Entries not owned by SYSTEM/Admins, reparse points and hard links are renamed `*.untrusted-<time>`. All checks and DACLs go through handles opened on the entry itself (`FILE_FLAG_OPEN_REPARSE_POINT`) and nothing is propagated to existing children (files in `Tunnels` and `logs` are set one by one). An existing `updates` folder gets the updater's SDDL (`config.UpdatesDirSDDL`) and its files SYSTEM+Admins only. Fails closed: if something can't be moved aside (each rename is retried for about 5s, and every stuck entry is listed, not just the first), or the root, `Tunnels` or `logs` isn't a SYSTEM/Admins-owned folder afterwards, the service doesn't run; the event log message names each path and says to close the app and delete or take ownership of it |
+| Named pipes | `managers/ui_launcher_windows.go`, `managers/cli_secrets_pipe_windows.go` | All four are under `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\` (`manager-ui-launch`, `manager-ui-action`, `manager-cli-secrets`, `olm`), where only SYSTEM and administrators can create pipes, so no user can take a name first. The manager pipes' SDDL is `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;WD)`: Everyone may connect but not change the DACL or owner. ui-launch and ui-action refuse a session other than the caller's (`pipeClientSessionID`); CLI secrets identifies caller by client PID → token SID. The CLI fork dials the same cli-secrets and olm names. The OLM pipe allows only SYSTEM, Administrators and the tunnel's owner SID; the UI's `dialOLM` (`tunnel/olmsocket_windows.go`) also refuses a pipe whose server process isn't SYSTEM (or, when a standard user can't read that process's token, whose owner isn't SYSTEM or Administrators) |
+| Data folder | `config/secure_windows.go` | The manager service locks `%ProgramData%\DrivetekConnect` at startup, before logging: Users read, `Tunnels` SYSTEM+Admins only, `logs` create-and-append for Users, OWNER RIGHTS entries so owning something never gives WRITE_DAC. Entries not owned by SYSTEM/Admins, reparse points and hard links are renamed `*.untrusted-<time>`. All checks and DACLs go through handles opened on the entry itself (`FILE_FLAG_OPEN_REPARSE_POINT`) and nothing is propagated to existing children (files in `Tunnels` and `logs` are set one by one). An existing `updates` folder gets the updater's SDDL (`config.UpdatesDirSDDL`) and its files SYSTEM+Admins only. Files directly in the root (the machine-wide config, a legacy `pangolin.json`, the restart flag) get SYSTEM+Admins full, Users read, through their handles. `blockpage` (created if missing) is SYSTEM+Admins only; tunnels keep the DNS block page CA in `blockpage\ca` (olm's `BlockPageDir`, set in `tunnel/build.go`), not olm's default `%ProgramData%\olm\blockpage`, a tree users can create entries in. The `ca` level matters: olm restricts its CA folder's parent too, which must not be the root. Fails closed: if something can't be moved aside (each rename is retried for about 5s, and every stuck entry is listed, not just the first), or the root, `Tunnels` or `logs` isn't a SYSTEM/Admins-owned folder afterwards, the service doesn't run; the event log message names each path and says to close the app and delete or take ownership of it |
 | Admin token | `managers/token_windows.go` | `userToken = windows.Token` |
 | Secrets | `managers/secretstore/dpapi_windows.go`, `filestore_windows.go` | DPAPI as SYSTEM; dir/file SDDL SYSTEM+Admins only. `Credentials` and each user's folder are checked (folder, not a reparse point, SYSTEM/Admins owner) and get their SDDL again on every use; otherwise the store fails |
 | Credential Manager migration | `secrets/migrate_windows.go` | moves old Credential Manager entries into the service store |
-| CLI install | `managers/cli_installer_windows.go` | downloads CLI release (shared lookup in `managers/cli_release.go`) into a new SYSTEM-only folder in `%WINDIR%\Temp` and runs its installer with System32's `msiexec.exe` |
+| CLI install | `managers/cli_installer_windows.go` | downloads CLI release (shared lookup in `managers/cli_release.go`) into a new SYSTEM-only folder in `%WINDIR%\Temp` and runs its installer with System32's `msiexec.exe`, as a copy of the administrator's elevated token (closed when done). Like the updater's msiexec, it gets a fixed environment (`updater.MsiexecEnv`: system values from the service, System32 PATH and ComSpec, TEMP `%WINDIR%\Temp`), not the one `CreateEnvironmentBlock` would build from the user's `HKCU\Environment` |
 | Elevation | `elevate/` | `ShellExecute` runas; `doas_windows.go` runs as SYSTEM |
 | Updater | `updater/downloader_windows.go`, `msirunner_windows.go`, `staged_windows.go`, `authenticode_windows.go`, `winhttp/` | WinHTTP download, Authenticode check, msiexec |
 | Tray | `ui/tray_windows.go` | Wails systray; popup primed off-screen at startup (`primeTrayWindow`); WebView2 draws a stale frame when shown, so the popup opens off-screen at -32000, draws, then moves (`trayOpensOffscreen = true`) |
@@ -98,24 +100,34 @@ The service (`/managerservice`, `managers/service_windows.go`):
   (numeric only; CI strips `-rc.N`).
 - Custom actions: `UninstallCleanup` runs `DrivetekConnect.exe /uninstallcleanup` as
   SYSTEM on removal (not upgrade), after `StopServices`, to take the DNS block
-  page CA out of LocalMachine\ROOT and delete its key in
-  `%ProgramData%\olm\blockpage`. The key is left alone if that folder or
-  its parent isn't owned by SYSTEM/Administrators or is a link; the NRPT
-  cleanup runs either way.
+  page CA out of LocalMachine\ROOT (found by subject, wherever its key was)
+  and delete its key in `%ProgramData%\olm\blockpage`, where versions
+  before the move to `%ProgramData%\DrivetekConnect\blockpage\ca` kept it.
+  The key is left alone if that folder or its parent isn't owned by
+  SYSTEM/Administrators or is a link; the NRPT cleanup runs either way.
 - Custom actions: install WebView2 via bootstrapper when not present
   (registry search for machine/user WebView2), clean up an orphaned manager
-  service from older installs (`WixToolset.Util.wixext`).
+  service from older installs (`WixToolset.Util.wixext`): two `WixQuietExec`
+  actions run `[System64Folder]sc.exe` stop and delete directly. Never run a
+  command through `[%ComSpec]` or any `[%VAR]`: the installing user's
+  environment sets them.
 - Build by hand: `scripts\build-msi.bat 1.0.3` on Windows.
 
 ## Release (CI: `.github/workflows/drivetek-release.yml`)
 
-Tag `dtc-X.Y` → `windows-build` (Ubuntu) cross-compiles `DrivetekConnect.exe`
-(`-H windowsgui`, `production` tag); `windows-msi` (windows-latest) fetches
-Wintun (pinned SHA256) and the WebView2 bootstrapper (Microsoft signature
-checked), builds `drivetek-connect-amd64-X.Y.msi` with WiX 5.0.2 from
-`drivetek-connect.wxs`, and signs the exe and MSI only when a code signing
-certificate is configured; `release` makes and signs `windows-latest.sig`;
-`publish-channel` puts it on `gh-pages` as `windows-client/latest.sig`. See
+Tag `dtc-X.Y` → `windows-build` (Ubuntu, no secrets) cross-compiles
+`DrivetekConnect.exe` (`-H windowsgui`, `production` tag);
+`windows-sign-exe` (windows-latest, `release` environment) signs it when a
+code signing certificate is configured; `windows-msi` (windows-latest, no
+secrets) fetches Wintun (pinned SHA256) and the WebView2 bootstrapper
+(Microsoft signature checked) and builds `drivetek-connect-amd64-X.Y.msi`
+with WiX 5.0.2 from `drivetek-connect.wxs` around the signed exe;
+`windows-sign-msi` (`release` environment) signs the MSI, again only with a
+certificate. Each runs on a fresh runner, so WiX and what it downloads never
+share a machine with the certificate. `release` (`release` environment)
+makes and signs `windows-latest.sig`; `publish-channel` deploys the update
+channel site to GitHub Pages with actions/deploy-pages (`github-pages`
+environment, no branch), where it is `windows-client/latest.sig`. See
 `DRIVETEK.md` and [updates.md](updates.md#update-server). Upstream's
 `windows.yml` (DigiCert signing, `windows-X.Y.Z` tags) was removed.
 

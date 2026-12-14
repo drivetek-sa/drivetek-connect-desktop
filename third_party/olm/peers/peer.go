@@ -74,6 +74,10 @@ func ConfigurePeer(dev *device.Device, siteConfig SiteConfig, privateKey wgtypes
 	if err := CheckUAPIValue(siteHost); err != nil {
 		return fmt.Errorf("site %d endpoint: %w", siteConfig.SiteId, err)
 	}
+	// Drivetek: a bad port fails IpcSet only after the peer is half built.
+	if err := CheckEndpoint(siteHost); err != nil {
+		return fmt.Errorf("site %d endpoint: %w", siteConfig.SiteId, err)
+	}
 
 	// Construct WireGuard config for this peer
 	var configBuilder strings.Builder

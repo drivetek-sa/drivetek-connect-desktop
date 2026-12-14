@@ -136,17 +136,24 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &se) && se.Code == http.StatusNotFound
 }
 
+// RedirectError is a redirect CheckRedirect refused. The request fails with a
+// *url.Error wrapping it, but it is the server's answer, not a network
+// failure (see IsNetworkError).
+type RedirectError struct{ msg string }
+
+func (e *RedirectError) Error() string { return e.msg }
+
 // CheckRedirect is an http.Client CheckRedirect that follows a redirect only
 // to the same scheme and host as the original request, so a Drop server can't
-// send the client's requests elsewhere.
+// send the client's requests elsewhere. A refusal is a *RedirectError.
 func CheckRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
-		return errors.New("stopped after 10 redirects")
+		return &RedirectError{"stopped after 10 redirects"}
 	}
 	// Same host only; the scheme may stay or go from http to https.
 	if len(via) > 0 && (!strings.EqualFold(req.URL.Host, via[0].URL.Host) ||
 		(req.URL.Scheme != via[0].URL.Scheme && !(via[0].URL.Scheme == "http" && req.URL.Scheme == "https"))) {
-		return fmt.Errorf("refusing a redirect to %s://%s", req.URL.Scheme, req.URL.Host)
+		return &RedirectError{fmt.Sprintf("refusing a redirect to %s://%s", req.URL.Scheme, req.URL.Host)}
 	}
 	return nil
 }

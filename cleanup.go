@@ -5,6 +5,7 @@ import (
 
 	"github.com/fosrl/newt/logger"
 	"github.com/fosrl/olm/blockpage"
+	"github.com/t1nk333r/drivetek-connect-desktop/tunnel"
 )
 
 // uninstallCleanup removes what tunnels added to the system outside the
@@ -20,9 +21,17 @@ import (
 // mustn't leave the NRPT rule behind.
 func uninstallCleanup() error {
 	var failed error
-	if err := blockpage.Uninstall(blockpage.DefaultDir()); err != nil {
-		logger.Error("Uninstall cleanup: %v", err)
-		failed = errors.Join(failed, err)
+	// olm's default folder (where Windows versions before 1.7 kept the CA)
+	// and, on Windows, the one tunnels use now.
+	dirs := []string{blockpage.DefaultDir()}
+	if dir := tunnel.BlockPageDir(); dir != "" {
+		dirs = append(dirs, dir)
+	}
+	for _, dir := range dirs {
+		if err := blockpage.Uninstall(dir); err != nil {
+			logger.Error("Uninstall cleanup: %v", err)
+			failed = errors.Join(failed, err)
+		}
 	}
 	if err := uninstallDNSCleanup(); err != nil {
 		logger.Error("Uninstall cleanup: %v", err)

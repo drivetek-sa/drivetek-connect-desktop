@@ -44,10 +44,14 @@ func userKeySignedIn(key string) bool {
 // noSession is a session ID no session has, for userKeySessions' except.
 const noSession = ^uint32(0)
 
-// adoptRunningTunnel records which session a tunnel still running from
-// before the manager restarted belongs to, from the Owner in its config, so
-// the owner's sign-out stops it and the owner's StopAllTunnels finds it. A
-// tunnel whose owner isn't signed in is left untracked: it is free.
+// adoptRunningTunnel logs a tunnel still running from before the manager
+// restarted. It is left without a session in activeTunnels: which of its
+// owner's sessions started it isn't known (a user may be signed in to
+// several), and guessing one would let that session's sign-out stop it while
+// the owner is still signed in elsewhere. Everything that needs its owner
+// reads the Owner in its config instead: tunnelHeldByOther, the owner's
+// StopAllTunnels, stopTunnelOfSignedOutOwner once the owner's last session
+// signs out, and stopActiveTunnels for an update.
 func adoptRunningTunnel() {
 	name := tunnel.DefaultTunnelName
 	if !tunnelRunning(name) {
@@ -57,17 +61,11 @@ func adoptRunningTunnel() {
 	if owner == "" {
 		return
 	}
-	sessions, ok := userKeySessions(owner, noSession)
-	if !ok || len(sessions) == 0 {
+	if !userKeySignedIn(owner) {
 		logger.Info("Tunnel %s is running but its owner is not signed in", name)
 		return
 	}
-	activeTunnelsLock.Lock()
-	if _, tracked := activeTunnels[name]; !tracked {
-		activeTunnels[name] = sessions[0]
-		logger.Info("Tunnel %s is running from before the manager started; it belongs to session %d", name, sessions[0])
-	}
-	activeTunnelsLock.Unlock()
+	logger.Info("Tunnel %s is running from before the manager started; it belongs to %s", name, owner)
 }
 
 // stopTunnelOfSignedOutOwner stops the tunnel when the user its config names

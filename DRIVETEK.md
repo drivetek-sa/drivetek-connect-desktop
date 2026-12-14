@@ -31,7 +31,7 @@ for every name the forks share.
   | MSI product | "Drivetek Connect", Drivetek, its own UpgradeCode and component GUIDs | same |
   | Windows services | `DrivetekConnectManager`, `DrivetekConnectTunnel$…` | same |
   | Windows data | `%ProgramData%\DrivetekConnect`, `%LOCALAPPDATA%\DrivetekConnect` | same |
-  | Named pipes | `\\.\pipe\drivetek-connect-manager-ui-launch`, `…-ui-action`, `…-cli-secrets`, `\\.\pipe\drivetek-connect-olm` | same |
+  | Named pipes | `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\manager-ui-launch`, `…\manager-ui-action`, `…\manager-cli-secrets`, `…\olm` | same |
   | Linux binary, package, service | `drivetek-connect-client` | `drivetek-connect` |
   | Linux data | `/var/lib`, `/var/log`, `/etc`, `/run`, `~/.config`, `~/.local/state` `…/drivetek-connect-client` | `…/drivetek-connect` |
   | Config file, log | `drivetek-connect.json`, `drivetek-connect.log` | upstream's |
@@ -64,7 +64,8 @@ for every name the forks share.
   went local. The other fixes are the security ones below.
 - Other local users can't take over or read the tunnel (security sweep,
   14 Dec 2026). Upstream lets any account on the computer do both.
-  - The tunnel's OLM socket (`olm.sock`, `\\.\pipe\drivetek-connect-olm`)
+  - The tunnel's OLM socket (`olm.sock`,
+    `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\olm`)
     serves only the user who started the tunnel, root or SYSTEM, and on
     Windows administrators, and refuses `/connect` and `/metadata` from everyone. The
     app never used those two, so a socket client can no longer point the
@@ -74,28 +75,51 @@ for every name the forks share.
   - The manager won't let anyone but the owner replace or stop a running
     tunnel: others get "another user on this computer is connected".
     Administrators get no override either, so one administrator's app can't
-    take down another's tunnel. A tunnel whose owner has signed out (no
-    `/run/user/<uid>` or logind session on Linux; no Windows session of their
-    SID) is free for anyone, so it can't lock the next user out. On Windows
-    the manager stops a user's tunnel when they sign out, also one started
-    before the manager restarted (it records the owner's session from the
-    tunnel's config file at start). The device posture comes only from the
+    take down another's tunnel. The owner is the user, so the same user in
+    another Windows session counts as the owner. A tunnel whose owner has
+    signed out is free for anyone, so it can't lock the next user out. On
+    Linux that means no logind session of class `user` that is active or
+    online: `/run/user/<uid>` and the user's own state don't count, since
+    they stay while the user lingers (`loginctl enable-linger`, which any
+    user may turn on) or a closed session's processes live on
+    (`KillUserProcesses=no`); if logind can't be asked, the owner counts as
+    signed in. On Windows it means no session of their SID. On Windows the
+    manager stops a user's tunnel when they sign out of their last session,
+    also one started before the manager restarted (judged by the owner in
+    the tunnel's config file, not a guessed session). The device posture comes only from the
     manager, never the client. `StopAllTunnels` (the app calls it on quit)
     stops only the caller's own tunnel, and the IPC `Quit` method, which
     stopped and on Windows uninstalled the manager, is refused for everyone.
   - The tunnel name (always `olm`) and interface name (always `Drivetek`)
     from the client are ignored, so it can't pick paths or names the tunnel
     uses as root/SYSTEM.
+  - While the machine config sets `userSettingsDisabled`, the manager
+    ignores the tunnel settings a client sends (DNS override, tunnel DNS,
+    upstream DNS, match domains, MTU, prefer local routes, exit node takes
+    precedence) and uses the machine config's, with what the server manages
+    on top, which the manager asks the server for itself. Before, a program
+    could send its own settings over IPC past the lock. The MTU is always
+    kept within 576–9000.
   - Updates: a standard user can only install an update that is already
-    staged, taken in one locked step (no download); "automatic downloads
-    turned on" from a standard user counts only if their own config (with the
-    machine config) has downloads on. An administrator's update gets its own
-    copy of the elevated token, so it survives the UI exiting mid-update.
+    staged, taken in one locked step (no download), and only while no other
+    user has the app open or a tunnel connected, since the update
+    disconnects everyone. If the updater refuses (an update already running,
+    a build that can't update itself) the staged update is kept for later.
+    "Automatic downloads turned on" from a standard user counts only if
+    their own config (with the machine config) has downloads on. An
+    administrator's update gets its own copy of the elevated token, so it
+    survives the UI exiting mid-update.
   - Linux daemon socket: the caller's UID is checked at accept, before it
     takes a slot. A UID without a passwd entry (a user namespace's
     subordinate UIDs, 100000 and up) is refused, so it can't multiply the
-    per-UID allowance; the request byte must arrive within 1 s. Saved
-    Always-On values of such UIDs are removed when the daemon starts.
+    per-UID allowance; the request byte must arrive within 1 s. A UID that
+    needs a passwd lookup gets one of the 4 lookup slots at accept or is
+    turned away, so slow NSS lookups can't hold the global slots; a full UID
+    cache drops "no such user" answers, never known users. Saved Always-On
+    values of such UIDs are removed when the daemon starts.
+  - The device serial number cache (`fingerprint_cache.json`) is written
+    0600. On Linux a tunnel's config file is removed before the next tunnel
+    of the same name can start, so the old one's cleanup can't delete it.
   - Left as is: an administrator's unelevated app still has the administrator
     IPC rights for `Update` and `InstallCLI`, so a program running as that
     user can trigger them; both install only signed artifacts. `Quit` and the
@@ -121,9 +145,11 @@ for every name the forks share.
     server is refused ("sign out of that account first"). A server chooses the
     user ID it reports, so before this a self-hosted server could claim your
     Drivetek user ID and receive this device's Drivetek credentials.
-    At startup, credentials saved before 1.7 are tied to the server of the
-    saved account they belong to; ones whose account was signed out count
-    only for the built-in server.
+    Once, on the first start of 1.7 (an `olm-host-migrated` marker in the
+    user's config folder records it), credentials saved before 1.7 are tied
+    to the server of the saved account they belong to; ones whose account was
+    signed out count only for the built-in server, and are deleted when
+    another server signs in with that user ID.
   - "Copy SSH Command" is offered only when the resource's name is plain
     (letters, digits, `.`, `_`, `-`, not starting with `-`), since the command
     is pasted into a shell and the server chooses the name.
@@ -193,8 +219,9 @@ reports the upstream release as its version, which the server may compare.
 app's session) uses `/run/drivetek-connect-client/manager.sock` (`S`
 request) and `olm.sock`, and `accounts.json` in
 `~/.config/drivetek-connect-client`; on Windows the pipes
-`\\.\pipe\drivetek-connect-manager-cli-secrets` and
-`\\.\pipe\drivetek-connect-olm`, and `%LOCALAPPDATA%\DrivetekConnect`. Only the
+`\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\manager-cli-secrets`
+and `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\olm`, and
+`%LOCALAPPDATA%\DrivetekConnect`. Only the
 user who started the tunnel (and root, or SYSTEM and administrators on Windows) can reach the OLM
 socket, so the CLI sees the tunnel only from that account. The AUR
 files (`packaging/linux/aur/`, `aur.yml`) are unused: there is no AUR package.
@@ -286,14 +313,17 @@ package, so the app, the `pgdrop` command and the phone shortcuts interoperate.
   `Overwrite: F`, so two sends of one name in the same instant could still
   collide.) The server hides dot names, so `.env` arrives as `env`.
 - **Receive:** while connected and Drop is on, the app checks this device's
-  inbox every 3 s. A file is collected once the server's upload list
+  inbox every 3 s (or holds a `/.wait/` request where the server has one;
+  a server that answers it at once twice in a row is asked no more often
+  than every 3 s). A file is collected once the server's upload list
   (`/.status/busy`) shows it complete (without a fresh list: after 30 s
   unchanged, both by the server's clock), downloaded to a hidden temporary
   file, checked against the server's SHA-256, synced to disk, saved under a
   free name in Downloads (`~/Drop` when Downloads can't be written) and only
   then deleted from the server. A download that stalls for 2 minutes is
   retried; one that was saved but couldn't be deleted is not downloaded
-  again until the app restarts. One notification
+  again while the server lists it (at most 1024 such files, the oldest
+  forgotten first) or until the app restarts. One notification
   per batch; the last 20 arrivals are kept in
   `~/.local/state/drivetek-connect-client/drop-received.json` (Windows: the app data
   folder).
@@ -303,21 +333,26 @@ package, so the app, the `pgdrop` command and the phone shortcuts interoperate.
   that fails 3 times in a row (by name, size and mtime; in memory) is put on
   hold for 30 minutes, then tried once more; a file over the limit goes on
   hold at once. Network failures (unreachable server, a stall, a deadline)
-  don't count. Only files in the current listing are remembered, at most
-  1024 (`drop.MaxTrackedFailures`), so a server that keeps renaming or
-  touching files can't grow the app's memory. Going on hold logs the first
+  don't count; a redirect refused for leaving the server does. Only files
+  in the current listing are remembered, at most 1024
+  (`drop.MaxTrackedFailures`; past it the one that first failed longest
+  ago is forgotten), so a server that keeps renaming or touching files
+  can't grow the app's memory. Going on hold logs the first
   3 files of a round and shows at most one "Could Not Receive"
   notification per round ("Could Not Receive N Files" for several), and
   none for the next 10 minutes; files put on hold meanwhile are counted
   into the next one. Other collect errors are logged once, new ones at
-  most once a minute. Names in errors and logs are the saved name (below,
+  most once a minute; one held back meanwhile is logged when the minute
+  is over. Names in errors and logs are the saved name (below,
   at most 200 bytes), and an error's cause is cut at 300 bytes. Such files
   stay on the server. Where the folder can't take hard links, the save
   renames without replacing (`renameat2(RENAME_NOREPLACE)` on Linux,
   falling back to claiming the name with `O_EXCL` first; `MoveFileEx`
   without `MOVEFILE_REPLACE_EXISTING` on Windows). Names lose control
-  characters (C0, DEL, C1) and invisible format characters (bidi overrides,
-  zero-width, BOM), and Windows device names (`CON`, `COM1`, `COM¹`,
+  characters (C0, DEL, C1), every invisible format character (Unicode Cf:
+  bidi overrides, zero-width, BOM, soft hyphen, tag characters) except
+  ZWJ, ZWNJ, LRM, RLM and ALM, and the blank Hangul fillers; runs of
+  whitespace become one space; and Windows device names (`CON`, `COM1`, `COM¹`,
   `CONIN$`...) get a `_` prefix; a name cut to 200 bytes loses a trailing
   dot or space and is checked for device names again. Inbox names from the
   server are used only if `drop.InboxName` leaves them unchanged (at most
@@ -380,15 +415,20 @@ It vets and tests, builds the Linux packages (amd64 and arm64, in an Ubuntu
 22.04 container; with the Arch bridge for 1.4 copies) and the Windows MSI,
 makes the update manifests (BLAKE2b-256 of each package and its release
 download URL; the Linux one also under the pre-1.5 package name), signs them, publishes the GitHub
-release, and commits the manifests to the `gh-pages` branch. GitHub Pages
-serves that branch at <https://t1nk333r.github.io/drivetek-connect-desktop/>:
+release, and deploys the update channel to GitHub Pages with
+actions/deploy-pages (no branch: the site is rebuilt from the run each time),
+at <https://t1nk333r.github.io/drivetek-connect-desktop/>:
 
 - `windows-client/latest.sig`, `linux-client/latest.sig`: what the apps check
   (`updater/constants*.go`), daily by default or from "Check for Updates…";
 - `linux-client/version.json`, `get-linux.sh`: for
   `curl -fsSL https://t1nk333r.github.io/drivetek-connect-desktop/get-linux.sh | sh`.
 
-The channel never moves backwards. A manual run (Actions → Drivetek release →
+The channel never moves backwards: publish-channel compares the tag with the
+live `version.json` (fetched past the Pages CDN cache) and with the newest
+published, non-prerelease `dtc-*` release, so a stale CDN copy can't let an
+older tag through. A missing `version.json` passes only when no newer
+release exists. A manual run (Actions → Drivetek release →
 Run workflow) with "publish to the update channel" off makes a prerelease for
 testing without updating anyone.
 
@@ -410,7 +450,8 @@ app for administrators; tar.gz installs show the release link.
   Authenticode check in the updater is commented out, and the signed manifest
   carries each MSI's hash.
 - **Where the secrets live:** the GitHub environment `release`, which the
-  signing jobs (`windows-msi`, `release` in `drivetek-release.yml`) run in. Set
+  signing jobs (`windows-sign-exe`, `windows-sign-msi`, `release` in
+  `drivetek-release.yml`) run in. Set
   it to allow only tags matching `dtc-*` (Settings → Environments → release →
   Deployment branches and tags), add the three secrets there, and delete the
   repository-level copies. A repository secret is readable by a workflow on
@@ -421,19 +462,49 @@ app for administrators; tar.gz installs show the release link.
   signing jobs are refused.
 - **Settings the owner must check by hand** (the workflow can't enforce them):
   1. Settings → Environments → `release` → Required reviewers: add yourself,
-     so every signing run waits for your approval.
+     so every signing run waits for your approval. Each release then asks
+     three times, once for each job in the environment: `windows-sign-exe`,
+     `windows-sign-msi` and `release` (each waits for the one before, so
+     approve them as they come up).
   2. Settings → Rules → Rulesets → New tag ruleset targeting `dtc-*`:
      restrict creations, updates and deletions to yourself (bypass list), so
      no one else with push access can make a release tag.
   3. Settings → Secrets and variables → Actions → Repository secrets: confirm
      `UPDATE_SIGNING_KEY` and the two `WINDOWS_SIGNING_PFX_*` are gone (only
-     the environment copies remain).
+     the environment copies remain). Create the `release` environment and
+     add the secrets to it **before** deleting the repository copies, above
+     all `UPDATE_SIGNING_KEY`: GitHub never shows a secret again, so its
+     only other copy is your offline backup.
+  4. Settings → Pages → Build and deployment → Source: **GitHub Actions**
+     (not "Deploy from a branch"). Until then the publish-channel job fails
+     and the channel stays where it is; once Pages is set up, re-run the
+     failed `publish-channel` job of that release (the run's "Re-run failed
+     jobs"), which deploys it without rebuilding. Then Settings → Environments →
+     `github-pages` → Deployment branches and tags: "Selected branches and
+     tags", remove the default-branch rule and add the tag pattern `dtc-*`,
+     so only a release tag's run can change the site; add yourself as a
+     required reviewer there too if you want to approve each publish.
+  5. Delete the old `gh-pages` branch once a release has deployed from
+     Actions (it no longer serves anything). If you keep it, add a branch
+     ruleset for `gh-pages` (restrict updates and deletions to yourself,
+     block force pushes).
+
+  Why Pages from Actions and not a protected `gh-pages` branch: anyone with
+  push access could rewrite that branch, and with it `get-linux.sh` and the
+  checksums it installs by. A branch ruleset would also stop the workflow's
+  own push (`GITHUB_TOKEN` can't be added to a personal repository's bypass
+  list without a deploy key secret), while a Pages deployment needs the
+  `github-pages` environment, which only `dtc-*` tags reach.
 - **What the workflow checks:** it builds only `refs/tags/dtc-X.Y`, never a
   branch of the same name (actions/checkout would prefer the branch). The
   first job takes the tag's commit from `git ls-remote --tags` and every job
   checks it built that commit; a push run must be the tag push itself. The
-  Windows certificate is written to disk only inside each signing step and
-  deleted at its end, so the WiX build never runs with it present.
+  Windows exe is built (no secrets), signed (`release` environment), packed
+  into the MSI by WiX (no secrets) and the MSI signed (`release`), each in
+  its own job on a fresh runner, so WiX, its extension and what it
+  downloads never share a machine with the certificate or its password.
+  setup-go runs without the Actions cache, so a cache saved by a
+  default-branch run can't reach a release build.
 
 ## Building by hand
 

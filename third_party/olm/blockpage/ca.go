@@ -11,6 +11,7 @@
 package blockpage
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -18,6 +19,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -271,7 +273,143 @@ func readCA(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	if !ok || !key.PublicKey.Equal(cert.PublicKey) {
 		return nil, nil, errors.New("CA key does not match its certificate")
 	}
+	// Drivetek: olm adds this certificate to the machine's trusted roots, so
+	// only use one shaped exactly like generateCA makes it. A CA planted in
+	// the folder (or left by something else) could otherwise be trusted
+	// for code signing, client auth or intermediates.
+	if err := checkCATemplate(cert, time.Now()); err != nil {
+		return nil, nil, fmt.Errorf("CA certificate is not one olm made: %w", err)
+	}
 	return cert, key, nil
+}
+
+// caExtensions are the only extensions generateCA's certificate carries:
+// key usage, basic constraints, extended key usage, subject key ID and
+// authority key ID.
+var caExtensions = map[string]bool{
+	"2.5.29.15": true,
+	"2.5.29.19": true,
+	"2.5.29.37": true,
+	"2.5.29.14": true,
+	"2.5.29.35": true,
+}
+
+// checkCATemplate reports how cert differs from the CA generateCA makes
+// (Drivetek): a self-signed P-256 ECDSA CA with olm's subject, no
+// intermediates, key usage cert and CRL sign only, extended key usage
+// server auth only, nothing else, and a validity of caValidity that has
+// started by now. The CA the macOS app makes passes too: it encodes the
+// same names differently and derives its subject key ID another way.
+func checkCATemplate(cert *x509.Certificate, now time.Time) error {
+	switch {
+	case !isOurCA(cert):
+		return errors.New("not a block page CA subject")
+	case !cert.BasicConstraintsValid || !cert.MaxPathLenZero || cert.MaxPathLen != 0:
+		return errors.New("allows intermediates")
+	case cert.KeyUsage != x509.KeyUsageCertSign|x509.KeyUsageCRLSign:
+		return fmt.Errorf("key usage %#x", cert.KeyUsage)
+	case len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageServerAuth || len(cert.UnknownExtKeyUsage) != 0:
+		return errors.New("extended key usage is not server auth only")
+	case cert.SignatureAlgorithm != x509.ECDSAWithSHA256 || cert.PublicKeyAlgorithm != x509.ECDSA:
+		return errors.New("not an ECDSA certificate")
+	}
+	pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	if !ok || pub.Curve != elliptic.P256() {
+		return errors.New("key is not P-256")
+	}
+	// The macOS app's CA (BlockPageCA.swift in drivetek-connect-apple)
+	// takes the ID from the raw public key point, RFC 5280's method 1
+	// as written; generateCA hashes the whole SubjectPublicKeyInfo. Either
+	// names this key.
+	if !bytes.Equal(cert.SubjectKeyId, keyID(pub)) && !bytes.Equal(cert.SubjectKeyId, pointKeyID(pub)) {
+		return errors.New("subject key ID does not match the key")
+	}
+	cn := cert.Subject.CommonName
+	if cn != caCommonName && !(strings.HasPrefix(cn, caCommonName+" (") && strings.HasSuffix(cn, ")")) {
+		return errors.New("unexpected common name")
+	}
+	// Compared as parsed attributes, not DER: the macOS app encodes the
+	// names as UTF8String where Go uses PrintableString, and in another
+	// order.
+	if !onlyCAName(cert.Subject.Names, cn) {
+		return errors.New("subject has other attributes")
+	}
+	if !sameNames(cert.Issuer.Names, cert.Subject.Names) {
+		return errors.New("not self-issued")
+	}
+	if err := cert.CheckSignatureFrom(cert); err != nil {
+		return fmt.Errorf("not self-signed: %w", err)
+	}
+	for _, ext := range cert.Extensions {
+		if !caExtensions[ext.Id.String()] {
+			return fmt.Errorf("unexpected extension %s", ext.Id)
+		}
+	}
+	// generateCA sets NotBefore backdate before now and NotAfter caValidity
+	// after; allow a minute for the time between the two.
+	if d := cert.NotAfter.Sub(cert.NotBefore) - (caValidity + backdate); d < -time.Minute || d > time.Minute {
+		return fmt.Errorf("validity of %v", cert.NotAfter.Sub(cert.NotBefore))
+	}
+	if cert.NotBefore.After(now.Add(backdate)) {
+		return errors.New("not valid yet")
+	}
+	return nil
+}
+
+var (
+	oidCommonName   = asn1.ObjectIdentifier{2, 5, 4, 3}
+	oidOrganization = asn1.ObjectIdentifier{2, 5, 4, 10}
+)
+
+// onlyCAName reports whether names (a parsed subject) is exactly common
+// name cn and organization caOrganization, once each, in any order and any
+// string encoding (Drivetek, see checkCATemplate).
+func onlyCAName(names []pkix.AttributeTypeAndValue, cn string) bool {
+	if len(names) != 2 {
+		return false
+	}
+	var sawCN, sawOrg bool
+	for _, n := range names {
+		v, ok := n.Value.(string)
+		switch {
+		case !ok:
+			return false
+		case n.Type.Equal(oidCommonName) && v == cn && !sawCN:
+			sawCN = true
+		case n.Type.Equal(oidOrganization) && v == caOrganization && !sawOrg:
+			sawOrg = true
+		default:
+			return false
+		}
+	}
+	return sawCN && sawOrg
+}
+
+// sameNames reports whether two parsed names hold the same attribute types
+// and values in the same order (Drivetek).
+func sameNames(a, b []pkix.AttributeTypeAndValue) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		av, aok := a[i].Value.(string)
+		bv, bok := b[i].Value.(string)
+		if !aok || !bok || !a[i].Type.Equal(b[i].Type) || av != bv {
+			return false
+		}
+	}
+	return true
+}
+
+// pointKeyID is the SHA-1 of the uncompressed public key point, the
+// subject key ID the macOS app gives its CA (Drivetek).
+func pointKeyID(pub *ecdsa.PublicKey) []byte {
+	k, err := pub.ECDH()
+	if err != nil {
+		return nil
+	}
+	sum := sha1.Sum(k.Bytes())
+	return sum[:]
 }
 
 func writeCA(dir string, cert *x509.Certificate, key *ecdsa.PrivateKey) error {

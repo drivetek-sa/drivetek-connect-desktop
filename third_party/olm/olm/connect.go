@@ -383,11 +383,15 @@ func (o *Olm) handleOlmError(msg websocket.WSMessage) {
 	}
 }
 
-func (o *Olm) handleTerminate(msg websocket.WSMessage) {
+// handleTerminate handles olm/terminate. Drivetek: ws is the client the
+// message came from, so a terminate that waited out a stop and a new start
+// doesn't close the new tunnel.
+func (o *Olm) handleTerminate(ws *websocket.Client, msg websocket.WSMessage) {
 	logger.Info("Received terminate message")
 
 	// Check if tunnel is still running
-	if !o.tunnelRunning {
+	// Drivetek: and still this one (see closeFor).
+	if !o.tunnelRunning || !o.isCurrentClient(ws) {
 		logger.Debug("Tunnel stopped, ignoring terminate message")
 		return
 	}
@@ -419,7 +423,10 @@ func (o *Olm) handleTerminate(msg websocket.WSMessage) {
 
 	network.ClearNetworkSettings()
 
-	o.Close()
+	// Drivetek: under lifecycleMu (see Close).
+	if !o.closeFor(ws) {
+		return
+	}
 
 	if o.olmConfig.OnTerminated != nil {
 		go o.olmConfig.OnTerminated()
@@ -432,7 +439,9 @@ func (o *Olm) handleTerminate(msg websocket.WSMessage) {
 // Otherwise olm stops and starts the tunnel itself, which is only safe when it
 // created the TUN device: StopTunnel closes a host-provided descriptor, and
 // StartTunnel would then reuse the stale number.
-func (o *Olm) handleRestart(msg websocket.WSMessage) {
+//
+// Drivetek: ws is the client the message came from (see handleTerminate).
+func (o *Olm) handleRestart(ws *websocket.Client, msg websocket.WSMessage) {
 	logger.Info("Received restart message")
 
 	if !o.tunnelRunning {
@@ -458,11 +467,25 @@ func (o *Olm) handleRestart(msg websocket.WSMessage) {
 	// Run on its own goroutine: StopTunnel closes the websocket and waits for
 	// the tunnel goroutine, which must not happen on the websocket's message
 	// handling path.
+	//
+	// Drivetek: the stop runs under lifecycleMu only while ws is still the
+	// running tunnel's client, and the start (startTunnel with the stopGen
+	// of this stop) gives up if a /disconnect or /switch-org took the lock
+	// in between. Upstream's unchecked StartTunnel undid them.
 	go func() {
-		if err := o.StopTunnel(); err != nil {
+		o.lifecycleMu.Lock()
+		if !o.tunnelRunning || o.websocket != ws {
+			o.lifecycleMu.Unlock()
+			logger.Info("Tunnel stopped or replaced before the restart; not restarting it")
+			return
+		}
+		if err := o.stopTunnelLocked(); err != nil {
+			o.lifecycleMu.Unlock()
 			logger.Error("Failed to stop tunnel for restart: %v", err)
 			return
 		}
-		o.StartTunnel(cfg)
+		gen := o.stopGen
+		o.lifecycleMu.Unlock()
+		o.startTunnel(cfg, gen, true)
 	}()
 }

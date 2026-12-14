@@ -7,12 +7,16 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/fosrl/newt/logger"
 
+	"github.com/t1nk333r/drivetek-connect-desktop/api"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
 	"github.com/t1nk333r/drivetek-connect-desktop/fingerprint"
 	"github.com/t1nk333r/drivetek-connect-desktop/managers/secretstore"
 	"github.com/t1nk333r/drivetek-connect-desktop/tunnel"
@@ -175,28 +179,93 @@ func (s *ManagerService) Update() {
 		refuse(err)
 		return
 	}
+	// An update restarts the manager, which disconnects every user. A
+	// standard user may do that only to themselves.
+	if s.elevatedToken == 0 && s.otherUsersActive() {
+		release()
+		refuse(errOtherUsersActive)
+		return
+	}
 	// Install the silently downloaded update, if any, instead of downloading
 	// again. A standard user may install an update that is already staged,
 	// but not start a download that disconnects everyone; checking and taking
 	// the staged update is one locked step, so the check can't go stale.
 	staged := takeStagedUpdate()
-	if s.elevatedToken == 0 && !staged {
+	if s.elevatedToken == 0 && staged == nil {
 		release()
 		refuse(errNotAdmin)
 		return
 	}
 	prepareUpdateRestart()
-	progress := updater.DownloadVerifyAndExecute(token, staged)
+	progress := updater.DownloadVerifyAndExecute(token, staged != nil)
 	go func() {
 		defer release()
+		// Every install of a staged update reports an activity after
+		// "Initializing" before it touches the staged files. An error before
+		// that is the updater refusing (an update in progress, a build that
+		// can't update itself, no elevation): the staged update is still
+		// good, so it goes back to wait for the next install.
+		activities := 0
 		for {
 			dp := <-progress
 			IPCServerNotifyUpdateProgress(dp)
+			if dp.Error != nil && activities <= 1 {
+				putBackStagedUpdate(staged)
+			}
 			if dp.Complete || dp.Error != nil {
 				return
 			}
+			activities++
 		}
 	}()
+}
+
+// errOtherUsersActive is returned to a standard user's Update while another
+// user would be disconnected by it.
+var errOtherUsersActive = errors.New("another user on this computer is using Drivetek Connect; only an administrator can install the update now")
+
+// otherUsersActive reports whether a user other than s's has a UI attached
+// or a running tunnel that is theirs while they are signed in.
+func (s *ManagerService) otherUsersActive() bool {
+	if s.clientUserKey == "" {
+		return true
+	}
+	managerServicesLock.RLock()
+	for m := range managerServices {
+		if m.clientUserKey != s.clientUserKey {
+			managerServicesLock.RUnlock()
+			return true
+		}
+	}
+	managerServicesLock.RUnlock()
+
+	activeTunnelsLock.RLock()
+	sessions := maps.Clone(activeTunnels)
+	activeTunnelsLock.RUnlock()
+	names := []string{tunnel.DefaultTunnelName}
+	for name := range sessions {
+		if name != tunnel.DefaultTunnelName {
+			names = append(names, name)
+		}
+	}
+	for _, name := range names {
+		if !tunnelRunning(name) {
+			continue
+		}
+		owner := runningTunnelOwner(name)
+		if owner == "" {
+			// Whose isn't known: someone else's unless this UI's session
+			// started it.
+			if session, tracked := sessions[name]; tracked && session != s.session {
+				return true
+			}
+			continue
+		}
+		if owner != s.clientUserKey && tunnelOwnerSignedIn(owner) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *ManagerService) IsCLIInstalled() bool {
@@ -227,9 +296,10 @@ var tunnelOwnershipLock sync.Mutex
 // belongs to someone else who is still signed in, so this client may not
 // replace or stop it. Administrators get no override: only the owner may,
 // and a tunnel whose owner signed out is free for anyone, so it can't lock
-// the next user out. A tunnel this manager has no session for (on Windows,
-// one still running after the manager restarted) is judged by the owner in
-// its config file.
+// the next user out. The owner is the user in the tunnel's config file, so
+// the same user in another Windows session counts as the owner, as does
+// the owner of a tunnel this manager has no session for (on Windows, one
+// still running after the manager restarted).
 func (s *ManagerService) tunnelHeldByOther(name string) bool {
 	if !tunnelRunning(name) {
 		return false
@@ -245,7 +315,7 @@ func (s *ManagerService) tunnelHeldByOther(name string) bool {
 		// Started from another session, but whose isn't known: keep it.
 		return tracked
 	}
-	if !tracked && owner == s.clientUserKey {
+	if s.clientUserKey != "" && owner == s.clientUserKey {
 		return false
 	}
 	return tunnelOwnerSignedIn(owner)
@@ -264,6 +334,11 @@ func (s *ManagerService) StartTunnel(config tunnel.Config) error {
 	// reach the server if the cache below came up empty.
 	config.InitialFingerprint = nil
 	config.InitialPostures = nil
+	// The tunnel settings come from the client too. While the machine config
+	// sets userSettingsDisabled they must be the machine's (and the
+	// server's), not whatever a client sends over IPC. Before the lock: it
+	// may ask the server.
+	enforceMachineTunnelSettings(&config)
 
 	tunnelOwnershipLock.Lock()
 	defer tunnelOwnershipLock.Unlock()
@@ -310,6 +385,186 @@ func (s *ManagerService) StartTunnel(config tunnel.Config) error {
 	state := tunnel.GetState()
 	IPCServerNotifyTunnelStateChange(state)
 	return nil
+}
+
+// enforceMachineTunnelSettings replaces the tunnel settings a client sent
+// with the ones the app computes (tunnel.Manager.buildConfig and
+// config.EffectiveSettings) when the machine config sets
+// userSettingsDisabled, and keeps the MTU within what a tunnel can use.
+func enforceMachineTunnelSettings(cfg *tunnel.Config) {
+	if sys := config.LoadSystemConfig(); sys.UserSettingsDisabled != nil && *sys.UserSettingsDisabled {
+		server := fetchServerSettingsWithin(cfg, sys, serverSettingsTimeout)
+		applyLockedTunnelSettings(cfg, &sys.Config, server)
+	}
+	cfg.MTU = clampMTU(cfg.MTU)
+}
+
+// serverSettingsTimeout is how long StartTunnel waits for the server's
+// client settings. The UI waits on StartTunnel with every other IPC call
+// held, so a slow server can't hold it for the API client's 30 seconds.
+var serverSettingsTimeout = 5 * time.Second
+
+// fetchServerSettingsWithin is fetchServerSettings, giving up after timeout:
+// then no server settings are used, so the machine's values hold. A request
+// still running then ends on its own, at the API client's timeout.
+func fetchServerSettingsWithin(cfg *tunnel.Config, sys *config.SystemConfig, timeout time.Duration) *config.ClientSettings {
+	// The fetch gets its own copy: StartTunnel goes on changing cfg if the
+	// fetch outlasts the timeout.
+	fetchCfg := *cfg
+	done := make(chan *config.ClientSettings, 1)
+	go func() { done <- fetchServerSettings(&fetchCfg, sys) }()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case settings := <-done:
+		return settings
+	case <-timer.C:
+		logger.Warn("IPC server: the server's client settings took over %s; using the machine's", timeout)
+		return nil
+	}
+}
+
+// fetchServerSettings asks the tunnel's server for the settings it manages
+// for the user, as the app does before it connects. The client's own copy
+// can't be trusted: a client could pass any value off as the server's. When
+// the server can't be asked, none are used, so the machine's values hold.
+// Replaced in tests.
+var fetchServerSettings = func(cfg *tunnel.Config, sys *config.SystemConfig) *config.ClientSettings {
+	if cfg.Endpoint == "" || cfg.OrgID == "" || cfg.UserToken == "" {
+		return nil
+	}
+	client := api.NewAPIClient(cfg.Endpoint, cfg.UserToken)
+	if sys.SessionCookieName != nil {
+		client.SetSessionCookieName(*sys.SessionCookieName)
+	}
+	settings, err := client.GetMyClientSettings(cfg.OrgID)
+	if err != nil {
+		logger.Warn("IPC server: could not fetch the server's client settings; using the machine's: %v", err)
+		return nil
+	}
+	return settings
+}
+
+// applyLockedTunnelSettings sets cfg's settings to what
+// config.EffectiveSettings resolves with machine as the only config layer (a
+// locked user's own settings don't apply), then server's on top.
+func applyLockedTunnelSettings(cfg *tunnel.Config, machine *config.Config, server *config.ClientSettings) {
+	dnsOverride := config.DefaultDNSOverride
+	if machine.DNSOverride != nil {
+		dnsOverride = *machine.DNSOverride
+	}
+	dnsTunnel := config.DefaultDNSTunnel
+	if machine.DNSTunnel != nil {
+		dnsTunnel = *machine.DNSTunnel
+	}
+	var primary, secondary string
+	if machine.PrimaryDNS != nil {
+		primary = *machine.PrimaryDNS
+	}
+	if machine.SecondaryDNS != nil {
+		secondary = *machine.SecondaryDNS
+	}
+	matchDomains := machine.MatchDomains
+	mtu := config.DefaultMTU
+	if machine.MTU != nil && *machine.MTU > 0 {
+		mtu = *machine.MTU
+	}
+	var preferLocalRoutes, exitNodeTakesPrecedence bool
+	if machine.PreferLocalRoutes != nil {
+		preferLocalRoutes = *machine.PreferLocalRoutes
+	}
+	if machine.ExitNodeTakesPrecedence != nil {
+		exitNodeTakesPrecedence = *machine.ExitNodeTakesPrecedence
+	}
+
+	if org, ok := machine.Orgs[cfg.OrgID]; ok {
+		if org.DNSOverride != nil {
+			dnsOverride = *org.DNSOverride
+		}
+		if org.DNSTunnel != nil {
+			dnsTunnel = *org.DNSTunnel
+		}
+		if org.PrimaryDNS != nil {
+			primary = *org.PrimaryDNS
+		}
+		if org.SecondaryDNS != nil {
+			secondary = *org.SecondaryDNS
+		}
+		if len(org.MatchDomains) > 0 {
+			matchDomains = org.MatchDomains
+		}
+		if org.MTU != nil {
+			mtu = *org.MTU
+		}
+		if org.PreferLocalRoutes != nil {
+			preferLocalRoutes = *org.PreferLocalRoutes
+		}
+		if org.ExitNodeTakesPrecedence != nil {
+			exitNodeTakesPrecedence = *org.ExitNodeTakesPrecedence
+		}
+	}
+
+	if server != nil {
+		if server.OverrideDNS != nil {
+			dnsOverride = *server.OverrideDNS
+		}
+		if server.TunnelDNS != nil {
+			dnsTunnel = *server.TunnelDNS
+		}
+		if server.ManagesUpstreamDNS() {
+			primary, secondary = ipOrEmpty(server.PrimaryDNS), ipOrEmpty(server.SecondaryDNS)
+		}
+		if len(server.MatchDomains) > 0 {
+			matchDomains = server.MatchDomains
+		}
+		if server.MTU != nil && *server.MTU >= config.MinMTU && *server.MTU <= config.MaxMTU {
+			mtu = *server.MTU
+		}
+		if server.PreferLocalRoutes != nil {
+			preferLocalRoutes = *server.PreferLocalRoutes
+		}
+		if server.ExitNodeTakesPrecedence != nil {
+			exitNodeTakesPrecedence = *server.ExitNodeTakesPrecedence
+		}
+	}
+
+	upstream := []string{}
+	if primary != "" {
+		upstream = append(upstream, primary+":53")
+	}
+	if secondary != "" {
+		upstream = append(upstream, secondary+":53")
+	}
+	cfg.OverrideDNS = dnsOverride
+	cfg.TunnelDNS = dnsTunnel
+	cfg.UpstreamDNS = upstream
+	cfg.MatchDomains = slices.Clone(matchDomains)
+	cfg.MTU = mtu
+	cfg.PreferLocalRoutes = preferLocalRoutes
+	cfg.ExitNodeTakesPrecedence = exitNodeTakesPrecedence
+}
+
+// ipOrEmpty is v when it is an IP address, else "": the server's upstream
+// DNS is used only when it is one, as the app does.
+func ipOrEmpty(v string) string {
+	if net.ParseIP(v) == nil {
+		return ""
+	}
+	return v
+}
+
+// clampMTU keeps an MTU within what a tunnel can use; none (0) is the
+// default.
+func clampMTU(mtu int) int {
+	switch {
+	case mtu <= 0:
+		return config.DefaultMTU
+	case mtu < config.MinMTU:
+		return config.MinMTU
+	case mtu > config.MaxMTU:
+		return config.MaxMTU
+	}
+	return mtu
 }
 
 func (s *ManagerService) StopTunnel() error {
@@ -394,7 +649,9 @@ func stopSessionTunnels(session uint32) {
 	}
 }
 
-// stopActiveTunnels stops every tunnel the manager started, for an update.
+// stopActiveTunnels stops every tunnel, for an update: the ones the manager
+// started and the default tunnel when it runs without a session (one from
+// before the manager restarted, see adoptRunningTunnel).
 func stopActiveTunnels() {
 	activeTunnelsLock.RLock()
 	tunnelNames := make([]string, 0, len(activeTunnels))
@@ -402,6 +659,14 @@ func stopActiveTunnels() {
 		tunnelNames = append(tunnelNames, name)
 	}
 	activeTunnelsLock.RUnlock()
+
+	name := tunnel.DefaultTunnelName
+	stopTunnelIf(name, func() bool {
+		activeTunnelsLock.RLock()
+		_, tracked := activeTunnels[name]
+		activeTunnelsLock.RUnlock()
+		return !tracked && tunnelRunning(name)
+	}, func() { logger.Info("Stopping tunnel: %s", name) })
 
 	for _, name := range tunnelNames {
 		stopTunnelIf(name, func() bool {

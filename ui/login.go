@@ -226,7 +226,7 @@ func loginStart(hostname string) {
 		return
 	}
 	if msg := loginServerError(hostname); msg != "" {
-		logger.Warn("Login: refusing server %s: %s", hostname, msg)
+		logger.Warn("Login: refusing server %s: %s", redactURLForLog(hostname), msg)
 		withSession(s, func() {
 			if s.cancel != nil {
 				s.cancel()

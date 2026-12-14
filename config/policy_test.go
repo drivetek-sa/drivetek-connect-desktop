@@ -47,10 +47,15 @@ func TestMergeConfigMachinePolicyWins(t *testing.T) {
 	if *m.MTU != 1400 || m.DNSOverride == nil || *m.AutoDownloadUpdatesEnabled {
 		t.Errorf("unlocked merge: %+v", m)
 	}
-	// Machine silent: the user's choice stands.
+	// Machine silent: the user's choice stands, but userSettingsDisabled is
+	// the machine's alone.
 	m = mergeConfig(&Config{}, user)
-	if !*m.AutoDownloadUpdatesEnabled || *m.UserSettingsDisabled {
+	if !*m.AutoDownloadUpdatesEnabled || m.UserSettingsDisabled != nil {
 		t.Errorf("machine silent: %+v", m)
+	}
+	m = mergeConfig(&Config{}, &Config{UserSettingsDisabled: boolPtr(true)})
+	if m.UserSettingsDisabled != nil {
+		t.Error("the user file locked settings")
 	}
 }
 

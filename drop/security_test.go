@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -98,9 +99,72 @@ func TestSafeFileNameTrimsAfterTruncating(t *testing.T) {
 			t.Errorf("SafeFileName(%d bytes) = %q (%d bytes)", len(in), got, len(got))
 		}
 	}
-	// A device name the cut leaves behind still gets its prefix.
-	if got := SafeFileName("CON" + strings.Repeat(" ", 200) + "x"); got != "_CON" {
-		t.Errorf("got %q, want _CON", got)
+	// Runs of spaces collapse, so padding can't hide anything; a device
+	// name with spaces before its extension still gets its prefix.
+	if got := SafeFileName("CON" + strings.Repeat(" ", 200) + "x"); got != "CON x" {
+		t.Errorf("got %q, want CON x", got)
+	}
+	if got := SafeFileName("CON  .txt"); got != "_CON .txt" {
+		t.Errorf("got %q, want _CON .txt", got)
+	}
+}
+
+func TestSafeFileNameHidesInvisibleCharacters(t *testing.T) {
+	for in, want := range map[string]string{
+		"report.pdf" + strings.Repeat(" ", 80) + ".exe":  "report.pdf .exe",
+		"a\u3000\u3000\u00A0b":                           "a b",
+		"one space\u00A0kept":                            "one space\u00A0kept",
+		"word\u2060joiner":                               "word_joiner",
+		"tag\U000E0041\U000E007F":                        "tag__",
+		"hangul\u3164filler\u115F\u1160\uFFA0":           "hangul_filler___",
+		"interlinear\uFFF9x":                             "interlinear_x",
+		"zwj\u200Dzwnj\u200Clrm\u200Erlm\u200Falm\u061C": "zwj\u200Dzwnj\u200Clrm\u200Erlm\u200Falm\u061C",
+	} {
+		if got := SafeFileName(in); got != want {
+			t.Errorf("SafeFileName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestFailuresEvictOldestWhenFull(t *testing.T) {
+	fails := &Failures{Max: 3, Hold: time.Hour}
+	fail := func(entries ...Entry) {
+		var errs []error
+		for _, e := range entries {
+			errs = append(errs, &FileError{Entry: e, Err: ErrHashMismatch})
+		}
+		fails.Record(nil, errors.Join(errs...))
+	}
+	var first []Entry
+	for i := 0; i < MaxTrackedFailures; i++ {
+		first = append(first, Entry{Name: fmt.Sprintf("f%d", i), Size: 1, Mtime: 1})
+	}
+	fail(first...)
+	late := Entry{Name: "late", Size: 1, Mtime: 1}
+	fail(late)
+	if _, ok := fails.count[late.Key()]; !ok {
+		t.Fatal("a new failure wasn't counted once full")
+	}
+	if _, ok := fails.count[first[0].Key()]; ok || len(fails.count) != MaxTrackedFailures {
+		t.Fatalf("oldest kept; %d counted", len(fails.count))
+	}
+}
+
+func TestRefusedRedirectIsNotANetworkError(t *testing.T) {
+	req := func(u string) *http.Request {
+		r, _ := http.NewRequest("GET", u, nil)
+		return r
+	}
+	err := CheckRedirect(req("https://evil.example/x"), []*http.Request{req("https://drop.example/x")})
+	if err == nil {
+		t.Fatal("off-host redirect allowed")
+	}
+	wrapped := &url.Error{Op: "Get", URL: "https://drop.example/x", Err: err}
+	if IsNetworkError(wrapped) {
+		t.Error("a refused redirect counted as a network error")
+	}
+	if !IsNetworkError(&url.Error{Op: "Get", URL: "https://drop.example/x", Err: errors.New("connection refused")}) {
+		t.Error("a connection failure no longer counts as a network error")
 	}
 }
 

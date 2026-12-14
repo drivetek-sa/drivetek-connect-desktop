@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/fosrl/newt/logger"
+	"github.com/t1nk333r/drivetek-connect-desktop/updater"
 	"golang.org/x/sys/windows"
 )
 
@@ -36,16 +37,27 @@ func IsCLIInstalled() bool {
 	return err == nil
 }
 
-// authorizeCLIInstall returns the token the installer runs with: the
-// connected user's elevated token, so only administrators can install.
+// authorizeCLIInstall returns the token the installer runs with: a copy of
+// the connected user's elevated token, so only administrators can install.
+// It is a copy because the service closes the original when that UI
+// disconnects, which can happen during the install; InstallCLI closes it.
 func authorizeCLIInstall(s *ManagerService) (userToken, error) {
 	if s.elevatedToken == 0 {
 		return 0, errors.New("manager is not running with elevated privileges")
 	}
-	return s.elevatedToken, nil
+	held, _, err := holdUpdateToken(s.elevatedToken)
+	if err != nil {
+		return 0, err
+	}
+	return userToken(held), nil
 }
 
+// InstallCLI downloads the CLI's installer and runs it with userToken, the
+// copy authorizeCLIInstall made, which it closes when done.
 func InstallCLI(userToken uintptr) error {
+	if userToken != 0 {
+		defer windows.Token(userToken).Close()
+	}
 	release, err := getLatestCLIRelease()
 	if err != nil {
 		return err
@@ -127,10 +139,23 @@ func runCLIInstaller(installerPath string, userToken uintptr) error {
 	}
 	defer devNull.Close()
 
+	// An environment the administrator's own registry can't change (see
+	// updater.MsiexecEnv). TEMP is the system temp folder, as for SYSTEM:
+	// the installer's own folder is read-only to administrators, and
+	// msiexec, which runs as the administrator, may need to write there.
+	windir, err := windows.GetSystemWindowsDirectory()
+	if err != nil {
+		return fmt.Errorf("finding the Windows folder: %w", err)
+	}
+	env, err := updater.MsiexecEnv(filepath.Join(windir, "Temp"))
+	if err != nil {
+		return err
+	}
 	attr := &os.ProcAttr{
 		Sys: &syscall.SysProcAttr{
 			Token: syscall.Token(userToken),
 		},
+		Env:   env,
 		Files: []*os.File{devNull, devNull, devNull},
 		Dir:   filepath.Dir(installerPath),
 	}
