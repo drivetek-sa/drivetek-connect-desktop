@@ -367,6 +367,7 @@ func newKeepAlive() *keepAlive {
 // startKeepAlive runs the keepalive until the daemon stops.
 func startKeepAlive() {
 	go func() {
+		pruneKeepAliveRecords()
 		ticker := time.NewTicker(keepAliveTick)
 		defer ticker.Stop()
 		for {
@@ -383,6 +384,37 @@ func startKeepAlive() {
 			keepAliveSupervisor.tick(time.Now())
 		}
 	}()
+}
+
+// pruneKeepAliveRecords removes the saved Always-On of a user namespace's
+// subordinate UIDs that attached before the daemon refused them, so the
+// keepalive stops looking after them. Only a UID inside a range in
+// /etc/subuid that also has no passwd entry is removed. Any other UID is
+// kept even without a passwd entry: at boot the daemon can start before
+// LDAP or SSSD answers, and removing a directory user's record would turn
+// their Always-On back on (config.DefaultAlwaysOn).
+func pruneKeepAliveRecords() {
+	entries, err := os.ReadDir(keepAliveDir())
+	if err != nil {
+		return
+	}
+	ranges := subordinateRanges()
+	if len(ranges) == 0 {
+		return
+	}
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok {
+			continue
+		}
+		uid, err := strconv.ParseUint(name, 10, 32)
+		if err != nil || !inSubordinateRange(uint32(uid), ranges) || localUIDKnown(uint32(uid)) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(keepAliveDir(), e.Name())); err == nil {
+			logger.Info("Always-On: removed the saved value of uid %d, a subordinate UID with no passwd entry", uid)
+		}
+	}
 }
 
 // kick makes the keepalive check every user now.
@@ -493,8 +525,9 @@ func (k *keepAlive) step(uid uint32, now time.Time) {
 	}
 }
 
-// userTunnels reports whether a tunnel started by uid, or by another user,
-// is running.
+// userTunnels reports whether a tunnel started by uid, or by another user
+// who is still signed in, is running. A signed-out user's tunnel is free
+// (tunnelHeldByOther), so it doesn't stop uid's keepalive from connecting.
 func userTunnels(uid uint32) (mine, other bool) {
 	tunnelProcsLock.Lock()
 	names := make([]string, 0, len(tunnelProcs))
@@ -502,12 +535,22 @@ func userTunnels(uid uint32) (mine, other bool) {
 		names = append(names, name)
 	}
 	tunnelProcsLock.Unlock()
+	owners := make(map[string]uint32, len(names))
 	activeTunnelsLock.RLock()
-	defer activeTunnelsLock.RUnlock()
 	for _, name := range names {
-		if owner, ok := activeTunnels[name]; ok && owner == uid {
+		if owner, ok := activeTunnels[name]; ok {
+			owners[name] = owner
+		}
+	}
+	activeTunnelsLock.RUnlock()
+	for _, name := range names {
+		owner, ok := owners[name]
+		switch {
+		case ok && owner == uid:
 			mine = true
-		} else {
+		case ok && !tunnelOwnerSignedIn(strconv.FormatUint(uint64(owner), 10)):
+			// Its owner signed out: free.
+		default:
 			other = true
 		}
 	}

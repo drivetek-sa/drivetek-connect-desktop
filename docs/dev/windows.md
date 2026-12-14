@@ -18,11 +18,20 @@ Double-clicking `DrivetekConnect.exe` (no args):
    installs/starts the service (`managers.InstallManager`) and requests a UI
    launch with retry (15s). Both refuse, with a message box, when the exe is
    not inside Program Files (`managers.CheckManagerLocation`): the service runs
-   it as SYSTEM, so a user-writable copy could later be swapped.
+   it as SYSTEM, so a user-writable copy could later be swapped. The check
+   and the service registration use the exe's final path
+   (`GetFinalPathNameByHandle`), so no junction in the path the exe was
+   started through ends up in the service's command line.
 3. Service stopped → try `service.Start()`, falling back to an elevated
-   `net start` (`cmd.exe` by its full System32 path). Then request the UI launch.
+   `net start` (`net.exe` by its full System32 path, run in System32). Then
+   request the UI launch.
 
 The service (`/managerservice`, `managers/service_windows.go`):
+- First secures `%ProgramData%\DrivetekConnect` (`config.SecureSystemDirs`,
+  see Data folder below). If that fails it doesn't run at all: it writes why
+  to the Application event log (source `DrivetekConnectManager`) and stderr,
+  not to its log file, which is in the folder it couldn't secure, and exits
+  with code 1.
 - Enables `SeTcbPrivilege` so `WTSQueryUserToken` works.
 - `startProcess(session)`: gets the user token, determines admin-ness (elevated,
   linked token, or Administrators member), creates 3 pipes, calls
@@ -36,9 +45,15 @@ The service (`/managerservice`, `managers/service_windows.go`):
   Administrator) does the UI run elevated.
 - Always-On: if the UI exits while Always-On is set for that SID, relaunch it.
 - On WTS logon: if the user has open-at-login or connect-at-start
-  (`launchUIAtLoginForSession` reads that user's LOCALAPPDATA), wait for
-  `explorer.exe` in the session (≤60s) so the tray icon can be added, then
-  launch.
+  (`launchUIAtLoginForSession`, which reads that user's config with
+  `sessionUserConfig`), wait for `explorer.exe` in the session (≤60s) so the
+  tray icon can be added, then launch. `sessionUserConfig` takes the folder
+  from the user's profile directory (`<profile>\AppData\Local`, not
+  LOCALAPPDATA from their environment, which their own registry sets),
+  requires a plain drive-letter path (`config.CheckLocalDrivePath`: no UNC,
+  `\\?\`, `\\.\` or device names) and opens the file while impersonating the
+  user (`asSessionUser`), so a junction or link there gets only the user's
+  access and no network login as the computer.
 - On WTS logoff: kill that session's UI, stop tunnels the session started.
 - At start: installs a staged update first if appropriate (see
   [updates.md](updates.md)), then relaunches UIs recorded before an update,
@@ -55,12 +70,12 @@ The service (`/managerservice`, `managers/service_windows.go`):
 | --- | --- | --- |
 | Service install/uninstall, tunnel services | `managers/install_windows.go` | Tunnel service name `DrivetekConnectTunnel$<name>`; Wintun driver DLL shipped in MSI |
 | UI process creation | `managers/uiprocess_windows.go` | env block from token, inherited handles via `EXTENDED_STARTUPINFO_PRESENT` |
-| Named pipes | `managers/ui_launcher_windows.go`, `managers/cli_secrets_pipe_windows.go` | SDDL `D:(A;;GA;;;WD)` (Everyone); ui-launch and ui-action refuse a session other than the caller's (`pipeClientSessionID`); CLI secrets identifies caller by client PID → token SID. The OLM pipe allows only SYSTEM, Administrators and the tunnel's owner SID |
-| Data folder | `config/secure_windows.go` | The manager service locks `%ProgramData%\DrivetekConnect` at startup, before logging: Users read, `Tunnels` SYSTEM+Admins only, `logs` create-and-append for Users; entries not owned by SYSTEM/Admins, or reparse points, are renamed `*.untrusted-<time>` |
+| Named pipes | `managers/ui_launcher_windows.go`, `managers/cli_secrets_pipe_windows.go` | SDDL `D:(A;;GA;;;WD)` (Everyone); ui-launch and ui-action refuse a session other than the caller's (`pipeClientSessionID`); CLI secrets identifies caller by client PID → token SID. The OLM pipe allows only SYSTEM, Administrators and the tunnel's owner SID; the UI's `dialOLM` (`tunnel/olmsocket_windows.go`) refuses a pipe whose server process isn't SYSTEM (or, when a standard user can't read that process's token, whose owner isn't SYSTEM or Administrators), since anyone can create the name first |
+| Data folder | `config/secure_windows.go` | The manager service locks `%ProgramData%\DrivetekConnect` at startup, before logging: Users read, `Tunnels` SYSTEM+Admins only, `logs` create-and-append for Users, OWNER RIGHTS entries so owning something never gives WRITE_DAC. Entries not owned by SYSTEM/Admins, reparse points and hard links are renamed `*.untrusted-<time>`. All checks and DACLs go through handles opened on the entry itself (`FILE_FLAG_OPEN_REPARSE_POINT`) and nothing is propagated to existing children (files in `Tunnels` and `logs` are set one by one). An existing `updates` folder gets the updater's SDDL (`config.UpdatesDirSDDL`) and its files SYSTEM+Admins only. Fails closed: if something can't be moved aside (each rename is retried for about 5s, and every stuck entry is listed, not just the first), or the root, `Tunnels` or `logs` isn't a SYSTEM/Admins-owned folder afterwards, the service doesn't run; the event log message names each path and says to close the app and delete or take ownership of it |
 | Admin token | `managers/token_windows.go` | `userToken = windows.Token` |
-| Secrets | `managers/secretstore/dpapi_windows.go`, `filestore_windows.go` | DPAPI as SYSTEM; dir/file SDDL SYSTEM+Admins only |
+| Secrets | `managers/secretstore/dpapi_windows.go`, `filestore_windows.go` | DPAPI as SYSTEM; dir/file SDDL SYSTEM+Admins only. `Credentials` and each user's folder are checked (folder, not a reparse point, SYSTEM/Admins owner) and get their SDDL again on every use; otherwise the store fails |
 | Credential Manager migration | `secrets/migrate_windows.go` | moves old Credential Manager entries into the service store |
-| CLI install | `managers/cli_installer_windows.go` | downloads CLI release (shared lookup in `managers/cli_release.go`) and runs its installer |
+| CLI install | `managers/cli_installer_windows.go` | downloads CLI release (shared lookup in `managers/cli_release.go`) into a new SYSTEM-only folder in `%WINDIR%\Temp` and runs its installer with System32's `msiexec.exe` |
 | Elevation | `elevate/` | `ShellExecute` runas; `doas_windows.go` runs as SYSTEM |
 | Updater | `updater/downloader_windows.go`, `msirunner_windows.go`, `staged_windows.go`, `authenticode_windows.go`, `winhttp/` | WinHTTP download, Authenticode check, msiexec |
 | Tray | `ui/tray_windows.go` | Wails systray; popup primed off-screen at startup (`primeTrayWindow`); WebView2 draws a stale frame when shown, so the popup opens off-screen at -32000, draws, then moves (`trayOpensOffscreen = true`) |
@@ -84,7 +99,9 @@ The service (`/managerservice`, `managers/service_windows.go`):
 - Custom actions: `UninstallCleanup` runs `DrivetekConnect.exe /uninstallcleanup` as
   SYSTEM on removal (not upgrade), after `StopServices`, to take the DNS block
   page CA out of LocalMachine\ROOT and delete its key in
-  `%ProgramData%\olm\blockpage`.
+  `%ProgramData%\olm\blockpage`. The key is left alone if that folder or
+  its parent isn't owned by SYSTEM/Administrators or is a link; the NRPT
+  cleanup runs either way.
 - Custom actions: install WebView2 via bootstrapper when not present
   (registry search for machine/user WebView2), clean up an orphaned manager
   service from older installs (`WixToolset.Util.wixext`).
@@ -113,8 +130,10 @@ config file, logs and DPAPI entries are migrated at startup (see
 - Put Win32/registry/service code in a `_windows.go` file, and give Linux a
   same-named stub or real implementation in `_linux.go` (even if it just
   returns an error), so shared code compiles on both.
-- If the manager needs to read something per-user, use the session's token
-  (`localAppDataForSession`), never the service's env.
+- If the manager needs to read something per-user, find it from the
+  session's token (`localAppDataForToken`) and open it while impersonating
+  the user (`asSessionUser`, as `sessionUserConfig` does), never as SYSTEM
+  and never from the service's or the user's environment.
 - Admin-only actions: check `s.elevatedToken != 0` in the `ManagerService`
   method; on Linux the same field means root/sudo/wheel/admin.
 - Cross-compile check from Linux: `GOOS=windows go vet -unsafeptr=false ./...`

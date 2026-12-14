@@ -13,14 +13,24 @@ const (
 	// DefaultFailureHold is how long a file on hold is left alone before one
 	// more try.
 	DefaultFailureHold = 30 * time.Minute
+	// MaxTrackedFailures bounds how many files Failures remembers. Past it,
+	// further failing files aren't counted (they're tried every round), so a
+	// server listing a huge number of failing files can't grow the memory.
+	MaxTrackedFailures = 1024
 )
 
 // Failures counts each file's failed collects in a row (by Entry.Key), so a
 // file that keeps failing, such as one too large for the disk, isn't
 // downloaded again every round. After Max failures the file is on hold: Skip
 // leaves it out for Hold, then it gets one more try. A file over the size
-// limit goes on hold at once, since trying again can't help. The zero value
-// uses DefaultMaxFailures and DefaultFailureHold.
+// limit goes on hold at once, since trying again can't help. Network failures
+// don't count (see IsNetworkError). The zero value uses DefaultMaxFailures and
+// DefaultFailureHold.
+//
+// Only files in the server's current listing are remembered: Collect calls
+// skip for every listed file, so Skip notes which files are listed, and
+// Record then forgets the others. A file whose size or mtime changed is a new
+// key, and the old one goes. At most MaxTrackedFailures files are remembered.
 type Failures struct {
 	Max  int
 	Hold time.Duration
@@ -30,6 +40,9 @@ type Failures struct {
 	mu    sync.Mutex
 	count map[string]int
 	until map[string]time.Time
+	// listed holds the keys Skip saw since the last Record; nil when no
+	// listing was seen, which keeps everything.
+	listed map[string]bool
 }
 
 func (f *Failures) max() int {
@@ -53,23 +66,44 @@ func (f *Failures) clock() time.Time {
 	return time.Now()
 }
 
-// Skip reports whether e is on hold; use it as Collect's skip.
+// Skip reports whether e is on hold; use it as Collect's skip (call it for
+// every listed file, before any other skip check, so Record knows the
+// listing).
 func (f *Failures) Skip(e Entry) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.clock().Before(f.until[e.Key()])
+	key := e.Key()
+	if f.listed == nil {
+		f.listed = map[string]bool{}
+	}
+	f.listed[key] = true
+	return f.clock().Before(f.until[key])
 }
 
 // Record notes the outcome of a Collect: arrivals clear their file's count,
-// failures add to it. It returns the failures that have just put their file
-// on hold for the first time, for the caller to report once rather than every
-// round. A canceled collect, and a file saved but not deleted (the caller
-// skips those itself), don't count.
+// failures add to it, and files no longer listed are forgotten. It returns
+// the failures that have just put their file on hold for the first time, for
+// the caller to report once rather than every round. A canceled collect, a
+// network failure, and a file saved but not deleted (the caller skips those
+// itself), don't count.
 func (f *Failures) Record(got []Arrival, err error) []*FileError {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.count == nil {
 		f.count, f.until = map[string]int{}, map[string]time.Time{}
+	}
+	if f.listed != nil {
+		for key := range f.count {
+			if !f.listed[key] {
+				delete(f.count, key)
+			}
+		}
+		for key := range f.until {
+			if !f.listed[key] {
+				delete(f.until, key)
+			}
+		}
+		f.listed = nil
 	}
 	for _, a := range got {
 		if !a.Undeleted {
@@ -79,10 +113,13 @@ func (f *Failures) Record(got []Arrival, err error) []*FileError {
 	}
 	var held []*FileError
 	for _, fe := range FileErrors(err) {
-		if errors.Is(fe.Err, ErrNotDeleted) || errors.Is(fe.Err, context.Canceled) {
+		if errors.Is(fe.Err, ErrNotDeleted) || errors.Is(fe.Err, context.Canceled) || IsNetworkError(fe.Err) {
 			continue
 		}
 		key := fe.Entry.Key()
+		if _, known := f.count[key]; !known && len(f.count) >= MaxTrackedFailures {
+			continue
+		}
 		n := f.count[key] + 1
 		if errors.Is(fe.Err, ErrTooLarge) && n < f.max() {
 			n = f.max()
@@ -101,6 +138,6 @@ func (f *Failures) Record(got []Arrival, err error) []*FileError {
 // Reset forgets every count, e.g. when the server changes.
 func (f *Failures) Reset() {
 	f.mu.Lock()
-	f.count, f.until = nil, nil
+	f.count, f.until, f.listed = nil, nil, nil
 	f.mu.Unlock()
 }

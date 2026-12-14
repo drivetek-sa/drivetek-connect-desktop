@@ -31,6 +31,21 @@ func loginServerError(hostname string) string {
 	return ""
 }
 
+// redactURLForLog returns u without its query, fragment or user info, for
+// logs: the sign-in page's query carries the device code (which can take the
+// session until it is approved) and the account's email.
+func redactURLForLog(u string) string {
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Scheme == "" {
+		return "<url>"
+	}
+	r := parsed.Scheme + "://" + parsed.Host + parsed.EscapedPath()
+	if parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
+		r += " (query omitted)"
+	}
+	return r
+}
+
 // appendAuthPathToURL appends the authPath query param to baseURL when authPath is non-empty.
 func appendAuthPathToURL(baseURL string, authPath string) string {
 	authPath = strings.TrimSpace(authPath)

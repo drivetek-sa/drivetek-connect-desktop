@@ -27,7 +27,7 @@ import (
 // it came from is kept beside it, and both are verified again before installing, so
 // a file planted or swapped in that directory is never installed.
 const (
-	stagedDirName      = "updates"
+	stagedDirName      = config.UpdatesDirName
 	stagedMsiName      = "pending.msi"
 	stagedManifestName = "pending.sig"
 	partialSuffix      = ".part"
@@ -114,7 +114,9 @@ func ensureStagedDir() error {
 			return fmt.Errorf("untrusted update directory: %w", err)
 		}
 	}
-	sd, err := windows.SecurityDescriptorFromString("O:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	// The manager service gives an existing folder the same DACL at startup
+	// (config.SecureSystemDirs).
+	sd, err := windows.SecurityDescriptorFromString("O:SY" + config.UpdatesDirSDDL)
 	if err != nil {
 		return err
 	}

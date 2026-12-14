@@ -59,6 +59,12 @@ can stop tunnels cleanly (restoring DNS/routes).
 ## Daemon socket protocol (`managers/daemon_linux.go`, `managers/ui_launcher_linux.go`)
 
 Every connection: 10s deadline, `SO_PEERCRED` gives uid + pid, then one request byte.
+Only UIDs with a passwd entry are served (a user namespace's subordinate UIDs
+have none). The accept loop does no NSS lookup: it checks the per-UID and
+global allowances and refuses a UID recently found unknown; the request's own
+goroutine then runs `user.LookupId` (at most 4 at once). Answers are cached,
+known for 60s and unknown for 5s, since NSS (LDAP, SSSD) may not be up yet;
+a failed lookup lets the caller in.
 
 | Byte | Request | Reply |
 | --- | --- | --- |
@@ -104,7 +110,7 @@ The UI's Quit clears Always-On first, so a quit doesn't trigger a relaunch.
 
 ### Always-On keepalive (Drivetek, `managers/keepalive_linux.go`)
 
-Added 2026-12-13 after Luna lost its tunnel for hours: the daemon was
+Added 2026-12-13 after a machine lost its tunnel for hours: the daemon was
 restarted at 01:10, the UI exited with it, the in-memory Always-On was gone,
 and nothing started the UI again (the restart state above fixes that one
 case). Upstream also gave up after 5 relaunches in a minute or one failed
@@ -115,7 +121,11 @@ launch and cleared Always-On, and a tunnel stopped by an error stayed down.
   first time the daemon is asked about a uid; `setUserAlwaysOn` writes it when
   the value changes. A uid with no file gets `config.DefaultAlwaysOn` (true).
   The file is created on a user's first UI attach, so only users who have
-  opened the app are looked after.
+  opened the app are looked after. At start the daemon removes the files of
+  UIDs inside an `/etc/subuid` range that have no passwd entry (namespace
+  UIDs that attached before they were refused); any other UID's file is
+  kept, since a directory user may be invisible until NSS is up (the unit
+  is ordered `After=nss-user-lookup.target`, OpenRC `after sssd nslcd nscd`).
 - **Who turns it off:** only the user. Disconnect (tray, window or bar
   widget), Quit, removing the active account, or `--keepalive pause`. Connect
   and `--keepalive resume` turn it on. A failed connect, an error stop or a

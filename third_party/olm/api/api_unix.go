@@ -31,10 +31,14 @@ func createSocketListener(socketPath string, restricted bool, owner string) (net
 		return nil, fmt.Errorf("failed to listen on Unix socket: %w", err)
 	}
 
-	// Set socket permissions to allow access
-	if err := os.Chmod(socketPath, 0666); err != nil {
-		listener.Close()
-		return nil, fmt.Errorf("failed to set socket permissions: %w", err)
+	// Set socket permissions to allow access. Drivetek: only unrestricted;
+	// restrictListener sets the mode of a restricted socket, so it is never
+	// open to every user even briefly.
+	if !restricted {
+		if err := os.Chmod(socketPath, 0666); err != nil {
+			listener.Close()
+			return nil, fmt.Errorf("failed to set socket permissions: %w", err)
+		}
 	}
 
 	if restricted {

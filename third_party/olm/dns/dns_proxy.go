@@ -96,6 +96,12 @@ type DNSProxy struct {
 	// whole like blocklist.
 	allowList atomic.Pointer[Blocklist]
 
+	// exitNodeSource is the exit node's secondary address on the tunnel
+	// interface while one is connected (Drivetek): the host may pick it as
+	// the source of its queries, so handlePacket accepts it as well as
+	// tunnelIP. Nil or invalid when none.
+	exitNodeSource atomic.Pointer[netip.Addr]
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -353,6 +359,36 @@ func (p *DNSProxy) Stop() {
 // Drivetek: see Start.
 func dropPacket([]byte) bool { return true }
 
+// SetExitNodeSource records the exit node's secondary address on the tunnel
+// interface (an invalid Addr when none), whose queries handlePacket also
+// serves (Drivetek).
+func (p *DNSProxy) SetExitNodeSource(addr netip.Addr) {
+	p.exitNodeSource.Store(&addr)
+}
+
+// fromThisHost reports whether an IPv4 packet going up the tunnel to the
+// proxy came from this host: the host routes the utility subnet out of the
+// tunnel interface, so its queries carry one of that interface's addresses,
+// while forwarded packets keep their LAN source (Drivetek). Without a
+// recorded tunnel IP there is nothing to compare with, so everything passes
+// as before.
+func (p *DNSProxy) fromThisHost(packet []byte) bool {
+	if !p.tunnelIP.Is4() {
+		return true
+	}
+	if len(packet) < 20 || packet[0]>>4 != 4 {
+		return false
+	}
+	src := netip.AddrFrom4([4]byte(packet[12:16]))
+	if src == p.tunnelIP {
+		return true
+	}
+	if ex := p.exitNodeSource.Load(); ex != nil && ex.IsValid() && src == *ex {
+		return true
+	}
+	return false
+}
+
 func (p *DNSProxy) GetProxyIP() netip.Addr {
 	return p.proxyIP
 }
@@ -366,6 +402,12 @@ func (p *DNSProxy) Stopped() bool {
 func (p *DNSProxy) handlePacket(packet []byte) bool {
 	if len(packet) < 20 {
 		return false // Don't drop, malformed
+	}
+	// Drivetek: serve only this host. With IP forwarding on (a Docker host,
+	// say), a LAN host routing the utility subnet through this machine
+	// could otherwise use the proxy and the block page.
+	if !p.fromThisHost(packet) {
+		return true // drop
 	}
 
 	// UDP 53 is DNS. All TCP goes to the netstack: DNS over TCP and the block

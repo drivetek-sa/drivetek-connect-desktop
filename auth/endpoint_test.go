@@ -41,7 +41,7 @@ func TestLoginFailureKeepsCurrentEndpoint(t *testing.T) {
 
 	client := api.NewAPIClient("https://current.example.com", "current-token")
 	var expired atomic.Bool
-	client.SetOnUnauthorized(func() { expired.Store(true) })
+	client.SetOnUnauthorized(func(string, string) { expired.Store(true) })
 	am := NewAuthManager(client, &config.ConfigManager{}, nil, nil)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

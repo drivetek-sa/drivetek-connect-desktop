@@ -32,16 +32,24 @@ jobs:
       - name: Install tools
         run: pacman -Syu --noconfirm --needed base-devel git openssh
 
+      - name: Check the tag
+        shell: bash
+        run: |
+          set -eu
+          # [[ =~ ]] matches the whole value, so a multi-line input can't pass.
+          if ! [[ $TAG =~ ^dtc-[0-9]+\.[0-9]+$ ]]; then
+            echo "Not a release tag (expected dtc-X.Y)" >&2; exit 1
+          fi
+
+      # refs/tags/: actions/checkout prefers a branch with the same name.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
 
       - name: Make the PKGBUILD
         run: |
           set -eu
-          case "$TAG" in dtc-*) ;; *) echo "Not a release tag: $TAG" >&2; exit 1 ;; esac
           VERSION="${TAG#dtc-}"
-          case "$VERSION" in *-*) echo "Not packaging prerelease $TAG" >&2; exit 1 ;; esac
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
           sum() { curl -fsSL "$base/drivetek-connect-client-$1-${VERSION}.pkg.tar.zst" | sha256sum | cut -d' ' -f1; }
           amd64=$(sum amd64)

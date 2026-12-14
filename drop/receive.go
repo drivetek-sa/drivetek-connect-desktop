@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -45,15 +48,60 @@ var ErrNoSpace = errors.New("not enough free disk space; left on the server")
 // ErrSizeMismatch is a download longer than the size the server listed.
 var ErrSizeMismatch = errors.New("download is larger than the server listed; left on the server")
 
+// ErrStalled is a download that received nothing for StallTimeout.
+var ErrStalled = errors.New("download stalled")
+
+// IsNetworkError reports whether err is the connection failing rather than the
+// file or the server's answer about it: the request couldn't be sent or its
+// answer read (*url.Error, net.Error, a body cut short), a download stalled,
+// or a deadline passed. Such a failure says nothing about the file, so it
+// doesn't count toward putting it on hold.
+func IsNetworkError(err error) bool {
+	var urlErr *url.Error
+	var netErr net.Error
+	return errors.As(err, &urlErr) || errors.As(err, &netErr) ||
+		errors.Is(err, ErrStalled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
+}
+
 // FileError is the failure of one file in a Collect.
 type FileError struct {
 	Entry Entry
 	Err   error
 }
 
-// Error quotes the name, which comes from the server, so a crafted name can't
-// forge log lines.
-func (e *FileError) Error() string { return fmt.Sprintf("%q: %v", e.Entry.Name, e.Err) }
+// Error shows the name as SafeFileName makes it (at most 200 bytes, no control
+// or bidi characters) and quotes it, and cuts the cause short, since both come
+// from the server: a crafted name can't forge log lines, and a huge one can't
+// flood the log (the cause of a failed request repeats the name in its URL).
+func (e *FileError) Error() string {
+	return fmt.Sprintf("%q: %s", SafeFileName(e.Entry.Name), ShortError(e.Err, maxCauseLen))
+}
+
+// maxCauseLen bounds the cause in a FileError's message.
+const maxCauseLen = 300
+
+// ShortError is err's message with control characters replaced and cut to
+// about max bytes, for logs and notifications that show text from the server.
+func ShortError(err error, max int) string {
+	if err == nil {
+		return ""
+	}
+	s := strings.Map(func(r rune) rune {
+		if r < 0x20 || r >= 0x7F && r <= 0x9F || spoofingFormatChar(r) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(err.Error(), "�"))
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !isRuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
+}
 
 func (e *FileError) Unwrap() error { return e.Err }
 
@@ -247,7 +295,7 @@ func (c *Client) collectOne(ctx context.Context, inbox string, e Entry, dir stri
 	}
 	if err != nil {
 		if dctx.Err() != nil && ctx.Err() == nil {
-			err = fmt.Errorf("download stalled for %v", StallTimeout)
+			err = fmt.Errorf("%w for %v", ErrStalled, StallTimeout)
 		}
 		return "", err
 	}
@@ -314,7 +362,8 @@ func syncDir(dir string) {
 
 // renameFree moves tmp to the first free name in dir. os.Link fails when the
 // target exists, so two receivers can't take the same name; where hard links
-// aren't supported it falls back to a checked rename.
+// aren't supported it falls back to renameNoReplace, which also never
+// replaces an existing file.
 func renameFree(tmp, dir, name string) (string, error) {
 	var target string
 	_, err := FreeName(name, func(candidate string) (bool, error) {
@@ -324,10 +373,10 @@ func renameFree(tmp, dir, name string) (string, error) {
 		} else if errors.Is(err, os.ErrExist) {
 			return true, nil
 		}
-		if _, err := os.Lstat(target); err == nil {
-			return true, nil
-		}
-		if err := os.Rename(tmp, target); err != nil {
+		if err := renameNoReplace(tmp, target); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return true, nil
+			}
 			return false, err
 		}
 		return false, nil
@@ -337,6 +386,24 @@ func renameFree(tmp, dir, name string) (string, error) {
 	}
 	os.Remove(tmp) // gone already after a rename
 	return target, nil
+}
+
+// renameReserved is renameNoReplace for file systems that can't refuse an
+// existing target themselves: it first takes the name by creating an empty
+// file there with O_EXCL, which fails if the name exists, then renames onto
+// that file of its own. Another receiver's O_EXCL fails meanwhile, so no one
+// else's file is replaced.
+func renameReserved(from, to string) error {
+	f, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	f.Close()
+	if err := os.Rename(from, to); err != nil {
+		os.Remove(to)
+		return err
+	}
+	return nil
 }
 
 // windowsReserved are names Windows refuses for a file, with any extension.
@@ -366,18 +433,21 @@ func SafeFileName(name string) string {
 		return r
 	}, name)
 	name = strings.TrimLeft(strings.TrimSpace(name), ".")
-	name = strings.TrimRight(name, ". ")
+	// Trimmed again after the cut, which can leave a trailing dot or space
+	// (Windows drops those, so the file would get another name than shown).
+	name = strings.TrimRight(truncateName(strings.TrimRight(name, ". "), 200), ". ")
 	if name == "" {
 		return "file"
 	}
+	// Checked after the cut too: cutting "CON    x.txt" can leave "CON    .txt".
 	stem := name
 	if i := strings.IndexByte(stem, '.'); i >= 0 {
 		stem = stem[:i]
 	}
 	if windowsReserved[strings.ToUpper(strings.TrimSpace(stem))] {
-		name = "_" + name
+		name = strings.TrimRight(truncateName("_"+name, 200), ". ")
 	}
-	return truncateName(name, 200)
+	return name
 }
 
 // spoofingFormatChar reports whether r is an invisible format character that

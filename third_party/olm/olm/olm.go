@@ -39,12 +39,28 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
+// Drivetek: limits on /jit-connect (see its handler in NewOlm's API setup).
+const (
+	// maxPendingPeerInits bounds the peer init senders in stopPeerInits.
+	maxPendingPeerInits = 256
+	// peerInitEntryTTL is how long a /jit-connect entry stays in
+	// stopPeerInits: past its sender's 10 tries 2 s apart.
+	peerInitEntryTTL = 30 * time.Second
+)
+
 type Olm struct {
 	privateKey wgtypes.Key
 	logFile    *os.File
 
 	registered    bool
 	tunnelRunning bool
+	// lifecycleMu serializes StartTunnel's setup, StopTunnel and SwitchOrg
+	// (Drivetek; see StartTunnel). Never held while the tunnel runs.
+	lifecycleMu sync.Mutex
+	// stopGen counts stop requests (Drivetek; under lifecycleMu). SwitchOrg
+	// starts its new tunnel in a goroutine; a stop that takes the lock
+	// first bumps this, and the pending start sees it and gives up.
+	stopGen uint64
 
 	uapiListener net.Listener
 	dev          *device.Device
@@ -63,6 +79,11 @@ type Olm struct {
 	// queryLogEnabled is whether the server wants DNS queries reported.
 	queryLogEnabled bool
 	blocklistSeq    atomic.Uint64
+	// blocklistPending is the newest blocklist message not yet decoded, and
+	// blocklistWorker whether runBlocklistWorker is running (Drivetek).
+	// Guarded by blocklistMu.
+	blocklistPending *blocklistJob
+	blocklistWorker  bool
 	// pageBlocklist holds the blocked domains that get the block page at
 	// pageURL instead of a failed lookup. Guarded by blocklistMu.
 	pageBlocklist *dns.Blocklist
@@ -486,6 +507,13 @@ func (o *Olm) registerAPICallbacks() {
 
 			chainId := generateChainId()
 			o.peerSendMu.Lock()
+			// Drivetek: bound the senders a local client can start. Each
+			// request added a map entry that stayed after its sender gave
+			// up (10 tries, 2 s apart) unless the server answered.
+			if len(o.stopPeerInits) >= maxPendingPeerInits {
+				o.peerSendMu.Unlock()
+				return fmt.Errorf("too many pending connect requests, try again shortly")
+			}
 			stopFunc, _ := o.websocket.SendMessageInterval("olm/wg/server/peer/init", map[string]interface{}{
 				"siteId":     req.Site,
 				"resourceId": req.Resource,
@@ -493,6 +521,13 @@ func (o *Olm) registerAPICallbacks() {
 			}, 2*time.Second, 10)
 			o.stopPeerInits[chainId] = stopFunc
 			o.peerSendMu.Unlock()
+			// The sender has stopped by then; drop its entry if no
+			// handshake did.
+			time.AfterFunc(peerInitEntryTTL, func() {
+				o.peerSendMu.Lock()
+				delete(o.stopPeerInits, chainId)
+				o.peerSendMu.Unlock()
+			})
 
 			return nil
 		},
@@ -558,6 +593,33 @@ func (o *Olm) stopDNSWatchdog() {
 }
 
 func (o *Olm) StartTunnel(config TunnelConfig) {
+	o.startTunnel(config, 0, false)
+}
+
+// startTunnel is StartTunnel; with checkGen it starts only if no stop has
+// been requested since stopGen was gen (Drivetek, for SwitchOrg).
+func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
+	// Drivetek: the check-and-set of tunnelRunning and the setup up to
+	// tunnelWg.Add run under lifecycleMu, as do StopTunnel and SwitchOrg.
+	// Upstream checked the flag unlocked, so a /switch-org racing a
+	// /disconnect (or two /switch-org calls) could run two StartTunnels at
+	// once, and a StopTunnel during setup found nothing to wait for. It is
+	// released before the tunnel runs, since StartTunnel blocks until stop.
+	o.lifecycleMu.Lock()
+	lifecycleLocked := true
+	releaseLifecycle := func() {
+		if lifecycleLocked {
+			lifecycleLocked = false
+			o.lifecycleMu.Unlock()
+		}
+	}
+	defer releaseLifecycle()
+
+	if checkGen && o.stopGen != gen {
+		// Drivetek: a stop came in after the org switch that queued this start.
+		logger.Info("Tunnel stopped after the org switch; not starting it")
+		return
+	}
 	if o.tunnelRunning {
 		logger.Info("Tunnel already running")
 		return
@@ -776,12 +838,8 @@ func (o *Olm) StartTunnel(config TunnelConfig) {
 		}
 
 		var exitNodeData exitnode.ExitNodeData
-		jsonData, err := json.Marshal(msg.Data)
-		if err != nil {
-			logger.Error("Error marshaling exit node data: %v", err)
-			return
-		}
-		if err := json.Unmarshal(jsonData, &exitNodeData); err != nil {
+		// Drivetek: msg.Data is raw JSON (websocket.WSMessage), no re-marshal.
+		if err := json.Unmarshal(msg.Data, &exitNodeData); err != nil {
 			logger.Error("Error unmarshaling exit node data: %v", err)
 			return
 		}
@@ -986,6 +1044,7 @@ func (o *Olm) StartTunnel(config TunnelConfig) {
 	// Indicate that tunnel is starting
 	o.tunnelWg.Add(1)
 	defer o.tunnelWg.Done()
+	releaseLifecycle() // Drivetek: StopTunnel can now cancel and wait for us
 
 	// Connect to the WebSocket server
 	if err := o.websocket.Connect(); err != nil {
@@ -1171,7 +1230,16 @@ func (o *Olm) Close() {
 // StopTunnel stops just the tunnel process and websocket connection
 // without shutting down the entire application
 func (o *Olm) StopTunnel() error {
+	o.lifecycleMu.Lock() // Drivetek: see StartTunnel
+	defer o.lifecycleMu.Unlock()
+	return o.stopTunnelLocked()
+}
+
+// stopTunnelLocked is StopTunnel with lifecycleMu held (Drivetek).
+func (o *Olm) stopTunnelLocked() error {
 	logger.Info("Stopping tunnel process")
+	// Drivetek: cancels a start SwitchOrg queued, even when nothing runs yet.
+	o.stopGen++
 
 	if !o.tunnelRunning {
 		logger.Debug("Tunnel not running, nothing to stop")
@@ -1238,8 +1306,12 @@ func (o *Olm) GetStatus() api.StatusResponse {
 
 func (o *Olm) SwitchOrg(orgID string) error {
 	logger.Info("Processing org switch request to orgId: %s", orgID)
+	// Drivetek: one lifecycle change at a time (see StartTunnel). The
+	// StartTunnel below waits for the lock, then finds the tunnel stopped.
+	o.lifecycleMu.Lock()
+	defer o.lifecycleMu.Unlock()
 	// stop the tunnel
-	if err := o.StopTunnel(); err != nil {
+	if err := o.stopTunnelLocked(); err != nil {
 		return fmt.Errorf("failed to stop existing tunnel: %w", err)
 	}
 
@@ -1253,7 +1325,9 @@ func (o *Olm) SwitchOrg(orgID string) error {
 	// which StartTunnel would otherwise treat as statically configured.
 	cfg := o.startConfig
 	cfg.OrgID = orgID
-	go o.StartTunnel(cfg)
+	// Drivetek: the start runs after this returns and releases lifecycleMu;
+	// a StopTunnel that takes the lock first cancels it (stopGen).
+	go o.startTunnel(cfg, o.stopGen, true)
 
 	return nil
 }

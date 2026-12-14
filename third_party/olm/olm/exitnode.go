@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 
 	"github.com/fosrl/newt/logger"
@@ -34,6 +35,12 @@ func (o *Olm) connectExitNode(cfg ExitNodeConfig) error {
 	if cfg.PublicKey == "" || cfg.Endpoint == "" || cfg.ServerIP == "" || cfg.TunnelIP == "" {
 		return fmt.Errorf("incomplete exit node configuration")
 	}
+	// Drivetek: a malformed server-sent key is an error here, not an
+	// os.Exit in util.FixKey (see peers/wgkey.go).
+	publicKeyHex, err := peers.FixKey(cfg.PublicKey)
+	if err != nil {
+		return fmt.Errorf("refusing exit node: %w", err)
+	}
 
 	o.exitNodeMu.Lock()
 	defer o.exitNodeMu.Unlock()
@@ -42,38 +49,54 @@ func (o *Olm) connectExitNode(cfg ExitNodeConfig) error {
 	if dev == nil {
 		return fmt.Errorf("wireguard device not initialized")
 	}
-
-	if o.exitNode != nil && o.exitNode.PublicKey == cfg.PublicKey &&
-		o.exitNode.Endpoint == cfg.Endpoint && o.exitNode.ServerIP == cfg.ServerIP &&
-		o.exitNode.TunnelIP == cfg.TunnelIP {
-		if !slicesEqual(o.exitNode.Aliases, cfg.Aliases) {
-			logger.Info("Already connected to exit node %s, updating aliases", cfg.PublicKey)
-			o.updateExitNodeAliasesLocked(cfg.Aliases)
-		} else {
-			logger.Info("Already connected to exit node %s, ignoring duplicate connect message", cfg.PublicKey)
-		}
-		return nil
+	if err := o.checkExitNodeAddrs(cfg); err != nil {
+		return fmt.Errorf("refusing exit node: %w", err)
+	}
+	// Drivetek: compare parsed values, not the server's strings, so a sync
+	// that spells the same exit node differently ("host" vs "host:21820",
+	// "100.89.0.7" vs "100.89.0.7/32") doesn't tear it down and rebuild it.
+	want, err := exitNodeIdentityOf(cfg)
+	if err != nil {
+		return fmt.Errorf("refusing exit node: %w", err)
 	}
 
-	if o.exitNode != nil && o.exitNode.PublicKey != cfg.PublicKey {
+	if o.exitNode != nil {
+		if have, err := exitNodeIdentityOf(*o.exitNode); err == nil && have == want {
+			if !slicesEqual(o.exitNode.Aliases, cfg.Aliases) {
+				logger.Info("Already connected to exit node %s, updating aliases", cfg.PublicKey)
+				o.updateExitNodeAliasesLocked(cfg.Aliases)
+			} else {
+				logger.Info("Already connected to exit node %s, ignoring duplicate connect message", cfg.PublicKey)
+			}
+			return nil
+		}
+	}
+
+	// Drivetek: resolve and check everything about the new exit node before
+	// touching the old one, so a DNS failure or a bad value keeps the
+	// current exit node instead of leaving none.
+	resolvedEndpoint, err := util.ResolveDomain(want.endpoint)
+	if err != nil {
+		return fmt.Errorf("failed to resolve exit node endpoint: %w", err)
+	}
+	allowedIP := netip.PrefixFrom(want.serverIP, want.serverIP.BitLen()).String()
+	// Drivetek: both are server values written into line-based config.
+	if err := peers.CheckAllowedIP(allowedIP); err != nil {
+		return fmt.Errorf("exit node: %w", err)
+	}
+	if err := peers.CheckUAPIValue(resolvedEndpoint); err != nil {
+		return fmt.Errorf("exit node endpoint: %w", err)
+	}
+
+	// Drivetek: remove the old peer whenever anything but the aliases changed.
+	// Upstream did it only for a new public key, so a changed TunnelIP,
+	// ServerIP or endpoint under the same key left the old allowed IP,
+	// secondary address, route and NAT rules in place.
+	if o.exitNode != nil {
 		logger.Info("Switching exit nodes, removing previous exit node peer")
 		if err := o.removeExitNodePeerLocked(); err != nil {
 			logger.Warn("Failed to remove previous exit node peer: %v", err)
 		}
-	}
-
-	endpoint := cfg.Endpoint
-	if !strings.Contains(endpoint, ":") {
-		relayPort := cfg.RelayPort
-		if relayPort == 0 {
-			relayPort = 21820
-		}
-		endpoint = fmt.Sprintf("%s:%d", endpoint, relayPort)
-	}
-
-	resolvedEndpoint, err := util.ResolveDomain(endpoint)
-	if err != nil {
-		return fmt.Errorf("failed to resolve exit node endpoint: %w", err)
 	}
 
 	interfaceName := o.tunnelConfig.InterfaceName
@@ -97,15 +120,23 @@ func (o *Olm) connectExitNode(cfg ExitNodeConfig) error {
 		persistentKeepalive = pm.PersistentKeepalive
 	}
 
-	allowedIP := strings.Split(cfg.ServerIP, "/")[0] + "/32"
-
 	wgConfig := fmt.Sprintf(`public_key=%s
 allowed_ip=%s
 endpoint=%s
-persistent_keepalive_interval=%d`, util.FixKey(cfg.PublicKey), allowedIP, resolvedEndpoint, persistentKeepalive)
+persistent_keepalive_interval=%d`, publicKeyHex, allowedIP, resolvedEndpoint, persistentKeepalive)
 
 	if err := dev.IpcSet(wgConfig); err != nil {
+		// Drivetek: don't leave the secondary address behind.
+		if rmErr := network.RemoveSecondaryAddress(interfaceName, tunnelIP); rmErr != nil {
+			logger.Warn("Failed to remove secondary address %s for exit node: %v", tunnelIP, rmErr)
+		}
 		return fmt.Errorf("failed to configure exit node peer: %w", err)
+	}
+	// Drivetek: the host may send DNS queries from this address too. Only
+	// once the peer is configured, so a failed connect never leaves the DNS
+	// proxy accepting it.
+	if o.dnsProxy != nil {
+		o.dnsProxy.SetExitNodeSource(want.tunnelIP.Addr())
 	}
 
 	// ServerIP arrives as a bare IP with no CIDR suffix, but AddRouteForServerIP
@@ -173,11 +204,15 @@ persistent_keepalive_interval=%d`, util.FixKey(cfg.PublicKey), allowedIP, resolv
 			serverSrc := serverAddr.As4()
 			nat := olmDevice.NewExitNodeNAT()
 
-			o.middleDev.AddRule(serverAddr, func(packet []byte) bool {
+			// Drivetek: each rule sees one direction only. Upstream ran
+			// both on both, so a peer could send a packet to the exit
+			// node's ServerIP through the tunnel and have it recorded in
+			// ExitNodeNAT as a corrected flow.
+			o.middleDev.AddDirectedRule(serverAddr, olmDevice.RuleUpstream, func(packet []byte) bool {
 				nat.FixOutboundSource(packet, correctSrc)
 				return false
 			})
-			o.middleDev.AddRule(correctAddr, func(packet []byte) bool {
+			o.middleDev.AddDirectedRule(correctAddr, olmDevice.RuleDownstream, func(packet []byte) bool {
 				// Only packets that actually came from the exit node's own
 				// peer should ever be translated - this rule's key (tunnelIP)
 				// is also used by the ICMP connectivity monitor's own address,
@@ -223,6 +258,87 @@ persistent_keepalive_interval=%d`, util.FixKey(cfg.PublicKey), allowedIP, resolv
 	return nil
 }
 
+// checkExitNodeAddrs refuses an exit node whose TunnelIP or ServerIP is the
+// site tunnel's own address or the DNS proxy's (Drivetek). Its secondary
+// address, route and NAT rules would take over that address, and removing the
+// exit node later would delete the address and its packet rules.
+func (o *Olm) checkExitNodeAddrs(cfg ExitNodeConfig) error {
+	tunnelAddr, err := netip.ParseAddr(strings.Split(cfg.TunnelIP, "/")[0])
+	if err != nil {
+		return fmt.Errorf("invalid tunnel IP %q", cfg.TunnelIP)
+	}
+	serverAddr, err := netip.ParseAddr(strings.Split(cfg.ServerIP, "/")[0])
+	if err != nil {
+		return fmt.Errorf("invalid server IP %q", cfg.ServerIP)
+	}
+	reserved := map[netip.Addr]string{}
+	if o.primaryTunnelIP.IsValid() {
+		reserved[o.primaryTunnelIP] = "the tunnel's own address"
+	}
+	if o.dnsProxy != nil {
+		reserved[o.dnsProxy.GetProxyIP()] = "the DNS proxy address"
+	}
+	for _, a := range []netip.Addr{tunnelAddr, serverAddr} {
+		if what, ok := reserved[a]; ok {
+			return fmt.Errorf("exit node address %s is %s", a, what)
+		}
+	}
+	return nil
+}
+
+// defaultExitNodeRelayPort is the port used when an exit node's endpoint and
+// RelayPort give none (upstream's value).
+const defaultExitNodeRelayPort = 21820
+
+// exitNodeIdentity is an exit node's configuration in parsed form (Drivetek),
+// so two spellings of the same exit node compare equal. Aliases aren't part
+// of it: they change without reconnecting.
+type exitNodeIdentity struct {
+	publicKey string
+	endpoint  string // host:port with the relay port applied, host lowercased
+	serverIP  netip.Addr
+	tunnelIP  netip.Prefix // a bare address becomes a single-address prefix
+}
+
+func exitNodeIdentityOf(cfg ExitNodeConfig) (exitNodeIdentity, error) {
+	endpoint := cfg.Endpoint
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		// No port (or a bare IPv6 address): apply the relay port, as
+		// upstream did for an endpoint without ":".
+		relayPort := cfg.RelayPort
+		if relayPort == 0 {
+			relayPort = defaultExitNodeRelayPort
+		}
+		host, port = strings.Trim(endpoint, "[]"), strconv.Itoa(int(relayPort))
+	}
+	if host == "" || port == "" {
+		return exitNodeIdentity{}, fmt.Errorf("invalid endpoint %q", cfg.Endpoint)
+	}
+	serverIP, err := netip.ParseAddr(strings.Split(cfg.ServerIP, "/")[0])
+	if err != nil {
+		return exitNodeIdentity{}, fmt.Errorf("invalid server IP %q", cfg.ServerIP)
+	}
+	var tunnelIP netip.Prefix
+	if strings.Contains(cfg.TunnelIP, "/") {
+		tunnelIP, err = netip.ParsePrefix(cfg.TunnelIP)
+	} else {
+		var addr netip.Addr
+		if addr, err = netip.ParseAddr(cfg.TunnelIP); err == nil {
+			tunnelIP = netip.PrefixFrom(addr, addr.BitLen())
+		}
+	}
+	if err != nil {
+		return exitNodeIdentity{}, fmt.Errorf("invalid tunnel IP %q", cfg.TunnelIP)
+	}
+	return exitNodeIdentity{
+		publicKey: cfg.PublicKey,
+		endpoint:  net.JoinHostPort(strings.ToLower(host), port),
+		serverIP:  serverIP,
+		tunnelIP:  tunnelIP,
+	}, nil
+}
+
 // disconnectExitNode tears down the current exit node peer connection, if any.
 func (o *Olm) disconnectExitNode() error {
 	o.exitNodeMu.Lock()
@@ -250,6 +366,7 @@ func (o *Olm) removeExitNodePeerLocked() error {
 	}
 
 	if o.dnsProxy != nil {
+		o.dnsProxy.SetExitNodeSource(netip.Addr{}) // Drivetek
 		serverIP := net.ParseIP(cfg.ServerIP)
 		if serverIP != nil {
 			for _, alias := range cfg.Aliases {
@@ -367,7 +484,7 @@ func stringSliceDiff(a, b []string) []string {
 // handleExitNodeConnect handles a server-initiated request to connect to (or switch to)
 // an exit node, delivered as a full ExitNodeConfig payload.
 func (o *Olm) handleExitNodeConnect(msg websocket.WSMessage) {
-	logger.Debug("Received exit node connect message: %v", msg.Data)
+	logger.Debug("Received exit node connect message: %s", msg.Data)
 
 	if !o.tunnelRunning {
 		logger.Debug("Tunnel stopped, ignoring exit node connect message")
@@ -384,14 +501,9 @@ func (o *Olm) handleExitNodeConnect(msg websocket.WSMessage) {
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling exit node connect data: %v", err)
-		return
-	}
-
+	// Drivetek: msg.Data is raw JSON (websocket.WSMessage), no re-marshal.
 	var cfg ExitNodeConfig
-	if err := json.Unmarshal(jsonData, &cfg); err != nil {
+	if err := json.Unmarshal(msg.Data, &cfg); err != nil {
 		logger.Error("Error unmarshaling exit node connect data: %v", err)
 		return
 	}
@@ -412,7 +524,7 @@ func (o *Olm) handleExitNodeConnect(msg websocket.WSMessage) {
 // handleExitNodeDisconnect handles a server-initiated request to disconnect from the
 // currently connected exit node.
 func (o *Olm) handleExitNodeDisconnect(msg websocket.WSMessage) {
-	logger.Debug("Received exit node disconnect message: %v", msg.Data)
+	logger.Debug("Received exit node disconnect message: %s", msg.Data)
 
 	if !o.tunnelRunning {
 		logger.Debug("Tunnel stopped, ignoring exit node disconnect message")
@@ -429,21 +541,16 @@ func (o *Olm) handleExitNodeDisconnect(msg websocket.WSMessage) {
 // resource was renamed). Unlike site aliases, there is no per-alias address to
 // track since every exit node alias resolves to the exit node's own ServerIP.
 func (o *Olm) handleExitNodeUpdateData(msg websocket.WSMessage) {
-	logger.Debug("Received exit node update data message: %v", msg.Data)
+	logger.Debug("Received exit node update data message: %s", msg.Data)
 
 	if !o.tunnelRunning {
 		logger.Debug("Tunnel stopped, ignoring exit node update data message")
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling exit node update data: %v", err)
-		return
-	}
-
+	// Drivetek: msg.Data is raw JSON (websocket.WSMessage), no re-marshal.
 	var update ExitNodeUpdateData
-	if err := json.Unmarshal(jsonData, &update); err != nil {
+	if err := json.Unmarshal(msg.Data, &update); err != nil {
 		logger.Error("Error unmarshaling exit node update data: %v", err)
 		return
 	}

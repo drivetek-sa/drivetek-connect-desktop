@@ -16,8 +16,9 @@ import (
 
 // Full control for SYSTEM and Administrators only, not inherited from the
 // parent, inherited by files created inside. ProgramData otherwise lets every
-// local user read new files.
-const blockPageDirSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+// local user read new files. Drivetek: Administrators own the folder, which
+// both SYSTEM and an elevated administrator may set.
+const blockPageDirSDDL = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 
 // DefaultDir is where olm keeps its block page CA when the host does not say.
 func DefaultDir() string {
@@ -28,21 +29,36 @@ func DefaultDir() string {
 	return filepath.Join(programData, "olm", "blockpage")
 }
 
+// restrictDir gives dir the owner and protected DACL of blockPageDirSDDL.
+//
+// Drivetek: upstream set only the DACL, by name. This sets the owner too,
+// so a folder can't keep an owner who could change its DACL back, and does
+// it through a handle opened on dir itself: a reparse point is refused
+// rather than followed, and unlike SetNamedSecurityInfo nothing is passed on
+// to entries already inside, which could be links. Files created inside
+// later inherit the DACL as before.
 func restrictDir(dir string) error {
 	sd, err := windows.SecurityDescriptorFromString(blockPageDirSDDL)
 	if err != nil {
 		return err
 	}
-	dacl, _, err := sd.DACL()
+	h, err := openNoFollow(dir, windows.READ_CONTROL|windows.WRITE_DAC|windows.WRITE_OWNER|windows.FILE_READ_ATTRIBUTES)
 	if err != nil {
 		return err
 	}
-	return windows.SetNamedSecurityInfo(
-		dir,
-		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil, nil, dacl, nil,
-	)
+	defer windows.CloseHandle(h)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return fmt.Errorf("%s is a reparse point", dir)
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return fmt.Errorf("%s is not a folder", dir)
+	}
+	return windows.SetKernelObjectSecurity(h,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, sd)
 }
 
 // openRootStore opens the machine-wide Trusted Root Certification

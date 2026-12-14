@@ -118,17 +118,7 @@ func Run() error {
 				}
 				return
 			}
-			// Any local user can connect, so bound how many requests are
-			// handled at once; each holds a goroutine for up to 10 s.
-			select {
-			case daemonConnSlots <- struct{}{}:
-				go func() {
-					defer func() { <-daemonConnSlots }()
-					handleDaemonConn(conn)
-				}()
-			default:
-				conn.Close()
-			}
+			acceptDaemonConn(conn)
 		}
 	}()
 	logger.Info("Drivetek Connect daemon listening on %s", socketPath)
@@ -169,33 +159,165 @@ var (
 	daemonConnsByLock sync.Mutex
 )
 
-func handleDaemonConn(conn *net.UnixConn) {
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+// daemonFirstByteTimeout is how long a client has to send its request byte.
+const daemonFirstByteTimeout = time.Second
 
+// acceptDaemonConn admits a connection, or closes it, without waiting on
+// anything: it runs on the accept loop, so a slow step here would hold up
+// every client. Any local user can connect, so the caller's UID must be
+// within its per-UID allowance, then within the global one. A UID already
+// known to have no passwd entry is refused at once; any other is looked up
+// by the request's own goroutine (handleDaemonConn), where a slow NSS lookup
+// delays only that request. Each admitted request holds a goroutine for up
+// to 10 s plus that lookup.
+func acceptDaemonConn(conn *net.UnixConn) {
 	uid, pid, err := peerCred(conn)
 	if err != nil {
 		logger.Error("Daemon: failed to read peer credentials: %v", err)
+		conn.Close()
+		return
+	}
+	// A process in a user namespace shows up as a host subordinate UID
+	// (100000 and up) with no passwd entry; refusing those it has asked
+	// about lately keeps its 65536 UIDs from each taking a global slot
+	// while being looked up again.
+	if known, cached := cachedUIDKnown(uid, time.Now()); cached && !known {
+		conn.Close()
 		return
 	}
 	daemonConnsByLock.Lock()
 	if daemonConnsByUID[uid] >= maxDaemonConnsPerUID {
 		daemonConnsByLock.Unlock()
+		conn.Close()
 		return
 	}
 	daemonConnsByUID[uid]++
 	daemonConnsByLock.Unlock()
-	defer func() {
+	releaseUID := func() {
 		daemonConnsByLock.Lock()
 		if daemonConnsByUID[uid]--; daemonConnsByUID[uid] <= 0 {
 			delete(daemonConnsByUID, uid)
 		}
 		daemonConnsByLock.Unlock()
-	}()
+	}
+	select {
+	case daemonConnSlots <- struct{}{}:
+		go func() {
+			defer func() { <-daemonConnSlots }()
+			defer releaseUID()
+			handleDaemonConn(conn, uid, pid)
+		}()
+	default:
+		releaseUID()
+		conn.Close()
+	}
+}
+
+// How long a UID's passwd lookup is remembered. An account that exists
+// stays for a while; "no such user" only briefly, since NSS (LDAP, SSSD) may
+// not have been up yet when it was asked.
+const (
+	uidKnownTTL   = time.Minute
+	uidUnknownTTL = 5 * time.Second
+)
+
+// maxUIDLookups bounds the remembered lookups; the cache is emptied when full.
+const maxUIDLookups = 4096
+
+// maxConcurrentUIDLookups bounds the NSS lookups running at once, so many
+// new UIDs connecting together can't pile up on a slow directory.
+const maxConcurrentUIDLookups = 4
+
+type uidLookup struct {
+	known bool
+	at    time.Time
+}
+
+// fresh reports whether the remembered answer still holds at now.
+func (l uidLookup) fresh(now time.Time) bool {
+	ttl := uidUnknownTTL
+	if l.known {
+		ttl = uidKnownTTL
+	}
+	return now.Sub(l.at) < ttl
+}
+
+var (
+	uidLookups     = make(map[uint32]uidLookup)
+	uidLookupsLock sync.Mutex
+	uidLookupSlots = make(chan struct{}, maxConcurrentUIDLookups)
+)
+
+// cachedUIDKnown returns the remembered answer for uid, if it is fresh.
+func cachedUIDKnown(uid uint32, now time.Time) (known, cached bool) {
+	uidLookupsLock.Lock()
+	defer uidLookupsLock.Unlock()
+	l, ok := uidLookups[uid]
+	if !ok || !l.fresh(now) {
+		return false, false
+	}
+	return l.known, true
+}
+
+// rememberUIDLookup records the answer for uid, made at now.
+func rememberUIDLookup(uid uint32, known bool, now time.Time) {
+	uidLookupsLock.Lock()
+	defer uidLookupsLock.Unlock()
+	if len(uidLookups) >= maxUIDLookups {
+		uidLookups = make(map[uint32]uidLookup)
+	}
+	uidLookups[uid] = uidLookup{known: known, at: now}
+}
+
+// localUIDKnown reports whether uid has a passwd entry. Only an account that
+// is definitely unknown counts as such: a failed lookup (NSS unavailable)
+// lets the caller in and is not remembered. At most maxConcurrentUIDLookups
+// lookups run at once; the rest wait their turn. Replaced in tests.
+var localUIDKnown = func(uid uint32) bool {
+	if uid == 0 {
+		return true
+	}
+	if known, cached := cachedUIDKnown(uid, time.Now()); cached {
+		return known
+	}
+	uidLookupSlots <- struct{}{}
+	defer func() { <-uidLookupSlots }()
+	// Another request may have looked it up while this one waited.
+	if known, cached := cachedUIDKnown(uid, time.Now()); cached {
+		return known
+	}
+
+	_, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
+	var unknown user.UnknownUserIdError
+	if err != nil && !errors.As(err, &unknown) {
+		logger.Error("Daemon: looking up uid %d failed: %v", uid, err)
+		return true
+	}
+	known := err == nil
+	rememberUIDLookup(uid, known, time.Now())
+	if !known {
+		// Debug: a user namespace can bring tens of thousands of these.
+		logger.Debug("Daemon: refusing uid %d, which has no passwd entry", uid)
+	}
+	return known
+}
+
+func handleDaemonConn(conn *net.UnixConn, uid uint32, pid int32) {
+	defer conn.Close()
+	// Only real accounts are served (see acceptDaemonConn).
+	if !localUIDKnown(uid) {
+		return
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	_ = conn.SetDeadline(deadline)
+	// The request byte comes at once; a client that holds the connection
+	// open without sending it gives up its slot quickly.
+	_ = conn.SetReadDeadline(time.Now().Add(daemonFirstByteTimeout))
 	var request [1]byte
 	if _, err := conn.Read(request[:]); err != nil {
 		return
 	}
+	_ = conn.SetReadDeadline(deadline)
 	switch request[0] {
 	case daemonRequestAttachUI:
 		attachUI(conn, uid, pid)
@@ -242,6 +364,11 @@ func handleDaemonConn(conn *net.UnixConn) {
 			writeKeepAliveReply(conn, 1, []byte("permission denied"))
 			return
 		}
+		// Root may name any UID; save Always-On only for real accounts.
+		if !localUIDKnown(forUID) {
+			writeKeepAliveReply(conn, 1, []byte("no such user"))
+			return
+		}
 		serveKeepAlive(conn, forUID, op[0])
 	default:
 		logger.Error("Daemon: unknown request %q from uid %d", request[0], uid)
@@ -277,6 +404,11 @@ func uiAttached(uid uint32) bool {
 // attachUI connects a UI process to the IPC server. Each user gets one UI;
 // a second one is told the first is running.
 func attachUI(conn *net.UnixConn, uid uint32, pid int32) {
+	// Only a real account gets a UI record (and a saved Always-On).
+	if !localUIDKnown(uid) {
+		_, _ = conn.Write([]byte{attachFailed})
+		return
+	}
 	attachedUIsLock.Lock()
 	if daemonStopping {
 		attachedUIsLock.Unlock()
@@ -429,6 +561,12 @@ func launchUIForUser(uid uint32) error {
 		return fmt.Errorf("%v: %s", err, out)
 	}
 	return nil
+}
+
+// holdUpdateToken returns the token for an update to use. On Linux it is a
+// flag, not a handle, so there is nothing to keep open.
+func holdUpdateToken(token userToken) (held uintptr, release func(), err error) {
+	return token, func() {}, nil
 }
 
 // prepareUpdateRestart records whose UI is open before an update, since the

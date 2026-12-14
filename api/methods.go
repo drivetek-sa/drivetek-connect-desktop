@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -50,8 +52,20 @@ func (c *APIClient) Login(email, password string, code *string) (*LoginResponse,
 	return &loginResponse, sessionToken, nil
 }
 
-// StartDeviceAuth starts a device authentication flow
-func (c *APIClient) StartDeviceAuth(applicationName string, deviceName *string) (*DeviceAuthStartResponse, error) {
+// deviceCodePattern is what a device sign-in code may look like. Pangolin
+// sends 8 characters from A-Z and 2-9 split by a dash ("ABCD-EF23"); anything
+// else (a NUL, '/', '?', '&') is refused before it goes into a URL or to the
+// browser.
+var deviceCodePattern = regexp.MustCompile(`^[A-Za-z0-9-]{4,32}$`)
+
+// ValidDeviceCode reports whether code looks like a device sign-in code.
+func ValidDeviceCode(code string) bool {
+	return deviceCodePattern.MatchString(code)
+}
+
+// StartDeviceAuth starts a device authentication flow. Canceling ctx cancels
+// the request.
+func (c *APIClient) StartDeviceAuth(ctx context.Context, applicationName string, deviceName *string) (*DeviceAuthStartResponse, error) {
 	requestBody := DeviceAuthStartRequest{
 		ApplicationName: applicationName,
 		DeviceName:      deviceName,
@@ -62,7 +76,7 @@ func (c *APIClient) StartDeviceAuth(applicationName string, deviceName *string) 
 		return nil, &APIError{Type: ErrorTypeDecodingError, Err: err}
 	}
 
-	data, resp, err := c.makeRequest("POST", "/auth/device-web-auth/start", bodyData)
+	data, resp, err := c.makeRequestCtx(ctx, c.endpoint(), "POST", "/auth/device-web-auth/start", bodyData)
 	if err != nil {
 		return nil, err
 	}
@@ -71,14 +85,21 @@ func (c *APIClient) StartDeviceAuth(applicationName string, deviceName *string) 
 	if err := c.parseResponse(data, resp, &response); err != nil {
 		return nil, err
 	}
+	if !ValidDeviceCode(response.Code) {
+		return nil, &APIError{Type: ErrorTypeInvalidResponse, Message: "The server sent an invalid sign-in code"}
+	}
 
 	return &response, nil
 }
 
-// PollDeviceAuth polls for device authentication status
-func (c *APIClient) PollDeviceAuth(code string) (*DeviceAuthPollResponse, *string, error) {
-	path := fmt.Sprintf("/auth/device-web-auth/poll/%s", code)
-	data, resp, err := c.makeRequest("GET", path, nil)
+// PollDeviceAuth polls for device authentication status. Canceling ctx
+// cancels the request.
+func (c *APIClient) PollDeviceAuth(ctx context.Context, code string) (*DeviceAuthPollResponse, *string, error) {
+	if !ValidDeviceCode(code) {
+		return nil, nil, &APIError{Type: ErrorTypeInvalidURL, Message: "Invalid sign-in code"}
+	}
+	path := devicePollPath + url.PathEscape(code)
+	data, resp, err := c.makeRequestCtx(ctx, c.endpoint(), "GET", path, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -344,6 +365,12 @@ func (c *APIClient) GetServerInfo() (*ServerInfo, error) {
 func (c *APIClient) CheckHealth() (bool, error) {
 	_, resp, err := c.makeRequest("GET", "", nil)
 	if err != nil {
+		// A redirect means something answered; the requests that follow
+		// fail with the redirect error, which says more than "down".
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status >= 300 && apiErr.Status < 400 {
+			return true, nil
+		}
 		// Network error means server is down
 		return false, nil
 	}

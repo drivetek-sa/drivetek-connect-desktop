@@ -87,21 +87,16 @@ func (o *Olm) refreshGatewayStatus(pm *peers.PeerManager) {
 // for the same site resource the current gateway was selected from - a site
 // added to some other gateway resource must not join our candidate set.
 func (o *Olm) handleGatewaySitesUpdate(msg websocket.WSMessage) {
-	logger.Debug("Received gateway sites update message: %v", msg.Data)
+	logger.Debug("Received gateway sites update message: %s", msg.Data)
 
 	if !o.tunnelRunning || !o.registered {
 		logger.Debug("Tunnel not running/registered, ignoring gateway sites update message")
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling data: %v", err)
-		return
-	}
-
+	// Drivetek: msg.Data is raw JSON (websocket.WSMessage), no re-marshal.
 	var data GatewaySitesUpdateData
-	if err := json.Unmarshal(jsonData, &data); err != nil {
+	if err := json.Unmarshal(msg.Data, &data); err != nil {
 		logger.Error("Error unmarshaling gateway sites update data: %v", err)
 		return
 	}
@@ -125,21 +120,16 @@ func (o *Olm) handleGatewaySitesUpdate(msg websocket.WSMessage) {
 // different mode, or this client loses access to it. Ignored unless it is for
 // the site resource the current gateway was selected from.
 func (o *Olm) handleGatewayDisable(msg websocket.WSMessage) {
-	logger.Debug("Received gateway disable message: %v", msg.Data)
+	logger.Debug("Received gateway disable message: %s", msg.Data)
 
 	if !o.tunnelRunning || !o.registered {
 		logger.Debug("Tunnel not running/registered, ignoring gateway disable message")
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling data: %v", err)
-		return
-	}
-
+	// Drivetek: msg.Data is raw JSON (websocket.WSMessage), no re-marshal.
 	var data GatewayDisableData
-	if err := json.Unmarshal(jsonData, &data); err != nil {
+	if err := json.Unmarshal(msg.Data, &data); err != nil {
 		logger.Error("Error unmarshaling gateway disable data: %v", err)
 		return
 	}

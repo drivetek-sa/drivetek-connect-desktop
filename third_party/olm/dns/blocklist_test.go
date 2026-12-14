@@ -1,7 +1,9 @@
 package dns
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -76,6 +78,37 @@ func TestLoadBlocklist(t *testing.T) {
 func TestLoadBlocklistLineTooLong(t *testing.T) {
 	if _, err := LoadBlocklist(strings.NewReader(strings.Repeat("a", maxBlocklistLine*2))); err == nil {
 		t.Error("expected an error for an over-long line")
+	}
+}
+
+// Drivetek: the hashes are copied to a right-sized slice, so neither append's
+// spare capacity nor the duplicates Compact dropped stay in memory.
+func TestLoadBlocklistKeepsNoSpareCapacity(t *testing.T) {
+	var sb strings.Builder
+	for i := 0; i < 50000; i++ {
+		fmt.Fprintf(&sb, "host%d.example.net\nhost%d.example.net\n", i%1000, i%1000)
+	}
+	bl, err := LoadBlocklist(strings.NewReader(sb.String()))
+	if err != nil {
+		t.Fatalf("LoadBlocklist: %v", err)
+	}
+	if len(bl.hashes) != 1000 || cap(bl.hashes) != len(bl.hashes) {
+		t.Errorf("len %d cap %d, want 1000 and no spare capacity", len(bl.hashes), cap(bl.hashes))
+	}
+}
+
+// Drivetek: entries past MaxBlocklistEntries are refused while reading.
+func TestLoadBlocklistCapsEntries(t *testing.T) {
+	r := io.MultiReader(
+		strings.NewReader(strings.Repeat("a.b\n", MaxBlocklistEntries)),
+		strings.NewReader("c.d\n"),
+	)
+	if _, err := LoadBlocklist(r); !errors.Is(err, ErrTooManyEntries) {
+		t.Errorf("LoadBlocklist over the cap: %v, want ErrTooManyEntries", err)
+	}
+	bl, err := LoadBlocklist(strings.NewReader(strings.Repeat("a.b\n", 1000)))
+	if err != nil || bl.Len() != 1 {
+		t.Errorf("LoadBlocklist under the cap: %v, len %d", err, bl.Len())
 	}
 }
 

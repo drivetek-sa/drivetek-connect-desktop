@@ -3,6 +3,7 @@ package olm
 import (
 	"compress/zlib"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,70 +39,121 @@ func (o *Olm) handleDNSBlocklist(msg websocket.WSMessage) {
 		return
 	}
 
-	var compressed, pageCompressed, allowCompressed, pageURL string
-	var logQueries bool
-	if m, ok := msg.Data.(map[string]interface{}); ok {
-		compressed, _ = m["compressed"].(string)
-		pageCompressed, _ = m["pageCompressed"].(string)
-		pageURL, _ = m["pageUrl"].(string)
-		allowCompressed, _ = m["allowCompressed"].(string)
-		logQueries, _ = m["logQueries"].(bool)
-	} else {
-		logger.Error("Invalid DNS blocklist message")
+	// Drivetek: decoded from raw JSON (see websocket.WSMessage).
+	var job blocklistJob
+	if err := json.Unmarshal(msg.Data, &job); err != nil {
+		logger.Error("Invalid DNS blocklist message: %v", err)
 		return
 	}
 	// Drivetek: only an https page URL turns the block page on.
-	pageURL = usablePageURL(pageURL)
-
-	seq := o.blocklistSeq.Add(1)
+	job.PageURL = usablePageURL(job.PageURL)
 
 	// Message handlers run on the websocket read pump, and decoding a large
 	// list takes a moment, so do it off the pump.
-	go func() {
-		bl, err := decodeDNSBlocklist(compressed)
-		if err != nil {
-			logger.Error("Failed to decode DNS blocklist: %v", err)
-			return
-		}
-		pageBl, err := decodeDNSBlocklist(pageCompressed)
-		if err != nil {
-			logger.Error("Failed to decode DNS block page list: %v", err)
-			return
-		}
-		allowBl, err := decodeDNSBlocklist(allowCompressed)
-		if err != nil {
-			logger.Error("Failed to decode DNS allow list: %v", err)
-			return
-		}
+	//
+	// Drivetek: on one worker that only ever decodes the newest message.
+	// Upstream started a goroutine per message and checked for a newer one
+	// only after decoding, so a burst of messages decoded in parallel (about
+	// 1.5 GiB for one crafted 340 KB message before the entry cap).
+	o.blocklistMu.Lock()
+	job.seq = o.blocklistSeq.Add(1)
+	o.blocklistPending = &job
+	if !o.blocklistWorker {
+		o.blocklistWorker = true
+		go o.runBlocklistWorker()
+	}
+	o.blocklistMu.Unlock()
+}
 
+// blocklistJob is one olm/dns/blocklist message waiting to be decoded
+// (Drivetek).
+type blocklistJob struct {
+	Compressed      string `json:"compressed"`
+	PageCompressed  string `json:"pageCompressed"`
+	PageURL         string `json:"pageUrl"`
+	AllowCompressed string `json:"allowCompressed"`
+	LogQueries      bool   `json:"logQueries"`
+
+	seq uint64
+}
+
+// runBlocklistWorker decodes and applies pending blocklist messages until
+// none is left (Drivetek). Only the newest message is kept pending, and work
+// that a newer message (or clearDNSBlocklist) made stale is dropped before
+// and between decodes, so at most one list is decoded at a time.
+func (o *Olm) runBlocklistWorker() {
+	for {
 		o.blocklistMu.Lock()
-		if o.blocklistSeq.Load() != seq {
-			// A newer message arrived while this one was decoding.
+		job := o.blocklistPending
+		o.blocklistPending = nil
+		if job == nil {
+			o.blocklistWorker = false
 			o.blocklistMu.Unlock()
 			return
 		}
-		o.blocklist = bl
-		o.pageBlocklist = pageBl
-		o.allowBlocklist = allowBl
-		o.pageURL = pageURL
-		logChanged := o.queryLogEnabled != logQueries
-		o.queryLogEnabled = logQueries
-		proxy := o.dnsProxy
 		o.blocklistMu.Unlock()
+		o.applyBlocklistJob(job)
+	}
+}
 
-		if proxy != nil {
-			// Allow list first, so no query sees new block lists without
-			// their exceptions.
-			proxy.SetAllowlist(allowBl)
-			proxy.SetBlocklist(bl)
-			proxy.SetPageBlocklist(pageBl)
-			if logChanged {
-				o.applyQueryLogSender(proxy, logQueries)
-			}
-			o.applyBlockPage(proxy)
+func (o *Olm) blocklistStale(seq uint64) bool {
+	return o.blocklistSeq.Load() != seq
+}
+
+func (o *Olm) applyBlocklistJob(job *blocklistJob) {
+	if o.blocklistStale(job.seq) {
+		return
+	}
+	bl, err := decodeDNSBlocklist(job.Compressed)
+	if err != nil {
+		logger.Error("Failed to decode DNS blocklist: %v", err)
+		return
+	}
+	if o.blocklistStale(job.seq) {
+		return
+	}
+	pageBl, err := decodeDNSBlocklist(job.PageCompressed)
+	if err != nil {
+		logger.Error("Failed to decode DNS block page list: %v", err)
+		return
+	}
+	if o.blocklistStale(job.seq) {
+		return
+	}
+	allowBl, err := decodeDNSBlocklist(job.AllowCompressed)
+	if err != nil {
+		logger.Error("Failed to decode DNS allow list: %v", err)
+		return
+	}
+	pageURL, logQueries := job.PageURL, job.LogQueries
+
+	o.blocklistMu.Lock()
+	if o.blocklistSeq.Load() != job.seq {
+		// A newer message arrived while this one was decoding.
+		o.blocklistMu.Unlock()
+		return
+	}
+	o.blocklist = bl
+	o.pageBlocklist = pageBl
+	o.allowBlocklist = allowBl
+	o.pageURL = pageURL
+	logChanged := o.queryLogEnabled != logQueries
+	o.queryLogEnabled = logQueries
+	proxy := o.dnsProxy
+	o.blocklistMu.Unlock()
+
+	if proxy != nil {
+		// Allow list first, so no query sees new block lists without
+		// their exceptions.
+		proxy.SetAllowlist(allowBl)
+		proxy.SetBlocklist(bl)
+		proxy.SetPageBlocklist(pageBl)
+		if logChanged {
+			o.applyQueryLogSender(proxy, logQueries)
 		}
-		logger.Info("DNS blocklist updated: %d domains, %d with block page, %d allowed exceptions", bl.Len(), pageBl.Len(), allowBl.Len())
-	}()
+		o.applyBlockPage(proxy)
+	}
+	logger.Info("DNS blocklist updated: %d domains, %d with block page, %d allowed exceptions", bl.Len(), pageBl.Len(), allowBl.Len())
 }
 
 // badPageURLLogged is the last reason usablePageURL logged, so an unusable
@@ -398,6 +450,7 @@ func (o *Olm) sendDNSQueryLog(data string) error {
 func (o *Olm) clearDNSBlocklist() {
 	o.blocklistMu.Lock()
 	o.blocklistSeq.Add(1)
+	o.blocklistPending = nil // Drivetek: drop a message not yet decoded
 	o.blocklist = nil
 	o.pageBlocklist = nil
 	o.allowBlocklist = nil

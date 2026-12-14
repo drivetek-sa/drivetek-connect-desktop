@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/fosrl/newt/logger"
 	"github.com/t1nk333r/drivetek-connect-desktop/api"
@@ -243,8 +245,8 @@ func invokeResourceAction(id string) {
 			openURL(u)
 		}
 	case menuPrefixResourceCopyAddress:
-		if r.AccessCopyValue != "" {
-			app.Clipboard.SetText(r.AccessCopyValue)
+		if v := resourceCopyAddress(r); v != "" {
+			app.Clipboard.SetText(v)
 		}
 	case menuPrefixResourceCopySSH:
 		if cmd := resourceSSHCommand(r); cmd != "" {
@@ -309,7 +311,7 @@ func resourceRow(r api.LauncherResource) ResourceRow {
 		Sites:          []ResourceSite{},
 		SiteCount:      len(r.Sites),
 		CanOpen:        resourceBrowserURL(r) != "",
-		CanCopyAddress: r.AccessCopyValue != "",
+		CanCopyAddress: resourceCopyAddress(r) != "",
 		CanCopySSH:     resourceSSHCommand(r) != "",
 	}
 	if r.Mode == "gateway" && r.SiteResourceID != nil {
@@ -362,6 +364,28 @@ func resourceBrowserURL(r api.LauncherResource) string {
 		return ""
 	}
 	return u.String()
+}
+
+// maxCopyAddressLen bounds an address offered for "Copy Address".
+const maxCopyAddressLen = 2048
+
+// resourceCopyAddress is the address "Copy Address" puts on the clipboard, or
+// "" when there's none to offer. The server chooses it and the user pastes it,
+// often into a terminal, so it is offered only when it is one line of
+// printable text: no control characters (a newline would run a pasted
+// command), no invisible format characters such as bidi overrides that make
+// it read differently, and at most maxCopyAddressLen bytes.
+func resourceCopyAddress(r api.LauncherResource) string {
+	v := r.AccessCopyValue
+	if v == "" || len(v) > maxCopyAddressLen || !utf8.ValidString(v) {
+		return ""
+	}
+	for _, c := range v {
+		if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) || c == ' ' || c == ' ' {
+			return ""
+		}
+	}
+	return v
 }
 
 // sshCommandName starts a copied SSH command: the Drivetek Connect CLI's ssh

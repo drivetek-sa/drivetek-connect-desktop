@@ -59,10 +59,26 @@ func ConfigurePeer(dev *device.Device, siteConfig SiteConfig, privateKey wgtypes
 		}
 	}
 
+	// Drivetek: FixKey returns an error instead of exiting (wgkey.go).
+	publicKeyHex, err := FixKey(siteConfig.PublicKey)
+	if err != nil {
+		return fmt.Errorf("site %d: %w", siteConfig.SiteId, err)
+	}
+
+	// Drivetek: server values go into line-based config (wgkey.go).
+	for _, allowedIP := range allowedIPs {
+		if err := CheckAllowedIP(allowedIP); err != nil {
+			return fmt.Errorf("site %d: %w", siteConfig.SiteId, err)
+		}
+	}
+	if err := CheckUAPIValue(siteHost); err != nil {
+		return fmt.Errorf("site %d endpoint: %w", siteConfig.SiteId, err)
+	}
+
 	// Construct WireGuard config for this peer
 	var configBuilder strings.Builder
-	configBuilder.WriteString(fmt.Sprintf("private_key=%s\n", util.FixKey(privateKey.String())))
-	configBuilder.WriteString(fmt.Sprintf("public_key=%s\n", util.FixKey(siteConfig.PublicKey)))
+	configBuilder.WriteString(fmt.Sprintf("private_key=%s\n", keyHex(privateKey)))
+	configBuilder.WriteString(fmt.Sprintf("public_key=%s\n", publicKeyHex))
 
 	// Add each allowed IP separately
 	for _, allowedIP := range allowedIPs {
@@ -87,13 +103,17 @@ func ConfigurePeer(dev *device.Device, siteConfig SiteConfig, privateKey wgtypes
 func RemovePeer(dev *device.Device, siteId int, publicKey string) error {
 	// Construct WireGuard config to remove the peer
 	var configBuilder strings.Builder
-	configBuilder.WriteString(fmt.Sprintf("public_key=%s\n", util.FixKey(publicKey)))
+	publicKeyHex, err := FixKey(publicKey) // Drivetek: an error, not os.Exit
+	if err != nil {
+		return err
+	}
+	configBuilder.WriteString(fmt.Sprintf("public_key=%s\n", publicKeyHex))
 	configBuilder.WriteString("remove=true\n")
 
 	config := configBuilder.String()
 	logger.Debug("Removing peer with config: %s", config)
 
-	err := dev.IpcSet(config)
+	err = dev.IpcSet(config)
 	if err != nil {
 		return fmt.Errorf("failed to remove WireGuard peer: %v", err)
 	}
@@ -104,14 +124,21 @@ func RemovePeer(dev *device.Device, siteId int, publicKey string) error {
 // AddAllowedIP adds a single allowed IP to an existing peer without reconfiguring the entire peer
 func AddAllowedIP(dev *device.Device, publicKey string, allowedIP string) error {
 	var configBuilder strings.Builder
-	configBuilder.WriteString(fmt.Sprintf("public_key=%s\n", util.FixKey(publicKey)))
+	publicKeyHex, err := FixKey(publicKey) // Drivetek: an error, not os.Exit
+	if err != nil {
+		return err
+	}
+	if err := CheckAllowedIP(allowedIP); err != nil { // Drivetek
+		return err
+	}
+	configBuilder.WriteString(fmt.Sprintf("public_key=%s\n", publicKeyHex))
 	configBuilder.WriteString("update_only=true\n")
 	configBuilder.WriteString(fmt.Sprintf("allowed_ip=%s\n", allowedIP))
 
 	config := configBuilder.String()
 	logger.Debug("Adding allowed IP to peer with config: %s", config)
 
-	err := dev.IpcSet(config)
+	err = dev.IpcSet(config)
 	if err != nil {
 		return fmt.Errorf("failed to add allowed IP to WireGuard peer: %v", err)
 	}
@@ -123,19 +150,26 @@ func AddAllowedIP(dev *device.Device, publicKey string, allowedIP string) error 
 // This requires providing all the allowed IPs that should remain after removal
 func RemoveAllowedIP(dev *device.Device, publicKey string, remainingAllowedIPs []string) error {
 	var configBuilder strings.Builder
-	configBuilder.WriteString(fmt.Sprintf("public_key=%s\n", util.FixKey(publicKey)))
+	publicKeyHex, err := FixKey(publicKey) // Drivetek: an error, not os.Exit
+	if err != nil {
+		return err
+	}
+	configBuilder.WriteString(fmt.Sprintf("public_key=%s\n", publicKeyHex))
 	configBuilder.WriteString("update_only=true\n")
 	configBuilder.WriteString("replace_allowed_ips=true\n")
 
 	// Add each remaining allowed IP
 	for _, allowedIP := range remainingAllowedIPs {
+		if err := CheckAllowedIP(allowedIP); err != nil { // Drivetek
+			return err
+		}
 		configBuilder.WriteString(fmt.Sprintf("allowed_ip=%s\n", allowedIP))
 	}
 
 	config := configBuilder.String()
 	logger.Debug("Removing allowed IP from peer with config: %s", config)
 
-	err := dev.IpcSet(config)
+	err = dev.IpcSet(config)
 	if err != nil {
 		return fmt.Errorf("failed to remove allowed IP from WireGuard peer: %v", err)
 	}
@@ -146,14 +180,18 @@ func RemoveAllowedIP(dev *device.Device, publicKey string, remainingAllowedIPs [
 // UpdatePersistentKeepalive updates the persistent keepalive interval for a peer without recreating it
 func UpdatePersistentKeepalive(dev *device.Device, publicKey string, interval int) error {
 	var configBuilder strings.Builder
-	configBuilder.WriteString(fmt.Sprintf("public_key=%s\n", util.FixKey(publicKey)))
+	publicKeyHex, err := FixKey(publicKey) // Drivetek: an error, not os.Exit
+	if err != nil {
+		return err
+	}
+	configBuilder.WriteString(fmt.Sprintf("public_key=%s\n", publicKeyHex))
 	configBuilder.WriteString("update_only=true\n")
 	configBuilder.WriteString(fmt.Sprintf("persistent_keepalive_interval=%d\n", interval))
 
 	config := configBuilder.String()
 	logger.Debug("Updating persistent keepalive for peer with config: %s", config)
 
-	err := dev.IpcSet(config)
+	err = dev.IpcSet(config)
 	if err != nil {
 		return fmt.Errorf("failed to update persistent keepalive for WireGuard peer: %v", err)
 	}

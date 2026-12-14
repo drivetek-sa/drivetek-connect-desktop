@@ -99,6 +99,9 @@ func loadOrCreateCA(dir string) (ca *CA, replaced *x509.Certificate, err error) 
 		return newCA(cert, key)
 	case err == nil:
 		replaced = cert
+	case errors.Is(err, errUntrustedCADir):
+		// Drivetek: changed since prepareCADir; use nothing from it.
+		return nil, nil, err
 	case !errors.Is(err, os.ErrNotExist):
 		// Unreadable or corrupt: start over rather than stay broken. Installing
 		// the new CA also clears out trust store entries of earlier ones.
@@ -231,8 +234,13 @@ func (c *CA) Leaf(host string) (*tls.Certificate, error) {
 }
 
 // readCA loads the CA certificate and key from dir. The error wraps
-// os.ErrNotExist when there is no CA yet.
+// os.ErrNotExist when there is no CA yet, and errUntrustedCADir when dir or
+// its parent is not trusted.
 func readCA(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
+	// Drivetek: check the folder again right before trusting what's in it.
+	if err := checkCADir(dir); err != nil {
+		return nil, nil, err
+	}
 	certPEM, err := os.ReadFile(filepath.Join(dir, caCertFile))
 	if err != nil {
 		return nil, nil, err
@@ -267,15 +275,10 @@ func readCA(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 }
 
 func writeCA(dir string, cert *x509.Certificate, key *ecdsa.PrivateKey) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create %s: %w", dir, err)
-	}
-	// MkdirAll leaves an existing directory's mode alone.
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("restrict %s: %w", dir, err)
-	}
-	if err := restrictDir(dir); err != nil {
-		return fmt.Errorf("restrict %s: %w", dir, err)
+	// Drivetek: prepareCADir created and restricted dir; upstream did that
+	// here. Check it is still trusted right before the key goes in it.
+	if err := checkCADir(dir); err != nil {
+		return err
 	}
 
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
@@ -324,7 +327,20 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 }
 
 // removeCAFiles deletes the CA certificate and key from dir.
+//
+// Drivetek: it runs with root or SYSTEM rights (the uninstall cleanup), so
+// it refuses a dir or parent that is not trusted, which someone else could
+// have pointed at files that aren't olm's. A missing folder has nothing to
+// delete.
 func removeCAFiles(dir string) error {
+	for _, p := range []string{filepath.Dir(dir), dir} {
+		if _, exists, _ := pathTrusted(p); !exists {
+			return nil
+		}
+	}
+	if err := checkCADir(dir); err != nil {
+		return fmt.Errorf("not deleting the block page CA: %w", err)
+	}
 	var errs []error
 	for _, name := range []string{caKeyFile, caCertFile} {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {

@@ -213,7 +213,8 @@ func managedFields(server *config.ClientSettings) []string {
 	if server.ManagesUpstreamDNS() {
 		managed = append(managed, "primaryDns", "secondaryDns")
 	}
-	if server.MTU != nil {
+	if server.MTU != nil && *server.MTU >= config.MinMTU && *server.MTU <= config.MaxMTU {
+		// An out-of-range server MTU is ignored, so the user's value applies.
 		managed = append(managed, "mtu")
 	}
 	if server.ExitNodeTakesPrecedence != nil {
@@ -353,7 +354,7 @@ func applySettings(form Settings) SettingsResult {
 	}
 	dropInbox := strings.TrimSpace(form.DropInbox)
 	if dropInbox != "" && drop.InboxName(dropInbox) != dropInbox {
-		return invalid("dropInbox", "Use lowercase letters, digits, dots, dashes and underscores (e.g., luna)")
+		return invalid("dropInbox", "Use lowercase letters, digits, dots, dashes and underscores (e.g., laptop)")
 	}
 	if dropInbox == dropDefaultInbox() {
 		dropInbox = ""

@@ -99,21 +99,16 @@ func (o *Olm) applyDNSOverride(enable bool) error {
 // reconnect. Mirrors the DNSConfig field sent on the initial
 // "olm/wg/connect" message - see DNSConfigUpdate.
 func (o *Olm) handleDNSConfigUpdate(msg websocket.WSMessage) {
-	logger.Debug("Received DNS config update message: %v", msg.Data)
+	logger.Debug("Received DNS config update message: %s", msg.Data)
 
 	if !o.tunnelRunning {
 		logger.Debug("Tunnel stopped, ignoring DNS config update message")
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling DNS config update data: %v", err)
-		return
-	}
-
+	// Drivetek: msg.Data is raw JSON (websocket.WSMessage), no re-marshal.
 	var update DNSConfigUpdate
-	if err := json.Unmarshal(jsonData, &update); err != nil {
+	if err := json.Unmarshal(msg.Data, &update); err != nil {
 		logger.Error("Error unmarshaling DNS config update data: %v", err)
 		return
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/t1nk333r/drivetek-connect-desktop/api"
 	"github.com/t1nk333r/drivetek-connect-desktop/config"
@@ -73,6 +74,11 @@ type AuthManager struct {
 	sessionExpired             bool
 	isDeviceAuthInProgress     bool
 	startDeviceAuthImmediately bool
+	// deviceAuthAttempt numbers sign-in attempts. An attempt changes the
+	// device auth state above only while it is the latest one, so a canceled
+	// attempt that is still finishing can't overwrite the next one's code.
+	// ClearDeviceAuth also advances it.
+	deviceAuthAttempt uint64
 }
 
 // NewAuthManager creates a new AuthManager instance
@@ -146,6 +152,17 @@ func (am *AuthManager) Initialize() error {
 				am.mu.Unlock()
 				return nil // Not an error, just not authenticated
 			}
+			// The session must still belong to this account; another user
+			// would otherwise be saved and made active with its token.
+			if err := CheckUserMatches(user, activeAccount.UserID); err != nil {
+				am.MarkSessionExpired()
+				am.mu.Lock()
+				am.isAuthenticated = true
+				msg := err.Error()
+				am.errorMessage = &msg
+				am.mu.Unlock()
+				return nil
+			}
 
 			// Update account info with user data
 			var username string
@@ -177,11 +194,26 @@ func (am *AuthManager) Initialize() error {
 // The context can be used to cancel the polling operation
 func (am *AuthManager) LoginWithDeviceAuth(ctx context.Context, hostnameOverride *string) error {
 	am.mu.Lock()
+	am.deviceAuthAttempt++
+	attempt := am.deviceAuthAttempt
 	am.isDeviceAuthInProgress = true
 	am.mu.Unlock()
+	// ifCurrent runs fn under the lock while this is the latest attempt and
+	// ctx is live, and reports whether it ran.
+	ifCurrent := func(fn func()) bool {
+		am.mu.Lock()
+		defer am.mu.Unlock()
+		if am.deviceAuthAttempt != attempt || ctx.Err() != nil {
+			return false
+		}
+		fn()
+		return true
+	}
 	defer func() {
 		am.mu.Lock()
-		am.isDeviceAuthInProgress = false
+		if am.deviceAuthAttempt == attempt {
+			am.isDeviceAuthInProgress = false
+		}
 		am.mu.Unlock()
 	}()
 
@@ -206,28 +238,32 @@ func (am *AuthManager) LoginWithDeviceAuth(ctx context.Context, hostnameOverride
 	deviceName := config.GetFriendlyDeviceName()
 
 	// Start device auth
-	startResponse, err := loginClient.StartDeviceAuth(config.AppName+" "+version.OSDisplayName+" Client", &deviceName)
+	startResponse, err := loginClient.StartDeviceAuth(ctx, config.AppName+" "+version.OSDisplayName+" Client", &deviceName)
 	if err != nil {
-		am.mu.Lock()
-		if apiErr, ok := err.(*api.APIError); ok {
-			msg := apiErr.Error()
-			am.errorMessage = &msg
-		} else {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		ifCurrent(func() {
 			msg := err.Error()
 			am.errorMessage = &msg
-		}
-		am.mu.Unlock()
+		})
 		return err
 	}
 
-	// Store code and URL for UI display
+	// Store code and URL for UI display, unless a newer attempt replaced
+	// this one while the server answered.
 	code := startResponse.Code
 	loginURL := fmt.Sprintf("%s/auth/login/device", loginClient.CurrentBaseURL())
 
-	am.mu.Lock()
-	am.deviceAuthCode = &code
-	am.deviceAuthLoginURL = &loginURL
-	am.mu.Unlock()
+	if !ifCurrent(func() {
+		am.deviceAuthCode = &code
+		am.deviceAuthLoginURL = &loginURL
+	}) {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return context.Canceled
+	}
 
 	// Poll for verification
 	expiresAt := time.Now().Add(time.Duration(startResponse.ExpiresInSeconds) * time.Second)
@@ -238,10 +274,13 @@ func (am *AuthManager) LoginWithDeviceAuth(ctx context.Context, hostnameOverride
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
+	// clearDeviceAuth clears this attempt's code; a newer attempt's stays.
 	clearDeviceAuth := func() {
 		am.mu.Lock()
-		am.deviceAuthCode = nil
-		am.deviceAuthLoginURL = nil
+		if am.deviceAuthAttempt == attempt {
+			am.deviceAuthCode = nil
+			am.deviceAuthLoginURL = nil
+		}
 		am.mu.Unlock()
 	}
 	seenPending := false
@@ -253,8 +292,11 @@ func (am *AuthManager) LoginWithDeviceAuth(ctx context.Context, hostnameOverride
 			clearDeviceAuth()
 			return ctx.Err()
 		case <-ticker.C:
-			pollResponse, token, err := loginClient.PollDeviceAuth(code)
+			pollResponse, token, err := loginClient.PollDeviceAuth(ctx, code)
 			if err != nil {
+				if ctx.Err() != nil {
+					continue // handled by the ctx.Done case
+				}
 				// The server answers 401 when the login that approved the
 				// code is no longer valid, and deletes the code: stop with
 				// its message. Anything else may pass, so keep polling.
@@ -292,10 +334,7 @@ func (am *AuthManager) LoginWithDeviceAuth(ctx context.Context, hostnameOverride
 	}
 
 	if !verified {
-		am.mu.Lock()
-		am.deviceAuthCode = nil
-		am.deviceAuthLoginURL = nil
-		am.mu.Unlock()
+		clearDeviceAuth()
 		return &AuthError{Type: AuthErrorDeviceCodeExpired}
 	}
 
@@ -309,18 +348,19 @@ func (am *AuthManager) LoginWithDeviceAuth(ctx context.Context, hostnameOverride
 	loginClient.UpdateSessionToken(*sessionToken)
 	user, err := loginClient.GetUser()
 	if err != nil {
-		am.mu.Lock()
-		msg := err.Error()
-		am.errorMessage = &msg
-		am.mu.Unlock()
+		ifCurrent(func() {
+			msg := err.Error()
+			am.errorMessage = &msg
+		})
 		return err
 	}
 
 	// Clear device auth UI state after successful auth
-	am.mu.Lock()
-	am.deviceAuthCode = nil
-	am.deviceAuthLoginURL = nil
-	am.mu.Unlock()
+	clearDeviceAuth()
+	// A canceled attempt doesn't switch accounts, even when approved.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 
 	return am.handleSuccessfulAuth(user, loginClient.CurrentBaseURL(), *sessionToken)
 }
@@ -423,11 +463,11 @@ func (am *AuthManager) handleSuccessfulAuth(user *api.User, hostname string, tok
 	// A server picks the user ID it reports. One that claims the ID of an
 	// account saved for another server must not replace that account's
 	// session (secrets are keyed by user ID).
-	userID := user.UserId
+	userID := userIDOf(user)
 	if userID == "" {
-		userID = user.Id
+		return errors.New("the server did not report a user ID")
 	}
-	if existing, exists := am.accountManager.Accounts[userID]; exists && !sameServerOrHTTPSUpgrade(existing.Hostname, hostname) {
+	if existing, exists := am.accountManager.Account(userID); exists && !sameServerOrHTTPSUpgrade(existing.Hostname, hostname) {
 		logger.Warn("Auth: refusing sign-in: %s reported user ID %s, which belongs to the account on %s", hostname, userID, existing.Hostname)
 		return fmt.Errorf("this server reported the same account ID as your account on %s; sign out of that account first", existing.Hostname)
 	}
@@ -450,7 +490,7 @@ func (am *AuthManager) handleSuccessfulAuth(user *api.User, hostname string, tok
 
 	// Check if account already exists to use its stored org ID
 	var existingAccount *config.Account
-	if existingAcc, exists := am.accountManager.Accounts[user.UserId]; exists {
+	if existingAcc, exists := am.accountManager.Account(user.UserId); exists {
 		existingAccount = &existingAcc
 	}
 
@@ -495,26 +535,64 @@ func (am *AuthManager) handleSuccessfulAuth(user *api.User, hostname string, tok
 // from http:// to https://, which is how an account saved with plain http
 // moves to https.
 func sameServerOrHTTPSUpgrade(savedHost, newHost string) bool {
-	if config.SameServer(savedHost, newHost) {
-		return true
+	return config.SameServerOrHTTPSUpgrade(savedHost, newHost)
+}
+
+// userIDOf is the user's ID as the server reports it (userId, or id).
+func userIDOf(user *api.User) string {
+	if user == nil {
+		return ""
 	}
-	saved := strings.TrimSpace(savedHost)
-	if len(saved) < len("http://") || !strings.EqualFold(saved[:len("http://")], "http://") {
-		return false
+	if user.UserId != "" {
+		return user.UserId
 	}
-	n := strings.TrimSpace(newHost)
-	if len(n) < len("https://") || !strings.EqualFold(n[:len("https://")], "https://") {
-		return false
+	return user.Id
+}
+
+// ErrUserMismatch is returned when the server answers with a different user
+// than the account whose session was sent.
+var ErrUserMismatch = errors.New("the server reported a different user for this account; sign in again")
+
+// CheckUserMatches returns ErrUserMismatch unless user is the account
+// userID. A server picks the user it reports, so its answer must not replace
+// the account the app has saved for that session.
+func CheckUserMatches(user *api.User, userID string) error {
+	if got := userIDOf(user); got == "" || got != userID {
+		logger.Warn("Auth: the server reported user %q for the session of account %s", got, userID)
+		return ErrUserMismatch
 	}
-	return config.SameServer("https://"+saved[len("http://"):], n)
+	if user.UserId == "" {
+		user.UserId = user.Id
+	}
+	return nil
 }
 
 // MarkSessionExpired sets the session-expired state so the UI shows re-auth and disables connect.
-// Called from the API layer (on 401/403) and tunnel layer (on session-expired error codes).
+// Called from the tunnel layer (on session-expired error codes) and wherever the
+// current session is known to be refused.
 // The last selected org stays visible from the locally cached account org id.
 func (am *AuthManager) MarkSessionExpired() {
 	am.mu.Lock()
 	defer am.mu.Unlock()
+	am.markSessionExpiredLocked()
+}
+
+// MarkSessionExpiredFor is MarkSessionExpired for a 401 to a request sent to
+// baseURL with sessionToken. It does nothing when the API client has moved to
+// another server or session since (a sign-in or account switch), and makes
+// that check under am.mu, which sign-in and account switches hold when they
+// clear the expired state after moving the client.
+func (am *AuthManager) MarkSessionExpiredFor(baseURL, sessionToken string) {
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if curBase, curToken := am.apiClient.Endpoint(); curBase != baseURL || curToken != sessionToken {
+		logger.Debug("Auth: ignoring a 401 for a session the client no longer uses")
+		return
+	}
+	am.markSessionExpiredLocked()
+}
+
+func (am *AuthManager) markSessionExpiredLocked() {
 	am.sessionExpired = true
 	am.errorMessage = nil
 	if account, err := am.accountManager.ActiveAccount(); err == nil {
@@ -708,7 +786,7 @@ func (am *AuthManager) GetOlmId() (string, bool) {
 // own. Credentials whose account was signed out stay unbound and are only
 // trusted for the built-in server (secrets.OlmHostMatches).
 func (am *AuthManager) bindLegacyOlmCredentials() {
-	for userID, acc := range am.accountManager.Accounts {
+	for userID, acc := range am.accountManager.AccountsSnapshot() {
 		if acc.Hostname == "" {
 			continue
 		}
@@ -721,7 +799,7 @@ func (am *AuthManager) bindLegacyOlmCredentials() {
 // accountHost returns the server of the saved account userId, or the API
 // client's current server when there is no such account yet.
 func (am *AuthManager) accountHost(userId string) string {
-	if acc, ok := am.accountManager.Accounts[userId]; ok && acc.Hostname != "" {
+	if acc, ok := am.accountManager.Account(userId); ok && acc.Hostname != "" {
 		return acc.Hostname
 	}
 	return am.apiClient.CurrentBaseURL()
@@ -819,9 +897,33 @@ func (am *AuthManager) SelectOrganization(org *api.Org) error {
 	return nil
 }
 
+// savedServerRefusedError tells the user what to do about a saved account
+// whose server address is no longer accepted.
+func savedServerRefusedError(host string) error {
+	for _, r := range host {
+		if r > unicode.MaxASCII {
+			return fmt.Errorf("this account's server address (%s) has non-ASCII characters, which are no longer accepted; sign in again with the server's address in punycode, where each non-ASCII part is written as xn--…", host)
+		}
+	}
+	return fmt.Errorf("this account's server address (%s) is no longer accepted; sign in again with the server's https:// address", host)
+}
+
 // EnsureOlmCredentials ensures OLM credentials exist for the user
 func (am *AuthManager) EnsureOlmCredentials(userId string) error {
 	host := am.accountHost(userId)
+	// An account saved by an earlier version can have an address that is no
+	// longer accepted, such as an internationalized name in Unicode, which
+	// would otherwise match no server below and fail with a generic error.
+	if host != "" && !config.IsServerAddress(host) {
+		logger.Error("Auth: not ensuring OLM credentials: account server %q is not an accepted address (userId=%s)", host, userId)
+		return savedServerRefusedError(host)
+	}
+	// Everything below talks to the API client's server and records host as
+	// the credentials' server, so the two must be the same.
+	if current := am.apiClient.CurrentBaseURL(); !config.SameServer(host, current) {
+		logger.Error("Auth: not ensuring OLM credentials: account server %s is not the client's %s (userId=%s)", host, current, userId)
+		return fmt.Errorf("this account's server (%s) is not the one the app is connected to; switch to the account again", host)
+	}
 	if olmIdString, olmSecret, found := am.secretManager.GetOlmCredentialsFor(userId, host); found {
 		olm, err := am.apiClient.GetUserOlm(userId, olmIdString, nil)
 		switch {
@@ -890,7 +992,7 @@ func isNotFoundError(err error) bool {
 }
 
 func (am *AuthManager) SwitchAccount(userID string) error {
-	accountToSwitchTo, exists := am.accountManager.Accounts[userID]
+	accountToSwitchTo, exists := am.accountManager.Account(userID)
 	if !exists {
 		return errors.New("account does not exist")
 	}
@@ -946,6 +1048,16 @@ func (am *AuthManager) SwitchAccount(userID string) error {
 		logger.Error("Failed to fetch user after account switch: %v", err)
 		return nil
 	}
+	// The server must report the account being switched to, or its answer
+	// (and its orgs) would show under this account: ask to sign in again.
+	if err := CheckUserMatches(user, userID); err != nil {
+		am.MarkSessionExpired()
+		am.mu.Lock()
+		msg := err.Error()
+		am.errorMessage = &msg
+		am.mu.Unlock()
+		return err
+	}
 
 	// Update account info with user data
 	var username string
@@ -975,7 +1087,7 @@ func (am *AuthManager) Logout() error {
 	// Try to call logout endpoint (ignore errors)
 	_ = am.apiClient.Logout()
 
-	userID := am.accountManager.ActiveUserID
+	userID := am.accountManager.GetActiveUserID()
 
 	// Find the account to switch to afterwards: the first remaining one by
 	// name, as the macOS client does.
@@ -1003,8 +1115,7 @@ func (am *AuthManager) Logout() error {
 	// Auto-select next available account if one exists
 	if nextAccountID != "" {
 		// Check if the account still exists (it should, since we got it before removal)
-		_, exists := am.accountManager.Accounts[nextAccountID]
-		if exists {
+		if am.accountManager.HasAccount(nextAccountID) {
 			// Switch to the next available account
 			if err := am.SwitchAccount(nextAccountID); err != nil {
 				logger.Warn("Failed to auto-switch to next account after logout: %v", err)
@@ -1020,7 +1131,7 @@ func (am *AuthManager) Logout() error {
 // display name, or "" when there is none.
 func (am *AuthManager) nextAccountAfter(userID string) string {
 	var next *config.Account
-	for id, account := range am.accountManager.Accounts {
+	for id, account := range am.accountManager.AccountsSnapshot() {
 		if id == userID {
 			continue
 		}
@@ -1045,10 +1156,10 @@ func (am *AuthManager) HasSession(userID string) bool {
 // goes through Logout, which switches to the next account. Any other account
 // is removed locally and signed out on its server in the background.
 func (am *AuthManager) DeleteAccount(userID string) error {
-	if userID == am.accountManager.ActiveUserID {
+	if userID == am.accountManager.GetActiveUserID() {
 		return am.Logout()
 	}
-	account, ok := am.accountManager.Accounts[userID]
+	account, ok := am.accountManager.Account(userID)
 	if !ok {
 		return nil
 	}
@@ -1203,9 +1314,13 @@ func (am *AuthManager) ClearStartDeviceAuthImmediately() {
 }
 
 // ClearDeviceAuth clears the device authentication code and URL
+// and ends any sign-in attempt's hold on them: an attempt still running
+// can't show its code afterwards.
 func (am *AuthManager) ClearDeviceAuth() {
 	am.mu.Lock()
 	defer am.mu.Unlock()
+	am.deviceAuthAttempt++
+	am.isDeviceAuthInProgress = false
 	am.deviceAuthCode = nil
 	am.deviceAuthLoginURL = nil
 }

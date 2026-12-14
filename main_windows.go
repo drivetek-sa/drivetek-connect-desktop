@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -19,6 +20,7 @@ import (
 	"github.com/fosrl/newt/logger"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
@@ -79,14 +81,37 @@ func showManagerLocationError(err error) {
 }
 
 // startServiceElevated starts the service with an elevated net start. It
-// runs cmd.exe by its full path in System32, so a cmd.exe in the current or
-// application folder can't stand in for it.
+// runs net.exe by its full path in System32, in System32, so no net.exe,
+// cmd.exe or DLL in the current or application folder can stand in for it.
 func startServiceElevated(serviceName string) error {
 	system32, err := windows.GetSystemDirectory()
 	if err != nil {
 		return fmt.Errorf("finding the System32 folder: %w", err)
 	}
-	return elevate.ShellExecute(filepath.Join(system32, "cmd.exe"), fmt.Sprintf("/c net start \"%s\"", serviceName), "", windows.SW_HIDE)
+	return elevate.ShellExecute(filepath.Join(system32, "net.exe"), fmt.Sprintf("start \"%s\"", serviceName), system32, windows.SW_HIDE)
+}
+
+// refuseToRunService reports to the Application event log (and stderr) why
+// the manager service won't start, then exits. It runs before the log file
+// is opened: that is in the folder that could not be secured, so writing it
+// as SYSTEM could go wherever a user pointed it.
+func refuseToRunService(notes []string, err error) {
+	// errors.Join puts each problem on its own line.
+	problems := strings.ReplaceAll(err.Error(), "\n", "\r\n  ")
+	msg := fmt.Sprintf("%s manager service not started: securing %s failed:\r\n  %s", config.AppName, config.GetProgramDataDir(), problems)
+	if len(notes) > 0 {
+		msg += "\r\nDone before that: " + strings.Join(notes, "; ")
+	}
+	msg += "\r\nTo fix this: close " + config.AppName + " in every signed-in session (or sign those users out), " +
+		"then, as an administrator, delete each file or folder named above, or take ownership of it " +
+		"(Properties > Security > Advanced > Owner: Administrators). " +
+		"Then start the " + config.AppID + "Manager service again, or run the installer again."
+	fmt.Fprintln(os.Stderr, msg)
+	if elog, err := eventlog.Open(config.AppID + "Manager"); err == nil {
+		_ = elog.Error(1, msg)
+		elog.Close()
+	}
+	os.Exit(1)
 }
 
 func main() {
@@ -95,12 +120,16 @@ func main() {
 	// the machine's files, the UI the user's own.
 	var migrated config.MigrationNotes
 	var secured []string
-	var secureErr error
 	switch {
 	case len(os.Args) >= 2 && os.Args[1] == "/managerservice":
 		// Lock down %ProgramData%\DrivetekConnect before anything in it is
-		// read, renamed or written, the log included.
-		secured, secureErr = config.SecureSystemDirs()
+		// read, renamed or written, the log included. If that fails, the
+		// service doesn't run at all (see config.SecureSystemDirs).
+		var err error
+		secured, err = config.SecureSystemDirs()
+		if err != nil {
+			refuseToRunService(secured, err)
+		}
 		migrated = config.MigrateSystemNames()
 	case len(os.Args) == 1 || (len(os.Args) >= 5 && os.Args[1] == "/ui"):
 		migrated = config.MigrateUserNames()
@@ -116,9 +145,6 @@ func main() {
 	}
 	for _, note := range secured {
 		logger.Warn("Securing the data folder: %s", note)
-	}
-	if secureErr != nil {
-		logger.Error("Securing the data folder failed: %v", secureErr)
 	}
 
 	// COM starts a new process to deliver a toast click (see ui.HandleToastActivation).

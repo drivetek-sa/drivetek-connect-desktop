@@ -274,7 +274,7 @@ func (tm *Manager) buildConfig() (Config, error) {
 		Endpoint:            activeAccount.Hostname,
 		//  DNS:                 "1.1.1.1", // this gets pulled dynamically from the host system now
 		OrgID:                   currentOrg.Id,
-		InterfaceName:           "Drivetek",
+		InterfaceName:           DefaultInterfaceName,
 		UpstreamDNS:             upstreamDNS, // Each value has :53 appended
 		MatchDomains:            settings.MatchDomains,
 		OverrideDNS:             dnsOverride,

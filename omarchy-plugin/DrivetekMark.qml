@@ -16,7 +16,7 @@ Item {
   property real iconSize: Style.font.icon
   // Share of the item's height the ink fills, centered. 1 for the panel hero;
   // the bar sets 0.75 so the solid D inks 12 px of the 16 px canvas, level
-  // with the font glyphs beside it (measured on luna: gear 12, bell 12,
+  // with the font glyphs beside it (measured on the dev machine: gear 12, bell 12,
   // monitor 11).
   property real inkFraction: 1.0
 

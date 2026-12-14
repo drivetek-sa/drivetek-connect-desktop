@@ -211,17 +211,17 @@ func TestInboxesAndMakeInbox(t *testing.T) {
 	c := serve(t, f)
 	ctx := context.Background()
 
-	if err := c.MakeInbox(ctx, "luna"); err != nil {
+	if err := c.MakeInbox(ctx, "laptop"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.MakeInbox(ctx, "luna"); err != nil {
+	if err := c.MakeInbox(ctx, "laptop"); err != nil {
 		t.Fatalf("existing inbox: %v", err)
 	}
 	got, err := c.Inboxes(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"iphone", "luna", "s24"}; strings.Join(got, ",") != strings.Join(want, ",") {
+	if want := []string{"iphone", "laptop", "s24"}; strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("inboxes %v, want %v", got, want)
 	}
 }
@@ -278,7 +278,7 @@ func TestFreeName(t *testing.T) {
 
 func TestReady(t *testing.T) {
 	now := int64(1_000_000)
-	busy := &Busy{TimeMs: now - 1000, Open: map[string]bool{"luna/open.bin": true}}
+	busy := &Busy{TimeMs: now - 1000, Open: map[string]bool{"laptop/open.bin": true}}
 	cases := []struct {
 		name string
 		e    Entry
@@ -293,18 +293,18 @@ func TestReady(t *testing.T) {
 		{"stale list, recent", Entry{Name: "a", Mtime: now - 5000}, &Busy{TimeMs: now - BusyStaleMs - 1, Open: map[string]bool{}}, false},
 	}
 	for _, c := range cases {
-		if got := Ready(c.e, "luna", c.busy, now); got != c.want {
+		if got := Ready(c.e, "laptop", c.busy, now); got != c.want {
 			t.Errorf("%s: Ready = %v, want %v", c.name, got, c.want)
 		}
 	}
 }
 
 func TestParseBusy(t *testing.T) {
-	b, err := ParseBusy("1700000000123\nluna/a.bin\n\ns24/b c.jpg\n")
+	b, err := ParseBusy("1700000000123\nlaptop/a.bin\n\ns24/b c.jpg\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.TimeMs != 1700000000123 || !b.Open["luna/a.bin"] || !b.Open["s24/b c.jpg"] || len(b.Open) != 2 {
+	if b.TimeMs != 1700000000123 || !b.Open["laptop/a.bin"] || !b.Open["s24/b c.jpg"] || len(b.Open) != 2 {
 		t.Fatalf("%+v", b)
 	}
 	if _, err := ParseBusy("not a time\n"); err == nil {
@@ -314,11 +314,11 @@ func TestParseBusy(t *testing.T) {
 
 func TestCollect(t *testing.T) {
 	now := time.Now()
-	f := newFakeDufs("luna", "s24")
-	f.busy = fmt.Sprintf("%d\nluna/uploading.bin\n", now.UnixMilli())
-	f.put("luna/notes.txt", []byte("hello"), now.UnixMilli()-5000)
-	f.put("luna/uploading.bin", []byte("half"), now.UnixMilli()-5000)
-	f.put("luna/.hidden.part", []byte("x"), now.UnixMilli()-5000)
+	f := newFakeDufs("laptop", "s24")
+	f.busy = fmt.Sprintf("%d\nlaptop/uploading.bin\n", now.UnixMilli())
+	f.put("laptop/notes.txt", []byte("hello"), now.UnixMilli()-5000)
+	f.put("laptop/uploading.bin", []byte("half"), now.UnixMilli()-5000)
+	f.put("laptop/.hidden.part", []byte("x"), now.UnixMilli()-5000)
 	f.put("s24/other.txt", []byte("not mine"), now.UnixMilli()-5000)
 	c := serve(t, f)
 	dir := t.TempDir()
@@ -326,7 +326,7 @@ func TestCollect(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := c.Collect(context.Background(), "luna", dir, nil)
+	got, err := c.Collect(context.Background(), "laptop", dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,10 +339,10 @@ func TestCollect(t *testing.T) {
 	if data, _ := os.ReadFile(filepath.Join(dir, "notes.txt")); string(data) != "existing" {
 		t.Fatal("overwrote an existing file")
 	}
-	if _, ok := f.files["luna/notes.txt"]; ok {
+	if _, ok := f.files["laptop/notes.txt"]; ok {
 		t.Fatal("server copy not deleted")
 	}
-	for _, k := range []string{"luna/uploading.bin", "luna/.hidden.part", "s24/other.txt"} {
+	for _, k := range []string{"laptop/uploading.bin", "laptop/.hidden.part", "s24/other.txt"} {
 		if _, ok := f.files[k]; !ok {
 			t.Fatalf("%s was taken", k)
 		}
@@ -360,18 +360,18 @@ func TestCollect(t *testing.T) {
 
 func TestCollectHashMismatchLeavesFile(t *testing.T) {
 	now := time.Now()
-	f := newFakeDufs("luna")
+	f := newFakeDufs("laptop")
 	f.busy = fmt.Sprintf("%d\n", now.UnixMilli())
-	f.put("luna/a.bin", []byte("data"), now.UnixMilli()-5000)
+	f.put("laptop/a.bin", []byte("data"), now.UnixMilli()-5000)
 	f.corrupt = true
 	c := serve(t, f)
 	dir := t.TempDir()
 
-	got, err := c.Collect(context.Background(), "luna", dir, nil)
+	got, err := c.Collect(context.Background(), "laptop", dir, nil)
 	if len(got) != 0 || !errors.Is(err, ErrHashMismatch) {
 		t.Fatalf("got %v, err %v", got, err)
 	}
-	if _, ok := f.files["luna/a.bin"]; !ok {
+	if _, ok := f.files["laptop/a.bin"]; !ok {
 		t.Fatal("deleted from the server after a bad download")
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
@@ -381,12 +381,12 @@ func TestCollectHashMismatchLeavesFile(t *testing.T) {
 
 func TestCollectWithoutBusyListWaits(t *testing.T) {
 	now := time.Now()
-	f := newFakeDufs("luna")
-	f.put("luna/fresh.bin", []byte("1"), now.UnixMilli()-5000)
-	f.put("luna/old.bin", []byte("2"), now.UnixMilli()-SettleMs-2000)
+	f := newFakeDufs("laptop")
+	f.put("laptop/fresh.bin", []byte("1"), now.UnixMilli()-5000)
+	f.put("laptop/old.bin", []byte("2"), now.UnixMilli()-SettleMs-2000)
 	c := serve(t, f)
 
-	got, err := c.Collect(context.Background(), "luna", t.TempDir(), nil)
+	got, err := c.Collect(context.Background(), "laptop", t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +397,7 @@ func TestCollectWithoutBusyListWaits(t *testing.T) {
 
 func TestURLEscapesSegments(t *testing.T) {
 	c := NewClient("https://drop.example.com")
-	if got := c.URL("luna", "a b?c#d/e.txt"); got != "https://drop.example.com/luna/a%20b%3Fc%23d%2Fe.txt" {
+	if got := c.URL("laptop", "a b?c#d/e.txt"); got != "https://drop.example.com/laptop/a%20b%3Fc%23d%2Fe.txt" {
 		t.Fatal(got)
 	}
 }
@@ -441,10 +441,10 @@ func TestSafeFileName(t *testing.T) {
 
 func TestInboxNames(t *testing.T) {
 	for in, want := range map[string]string{
-		"Luna":            "luna",
-		"luna.local":      "luna",
+		"Laptop":          "laptop",
+		"laptop.local":    "laptop",
 		"DESKTOP-AB12 CD": "desktop-ab12-cd",
-		"Owen's MacBook":  "owens-macbook",
+		"Sam's MacBook":   "sams-macbook",
 		"":                "device",
 		"..":              "device",
 	} {
@@ -508,14 +508,14 @@ func TestSendDotfileAndRace(t *testing.T) {
 
 func TestCollectUndeletedIsReportedAndSkippable(t *testing.T) {
 	now := time.Now()
-	f := newFakeDufs("luna")
+	f := newFakeDufs("laptop")
 	f.busy = fmt.Sprintf("%d\n", now.UnixMilli())
-	f.put("luna/a.txt", []byte("data"), now.UnixMilli()-5000)
+	f.put("laptop/a.txt", []byte("data"), now.UnixMilli()-5000)
 	f.failDelete = true
 	c := serve(t, f)
 	dir := t.TempDir()
 
-	got, err := c.Collect(context.Background(), "luna", dir, nil)
+	got, err := c.Collect(context.Background(), "laptop", dir, nil)
 	if !errors.Is(err, ErrNotDeleted) || len(got) != 1 || !got[0].Undeleted {
 		t.Fatalf("got %+v, err %v", got, err)
 	}
@@ -523,7 +523,7 @@ func TestCollectUndeletedIsReportedAndSkippable(t *testing.T) {
 		t.Fatal("not saved")
 	}
 	skip := map[string]bool{got[0].Entry.Key(): true}
-	again, err := c.Collect(context.Background(), "luna", dir, func(e Entry) bool { return skip[e.Key()] })
+	again, err := c.Collect(context.Background(), "laptop", dir, func(e Entry) bool { return skip[e.Key()] })
 	if err != nil || len(again) != 0 {
 		t.Fatalf("collected again: %+v, %v", again, err)
 	}
@@ -533,14 +533,14 @@ func TestReadyUsesTheServerClock(t *testing.T) {
 	// This computer's clock is a minute ahead. The server lists the file as
 	// still being written; by the local clock the list would look stale and
 	// the file settled.
-	f := newFakeDufs("luna")
+	f := newFakeDufs("laptop")
 	f.skew = -time.Minute
 	serverNow := time.Now().Add(f.skew)
-	f.busy = fmt.Sprintf("%d\nluna/big.iso\n", serverNow.UnixMilli())
-	f.put("luna/big.iso", []byte("partial"), serverNow.UnixMilli()-1000)
+	f.busy = fmt.Sprintf("%d\nlaptop/big.iso\n", serverNow.UnixMilli())
+	f.put("laptop/big.iso", []byte("partial"), serverNow.UnixMilli()-1000)
 	c := serve(t, f)
 
-	got, err := c.Collect(context.Background(), "luna", t.TempDir(), nil)
+	got, err := c.Collect(context.Background(), "laptop", t.TempDir(), nil)
 	if err != nil || len(got) != 0 {
 		t.Fatalf("collected a file still being written: %+v, %v", got, err)
 	}
@@ -559,9 +559,9 @@ func TestTruncateName(t *testing.T) {
 
 func TestWait(t *testing.T) {
 	ctx := context.Background()
-	f := newFakeDufs("luna")
+	f := newFakeDufs("laptop")
 	c := serve(t, f)
-	if _, err := c.Wait(ctx, "luna", "", time.Second); !errors.Is(err, ErrNoWait) {
+	if _, err := c.Wait(ctx, "laptop", "", time.Second); !errors.Is(err, ErrNoWait) {
 		t.Fatalf("server without drop-wait: %v", err)
 	}
 	f.wait = true
@@ -569,18 +569,18 @@ func TestWait(t *testing.T) {
 		t.Fatalf("missing inbox: %v", err)
 	}
 	now := time.Now().UnixMilli()
-	f.put("luna/done.txt", []byte("a"), now)
-	f.put("luna/half.bin", []byte("b"), now)
-	f.put("luna/.x.part", []byte("c"), now)
-	f.waitOpen = map[string]bool{"luna/half.bin": true}
-	r, err := c.Wait(ctx, "luna", "", time.Second)
+	f.put("laptop/done.txt", []byte("a"), now)
+	f.put("laptop/half.bin", []byte("b"), now)
+	f.put("laptop/.x.part", []byte("c"), now)
+	f.waitOpen = map[string]bool{"laptop/half.bin": true}
+	r, err := c.Wait(ctx, "laptop", "", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(r.Ready, ",") != "done.txt" || r.State == "" {
 		t.Fatalf("answer %+v", r)
 	}
-	if !strings.Contains(f.log[len(f.log)-1], ".wait/luna") {
+	if !strings.Contains(f.log[len(f.log)-1], ".wait/laptop") {
 		t.Fatalf("asked %v", f.log[len(f.log)-1])
 	}
 }
@@ -589,18 +589,18 @@ func TestWait(t *testing.T) {
 // write is too recent for the upload list's margin; others are left.
 func TestCollectReady(t *testing.T) {
 	now := time.Now()
-	f := newFakeDufs("luna")
+	f := newFakeDufs("laptop")
 	f.busy = fmt.Sprintf("%d\n", now.UnixMilli())
-	f.put("luna/just-now.mp4", []byte("video"), now.UnixMilli())
-	f.put("luna/not-named.bin", []byte("x"), now.UnixMilli()-60_000)
+	f.put("laptop/just-now.mp4", []byte("video"), now.UnixMilli())
+	f.put("laptop/not-named.bin", []byte("x"), now.UnixMilli()-60_000)
 	c := serve(t, f)
 	dir := t.TempDir()
 
-	got, err := c.Collect(context.Background(), "luna", dir, nil)
+	got, err := c.Collect(context.Background(), "laptop", dir, nil)
 	if err != nil || len(got) != 1 || got[0].Name != "not-named.bin" {
 		t.Fatalf("Collect: %+v, %v", got, err)
 	}
-	got, err = c.CollectReady(context.Background(), "luna", dir, []string{"just-now.mp4", "missing.txt"}, nil)
+	got, err = c.CollectReady(context.Background(), "laptop", dir, []string{"just-now.mp4", "missing.txt"}, nil)
 	if err != nil || len(got) != 1 || got[0].Name != "just-now.mp4" {
 		t.Fatalf("CollectReady: %+v, %v", got, err)
 	}
@@ -610,7 +610,7 @@ func TestCollectReady(t *testing.T) {
 	if len(f.files) != 0 {
 		t.Fatalf("left on the server: %v", f.files)
 	}
-	if got, err := c.CollectReady(context.Background(), "luna", dir, nil, nil); got != nil || err != nil {
+	if got, err := c.CollectReady(context.Background(), "laptop", dir, nil, nil); got != nil || err != nil {
 		t.Fatalf("nothing ready: %v, %v", got, err)
 	}
 }
@@ -620,19 +620,19 @@ func TestCollectReady(t *testing.T) {
 // the folder.
 func TestCollectSizeLimits(t *testing.T) {
 	now := time.Now()
-	f := newFakeDufs("luna")
+	f := newFakeDufs("laptop")
 	f.busy = fmt.Sprintf("%d\n", now.UnixMilli())
-	f.put("luna/big.bin", make([]byte, 10), now.UnixMilli()-5000)
+	f.put("laptop/big.bin", make([]byte, 10), now.UnixMilli()-5000)
 	c := serve(t, f)
 	c.MaxSize = 9
 	dir := t.TempDir()
 
-	got, err := c.Collect(context.Background(), "luna", dir, nil)
+	got, err := c.Collect(context.Background(), "laptop", dir, nil)
 	if len(got) != 0 || !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("over the limit: %+v, %v", got, err)
 	}
 	for _, l := range f.log {
-		if l == "GET luna/big.bin" {
+		if l == "GET laptop/big.bin" {
 			t.Fatal("downloaded (or hashed) a file over the limit")
 		}
 	}
@@ -642,11 +642,11 @@ func TestCollectSizeLimits(t *testing.T) {
 
 	check := func(what string) {
 		t.Helper()
-		got, err := c.Collect(context.Background(), "luna", dir, nil)
+		got, err := c.Collect(context.Background(), "laptop", dir, nil)
 		if len(got) != 0 || !errors.Is(err, ErrSizeMismatch) {
 			t.Fatalf("%s: %+v, %v", what, got, err)
 		}
-		if _, ok := f.files["luna/big.bin"]; !ok {
+		if _, ok := f.files["laptop/big.bin"]; !ok {
 			t.Fatalf("%s: deleted from the server", what)
 		}
 		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
@@ -664,9 +664,9 @@ func TestCollectSizeLimits(t *testing.T) {
 // gets one try per Hold, and is cleared once it arrives.
 func TestFailuresHoldAfterRepeatedFailures(t *testing.T) {
 	now := time.Now()
-	f := newFakeDufs("luna")
+	f := newFakeDufs("laptop")
 	f.busy = fmt.Sprintf("%d\n", now.UnixMilli())
-	f.put("luna/a.bin", []byte("data"), now.UnixMilli()-5000)
+	f.put("laptop/a.bin", []byte("data"), now.UnixMilli()-5000)
 	f.corrupt = true
 	c := serve(t, f)
 	dir := t.TempDir()
@@ -675,14 +675,14 @@ func TestFailuresHoldAfterRepeatedFailures(t *testing.T) {
 	downloads := func() int {
 		n := 0
 		for _, l := range f.log {
-			if l == "GET luna/a.bin" {
+			if l == "GET laptop/a.bin" {
 				n++ // the download and its ?hash
 			}
 		}
 		return n / 2
 	}
 	round := func() []*FileError {
-		got, err := c.Collect(context.Background(), "luna", dir, fails.Skip)
+		got, err := c.Collect(context.Background(), "laptop", dir, fails.Skip)
 		return fails.Record(got, err)
 	}
 
@@ -699,12 +699,12 @@ func TestFailuresHoldAfterRepeatedFailures(t *testing.T) {
 	if held := round(); len(held) != 0 || downloads() != 4 {
 		t.Fatalf("after the hold: %d held again, %d downloads", len(held), downloads())
 	}
-	if !fails.Skip(Entry{Name: "a.bin", Size: 4, Mtime: f.mtime["luna/a.bin"]}) {
+	if !fails.Skip(Entry{Name: "a.bin", Size: 4, Mtime: f.mtime["laptop/a.bin"]}) {
 		t.Fatal("not on hold again after another failure")
 	}
 	clock = clock.Add(time.Hour)
 	f.corrupt = false
-	got, err := c.Collect(context.Background(), "luna", dir, fails.Skip)
+	got, err := c.Collect(context.Background(), "laptop", dir, fails.Skip)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("after the fix: %+v, %v", got, err)
 	}
@@ -714,7 +714,7 @@ func TestFailuresHoldAfterRepeatedFailures(t *testing.T) {
 	}
 
 	// Over the size limit: on hold at once.
-	f.put("luna/huge.iso", make([]byte, 100), now.UnixMilli()-5000)
+	f.put("laptop/huge.iso", make([]byte, 100), now.UnixMilli()-5000)
 	c.MaxSize = 10
 	if held := round(); len(held) != 1 || !errors.Is(held[0], ErrTooLarge) {
 		t.Fatalf("too large: held %v", held)

@@ -58,6 +58,15 @@ func setupLogging() {
 		// Continue anyway to create new log file
 	}
 
+	// Users may create files in the Windows logs folder, so never write
+	// through a link or other non-regular file planted under the log's name.
+	if fi, err := os.Lstat(logFile); err == nil && !fi.Mode().IsRegular() {
+		aside := fmt.Sprintf("%s.untrusted-%d", logFile, time.Now().UnixNano())
+		if err := os.Rename(logFile, aside); err != nil {
+			logger.Error("Log file %s is not a regular file and could not be moved aside: %v", logFile, err)
+			return
+		}
+	}
 	file, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
 	if err != nil {
 		logger.Error("Failed to open log file: %v", err)

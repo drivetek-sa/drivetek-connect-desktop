@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fosrl/newt/logger"
+	"github.com/t1nk333r/drivetek-connect-desktop/api"
 	"github.com/t1nk333r/drivetek-connect-desktop/config"
 	"github.com/t1nk333r/drivetek-connect-desktop/managers"
 )
@@ -209,7 +210,7 @@ func accountEmailForHost(hostname string) string {
 	if active, _ := accountManager.ActiveAccount(); active != nil && normalizeURL(active.Hostname) == hostname {
 		return active.Email
 	}
-	for _, a := range accountManager.Accounts {
+	for _, a := range accountManager.AccountsSnapshot() {
 		if normalizeURL(a.Hostname) == hostname {
 			return a.Email
 		}
@@ -281,8 +282,13 @@ func watchDeviceCode(s *loginSession, ctx context.Context) {
 			if code == "" || s.openedBrowser {
 				return
 			}
+			// The API client checks codes; this is the browser's own guard.
+			if !api.ValidDeviceCode(code) {
+				logger.Warn("Login: not opening the browser for an invalid sign-in code")
+				return
+			}
 			s.openedBrowser = true
-			u := fmt.Sprintf("%s/auth/login/device?code=%s", s.hostname, strings.ReplaceAll(code, "-", ""))
+			u := fmt.Sprintf("%s/auth/login/device?code=%s", s.hostname, url.QueryEscape(strings.ReplaceAll(code, "-", "")))
 			if s.renewing && s.renewEmail != "" {
 				u += "&user=" + url.QueryEscape(s.renewEmail)
 			}

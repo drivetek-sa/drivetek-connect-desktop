@@ -156,8 +156,8 @@ assert.equal(model.ago("0001-01-01T00:00:00Z", now), "", "Go's zero time")
 // --- Drop (pgdrop status, via dtc-drop) ---------------------------------------
 {
   const d = model.parseDrop(JSON.stringify({
-    device: "luna", url: "https://drop.example", dir: "/home/u/Downloads", error: "",
-    inboxes: [{ name: "io", waiting: 2, me: false }, { name: "luna", waiting: 1, me: true },
+    device: "laptop", url: "https://drop.example", dir: "/home/u/Downloads", error: "",
+    inboxes: [{ name: "io", waiting: 2, me: false }, { name: "laptop", waiting: 1, me: true },
               { name: "../x", waiting: 1 }, { name: ".setup", waiting: 0 }, { name: "s24", waiting: -3 }],
     received: [{ name: "a.jpg", path: "/home/u/Downloads/a.jpg", time: 1797089753 },
                { name: "b", path: "relative/b", time: 1 }, { name: "", path: "/x" },
@@ -165,8 +165,8 @@ assert.equal(model.ago("0001-01-01T00:00:00Z", now), "", "Go's zero time")
                { name: "f", path: "/f" }, { name: "g", path: "/g" }],
   }))
   assert.equal(d.installed, true)
-  assert.equal(d.device, "luna")
-  assert.deepEqual(d.inboxes.map((b) => b.name), ["io", "luna", "s24"])
+  assert.equal(d.device, "laptop")
+  assert.deepEqual(d.inboxes.map((b) => b.name), ["io", "laptop", "s24"])
   assert.equal(d.inboxes[2].waiting, 0)
   assert.equal(d.waitingHere, 1)
   assert.deepEqual(d.received.map((r) => r.name), ["a.jpg", "c", "d", "e", "f"], "absolute paths, at most 5")

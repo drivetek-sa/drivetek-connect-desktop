@@ -18,6 +18,9 @@ depend() {
 	need net
 	use dns logger
 	after firewall
+	# Directory users (LDAP, SSSD) must be visible to NSS before the daemon
+	# asks who a connecting UID is; ordered only when they are in a runlevel.
+	after sssd nslcd nscd
 }
 
 # The directories systemd creates from RuntimeDirectory, StateDirectory and

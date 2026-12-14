@@ -2,6 +2,7 @@ package dns
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -14,7 +15,18 @@ const (
 	// maxBlocklistLine bounds a single line when loading, so a malformed
 	// payload can't make the scanner buffer grow without limit.
 	maxBlocklistLine = 4096
+
+	// MaxBlocklistEntries bounds the entries LoadBlocklist reads (Drivetek).
+	// An inflate cap alone doesn't bound memory: a 4-byte line ("a.b\n")
+	// costs an 8-byte hash, plus append's spare capacity. 4M entries (32 MiB
+	// of hashes) is four times the largest real list (about a million
+	// domains).
+	MaxBlocklistEntries = 4 << 20
 )
+
+// ErrTooManyEntries is returned by LoadBlocklist for a list with more than
+// MaxBlocklistEntries entries (Drivetek).
+var ErrTooManyEntries = fmt.Errorf("blocklist has more than %d entries", MaxBlocklistEntries)
 
 // Blocklist is an immutable set of blocked domain names. A name is blocked when
 // it, or any parent domain of it, is in the set, so "example.com" also blocks
@@ -54,6 +66,11 @@ func LoadBlocklist(r io.Reader) (*Blocklist, error) {
 			continue
 		}
 		if h, ok := hashEntry(line); ok {
+			// Drivetek: stop at MaxBlocklistEntries rather than grow
+			// without bound on a server-sent list.
+			if len(hashes) >= MaxBlocklistEntries {
+				return nil, ErrTooManyEntries
+			}
 			hashes = append(hashes, h)
 		}
 	}
@@ -66,8 +83,12 @@ func LoadBlocklist(r io.Reader) (*Blocklist, error) {
 func finishBlocklist(hashes []uint64) *Blocklist {
 	slices.Sort(hashes)
 	hashes = slices.Compact(hashes)
-	// Drop the spare capacity left over from appending.
-	return &Blocklist{hashes: slices.Clip(hashes)}
+	// Drivetek: copy into a right-sized slice. slices.Clip kept the whole
+	// backing array alive (append's spare capacity plus every duplicate
+	// Compact removed); slices.Clone can round the capacity up too.
+	exact := make([]uint64, len(hashes))
+	copy(exact, hashes)
+	return &Blocklist{hashes: exact}
 }
 
 // Len returns the number of distinct entries.

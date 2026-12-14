@@ -10,7 +10,7 @@ import (
 // Enable always fails on non-Linux platforms: there is no nftables/netfilter
 // to install SNAT rules into. Callers should log this as a warning, not
 // treat it as fatal.
-func Enable(interfaceName string, tunnelIP netip.Addr) error {
+func Enable(interfaceName string, tunnelIP, localOnly netip.Addr) error {
 	return fmt.Errorf("subnet router is only supported on Linux")
 }
 

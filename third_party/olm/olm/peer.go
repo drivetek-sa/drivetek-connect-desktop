@@ -13,7 +13,7 @@ import (
 )
 
 func (o *Olm) handleWgPeerAdd(msg websocket.WSMessage) {
-	logger.Debug("Received add-peer message: %v", msg.Data)
+	logger.Debug("Received add-peer message: %s", msg.Data)
 
 	// Check if tunnel is still running
 	if !o.tunnelRunning {
@@ -33,11 +33,7 @@ func (o *Olm) handleWgPeerAdd(msg websocket.WSMessage) {
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling data: %v", err)
-		return
-	}
+	jsonData := []byte(msg.Data) // Drivetek: raw JSON (websocket.WSMessage), no re-marshal
 
 	// A server answering a batched olm/wg/server/peer/add sends every site in
 	// one message as a peers list; otherwise the message is a single site.
@@ -98,7 +94,7 @@ type peerAddData struct {
 }
 
 func (o *Olm) handleWgPeerRemove(msg websocket.WSMessage) {
-	logger.Debug("Received remove-peer message: %v", msg.Data)
+	logger.Debug("Received remove-peer message: %s", msg.Data)
 
 	// Check if tunnel is still running
 	if !o.tunnelRunning {
@@ -118,11 +114,7 @@ func (o *Olm) handleWgPeerRemove(msg websocket.WSMessage) {
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling data: %v", err)
-		return
-	}
+	jsonData := []byte(msg.Data) // Drivetek: raw JSON (websocket.WSMessage), no re-marshal
 
 	var removeData peers.PeerRemove
 	if err := json.Unmarshal(jsonData, &removeData); err != nil {
@@ -147,7 +139,7 @@ func (o *Olm) handleWgPeerRemove(msg websocket.WSMessage) {
 }
 
 func (o *Olm) handleWgPeerUpdate(msg websocket.WSMessage) {
-	logger.Debug("Received update-peer message: %v", msg.Data)
+	logger.Debug("Received update-peer message: %s", msg.Data)
 
 	// Check if tunnel is still running
 	if !o.tunnelRunning {
@@ -167,11 +159,7 @@ func (o *Olm) handleWgPeerUpdate(msg websocket.WSMessage) {
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling data: %v", err)
-		return
-	}
+	jsonData := []byte(msg.Data) // Drivetek: raw JSON (websocket.WSMessage), no re-marshal
 
 	var updateData peers.SiteConfig
 	if err := json.Unmarshal(jsonData, &updateData); err != nil {
@@ -229,7 +217,7 @@ func (o *Olm) handleWgPeerUpdate(msg websocket.WSMessage) {
 }
 
 func (o *Olm) handleWgPeerRelay(msg websocket.WSMessage) {
-	logger.Debug("Received relay-peer message: %v", msg.Data)
+	logger.Debug("Received relay-peer message: %s", msg.Data)
 
 	// Check if peerManager is still valid (may be nil during shutdown)
 	pm := o.getPeerManager()
@@ -238,11 +226,7 @@ func (o *Olm) handleWgPeerRelay(msg websocket.WSMessage) {
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling data: %v", err)
-		return
-	}
+	jsonData := []byte(msg.Data) // Drivetek: raw JSON (websocket.WSMessage), no re-marshal
 
 	var relayData struct {
 		peers.RelayPeerData
@@ -324,7 +308,7 @@ func (o *Olm) endpointResolver() func(endpoint string) (string, error) {
 }
 
 func (o *Olm) handleWgPeerUnrelay(msg websocket.WSMessage) {
-	logger.Debug("Received unrelay-peer message: %v", msg.Data)
+	logger.Debug("Received unrelay-peer message: %s", msg.Data)
 
 	// Check if peerManager is still valid (may be nil during shutdown)
 	pm := o.getPeerManager()
@@ -333,11 +317,7 @@ func (o *Olm) handleWgPeerUnrelay(msg websocket.WSMessage) {
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling data: %v", err)
-		return
-	}
+	jsonData := []byte(msg.Data) // Drivetek: raw JSON (websocket.WSMessage), no re-marshal
 
 	var relayData struct {
 		peers.UnRelayPeerData
@@ -386,7 +366,7 @@ func (o *Olm) handleWgPeerUnrelay(msg websocket.WSMessage) {
 // doesn't wait for permission, unlike relay), so all this needs to do is stop the retry
 // sender for the given chain.
 func (o *Olm) handleWgPeerLocal(msg websocket.WSMessage) {
-	logger.Debug("Received local-peer ack message: %v", msg.Data)
+	logger.Debug("Received local-peer ack message: %s", msg.Data)
 
 	pm := o.getPeerManager()
 	if pm == nil {
@@ -394,11 +374,7 @@ func (o *Olm) handleWgPeerLocal(msg websocket.WSMessage) {
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling data: %v", err)
-		return
-	}
+	jsonData := []byte(msg.Data) // Drivetek: raw JSON (websocket.WSMessage), no re-marshal
 
 	var localData struct {
 		peers.LocalPeerAckData
@@ -426,7 +402,7 @@ func (o *Olm) handleWgPeerLocal(msg websocket.WSMessage) {
 // Same as handleWgPeerLocal, olm has already fallen back from the local endpoint by the time
 // it sends the notification, so this just stops the retry sender.
 func (o *Olm) handleWgPeerUnlocal(msg websocket.WSMessage) {
-	logger.Debug("Received unlocal-peer ack message: %v", msg.Data)
+	logger.Debug("Received unlocal-peer ack message: %s", msg.Data)
 
 	pm := o.getPeerManager()
 	if pm == nil {
@@ -434,11 +410,7 @@ func (o *Olm) handleWgPeerUnlocal(msg websocket.WSMessage) {
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling data: %v", err)
-		return
-	}
+	jsonData := []byte(msg.Data) // Drivetek: raw JSON (websocket.WSMessage), no re-marshal
 
 	var localData struct {
 		peers.LocalPeerAckData
@@ -463,7 +435,7 @@ func (o *Olm) handleWgPeerUnlocal(msg websocket.WSMessage) {
 }
 
 func (o *Olm) handleWgPeerHolepunchAddSite(msg websocket.WSMessage) {
-	logger.Debug("Received peer-handshake message: %v", msg.Data)
+	logger.Debug("Received peer-handshake message: %s", msg.Data)
 
 	// Check if tunnel is still running
 	if !o.tunnelRunning {
@@ -471,11 +443,7 @@ func (o *Olm) handleWgPeerHolepunchAddSite(msg websocket.WSMessage) {
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling handshake data: %v", err)
-		return
-	}
+	jsonData := []byte(msg.Data) // Drivetek: raw JSON (websocket.WSMessage), no re-marshal
 
 	var handshakeData struct {
 		SiteId   int    `json:"siteId"`
@@ -633,13 +601,9 @@ func (o *Olm) setSiteExitNode(siteId int, exitNode holepunch.ExitNode) bool {
 }
 
 func (o *Olm) handleCancelChain(msg websocket.WSMessage) {
-	logger.Debug("Received cancel-chain message: %v", msg.Data)
+	logger.Debug("Received cancel-chain message: %s", msg.Data)
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling cancel-chain data: %v", err)
-		return
-	}
+	jsonData := []byte(msg.Data) // Drivetek: raw JSON (websocket.WSMessage), no re-marshal
 
 	var cancelData struct {
 		ChainId string `json:"chainId"`

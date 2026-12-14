@@ -36,6 +36,10 @@ func notifyStateChange(state State) {
 // service is DrivetekConnectTunnel$olm.
 const DefaultTunnelName = "olm"
 
+// DefaultInterfaceName is the network interface the UI's tunnel uses. The
+// manager sets it on every tunnel it starts instead of taking the client's.
+const DefaultInterfaceName = "Drivetek"
+
 // State represents the state of a tunnel
 type State int
 
@@ -137,7 +141,8 @@ type Config struct {
 	Owner string `json:"owner,omitempty"`
 }
 
-// redacted returns a copy of c without its credentials, for logging.
+// redacted returns a copy of c without its credentials or device details
+// (the fingerprint carries the machine's serial number), for logging.
 func (c Config) redacted() Config {
 	if c.Secret != "" {
 		c.Secret = "<redacted>"
@@ -145,6 +150,8 @@ func (c Config) redacted() Config {
 	if c.UserToken != "" {
 		c.UserToken = "<redacted>"
 	}
+	c.InitialFingerprint = nil
+	c.InitialPostures = nil
 	return c
 }
 

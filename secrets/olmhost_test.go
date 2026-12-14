@@ -31,3 +31,25 @@ func TestOlmHostMatchesHTTPSUpgrade(t *testing.T) {
 		t.Error("credentials matched another host")
 	}
 }
+
+func TestOlmHostMatchesLookalikes(t *testing.T) {
+	cases := []struct {
+		stored, host string
+	}{
+		{"", "https://p.aloqaİli.xyz"},
+		{"", "https://p.аloqaili.xyz"},
+		{"", "https://p.aloqaili.xyz@evil.example.com"},
+		{"https://vpn.example.com", "https://vpn.exаmple.com"},
+		{"https://vpn.example.com", "https://vpn.example.com@evil.example.com"},
+		{"http://vpn.example.com", "https://vpn.exаmple.com"},
+		{"https://vpn.İnfo.example", "https://vpn.İnfo.example"},
+	}
+	for _, c := range cases {
+		if OlmHostMatches(c.stored, c.host) {
+			t.Errorf("OlmHostMatches(%q, %q) = true, want false", c.stored, c.host)
+		}
+	}
+	if !OlmHostMatches("", "https://p.aloqaili.xyz:443/") {
+		t.Error("the built-in server with its default port lost unbound credentials")
+	}
+}

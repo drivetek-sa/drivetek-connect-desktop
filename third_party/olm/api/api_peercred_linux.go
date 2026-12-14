@@ -2,12 +2,16 @@
 
 package api
 
-// Drivetek: the socket stays mode 0666 so the tunnel's owner can reach it,
-// and each connection's peer credentials decide whether it is served.
+// Drivetek: the socket belongs to the tunnel's owner with mode 0600 (root
+// only without an owner), and each connection's peer credentials also
+// decide whether it is served. A 0666 socket filtered only after accept let
+// any local user fill the listen backlog.
 
 import (
 	"errors"
+	"fmt"
 	"net"
+	"os"
 	"strconv"
 
 	"github.com/fosrl/newt/logger"
@@ -16,9 +20,21 @@ import (
 
 // restrictListener serves only connections from root and the owner UID.
 func restrictListener(l net.Listener, socketPath, owner string) (net.Listener, error) {
+	uid := -1
 	if owner != "" {
-		if _, err := strconv.ParseUint(owner, 10, 32); err != nil {
+		n, err := strconv.ParseUint(owner, 10, 32)
+		if err != nil {
 			return l, errors.New("API socket owner is not a UID: " + owner)
+		}
+		uid = int(n)
+	}
+	if err := os.Chmod(socketPath, 0600); err != nil {
+		return l, fmt.Errorf("failed to set socket permissions: %w", err)
+	}
+	if uid >= 0 {
+		// Root still connects (it bypasses the mode).
+		if err := os.Chown(socketPath, uid, -1); err != nil {
+			return l, fmt.Errorf("failed to give the API socket to uid %d: %w", uid, err)
 		}
 	}
 	return &peerCheckListener{Listener: l, owner: owner}, nil

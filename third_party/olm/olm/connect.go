@@ -29,7 +29,7 @@ type OlmErrorData struct {
 }
 
 func (o *Olm) handleConnect(msg websocket.WSMessage) {
-	logger.Debug("Received message: %v", msg.Data)
+	logger.Debug("Received message: %s", msg.Data)
 
 	// Check if tunnel is still running
 	if !o.tunnelRunning {
@@ -64,13 +64,9 @@ func (o *Olm) handleConnect(msg websocket.WSMessage) {
 		o.dev.Close()
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
+	// Drivetek: msg.Data is raw JSON (websocket.WSMessage), no re-marshal.
+	err := json.Unmarshal(msg.Data, &wgData)
 	if err != nil {
-		logger.Info("Error marshaling data: %v", err)
-		return
-	}
-
-	if err := json.Unmarshal(jsonData, &wgData); err != nil {
 		logger.Info("Error unmarshaling target data: %v", err)
 		return
 	}
@@ -208,7 +204,12 @@ func (o *Olm) handleConnect(msg websocket.WSMessage) {
 	}
 
 	if o.tunnelConfig.SubnetRouter {
-		if err := subnetrouter.Enable(o.tunnelConfig.InterfaceName, o.primaryTunnelIP); err != nil {
+		// Drivetek: LAN hosts may not reach the DNS proxy / block page.
+		var localOnly netip.Addr
+		if o.dnsProxy != nil {
+			localOnly = o.dnsProxy.GetProxyIP()
+		}
+		if err := subnetrouter.Enable(o.tunnelConfig.InterfaceName, o.primaryTunnelIP, localOnly); err != nil {
 			logger.Error("Failed to enable subnet router: %v", err)
 		} else {
 			logger.Info("Subnet router enabled on %s (SNAT to %s)", o.tunnelConfig.InterfaceName, o.primaryTunnelIP)
@@ -355,7 +356,7 @@ func (o *Olm) handleConnect(msg websocket.WSMessage) {
 }
 
 func (o *Olm) handleOlmError(msg websocket.WSMessage) {
-	logger.Debug("Received olm error message: %v", msg.Data)
+	logger.Debug("Received olm error message: %s", msg.Data)
 
 	// Check if tunnel is still running
 	if !o.tunnelRunning {
@@ -365,13 +366,8 @@ func (o *Olm) handleOlmError(msg websocket.WSMessage) {
 
 	var errorData OlmErrorData
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling olm error data: %v", err)
-		return
-	}
-
-	if err := json.Unmarshal(jsonData, &errorData); err != nil {
+	// Drivetek: msg.Data is raw JSON (websocket.WSMessage), no re-marshal.
+	if err := json.Unmarshal(msg.Data, &errorData); err != nil {
 		logger.Error("Error unmarshaling olm error data: %v", err)
 		return
 	}
@@ -398,11 +394,8 @@ func (o *Olm) handleTerminate(msg websocket.WSMessage) {
 
 	var errorData OlmErrorData
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling terminate error data: %v", err)
-	} else {
-		if err := json.Unmarshal(jsonData, &errorData); err != nil {
+	{ // Drivetek: msg.Data is raw JSON (websocket.WSMessage), no re-marshal.
+		if err := json.Unmarshal(msg.Data, &errorData); err != nil {
 			logger.Error("Error unmarshaling terminate error data: %v", err)
 		} else {
 			logger.Info("Terminate reason (code: %s): %s", errorData.Code, errorData.Message)

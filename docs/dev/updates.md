@@ -114,7 +114,9 @@ Setting: `autoDownloadUpdatesEnabled` (default false) in machine or user
 `drivetek-connect.json`, toggled in Settings > General (greyed out with instructions on
 AUR/hand-installed Linux builds). `autoDownloadUpdatesWanted()` = not a manual
 install && (machine config on || **any signed-in user's** config on).
-Turning it on calls IPC `AutoDownloadUpdatesTurnedOn` → download now.
+Turning it on calls IPC `AutoDownloadUpdatesTurnedOn` → download now. From a
+standard user it counts only if that user's own merged config
+(`sessionAutoDownloadUpdates`) has it on; otherwise it is ignored.
 
 Staging (`updater/staged_*.go`): download to `pending.<ext>.part`, verify hash,
 commit `pending.<ext>` + `pending.sig` (the manifest it came from; old manifest
@@ -144,7 +146,14 @@ on disk and the next daemon start installs them.
 | Manager start (boot) | install before launching any UI | install before any attach succeeds |
 | Always-On relaunch | relaunch path installs first | keepalive launch goes through the attach path |
 | Sign-out / reboot / shutdown | never | never (logind check; shutdown check) |
-| Manual "Install Update" | admin (UAC token) | admin (root/sudo/wheel/admin) if nothing staged; **anyone** if staged (same as quitting) |
+| Manual "Install Update" | admin (UAC token) if nothing staged; **anyone** if staged | admin (root/sudo/wheel/admin) if nothing staged; **anyone** if staged (same as quitting) |
+
+For a standard user `Update` checks and takes the staged update in one locked
+step (`takeStagedUpdate`) and is refused when none is staged, before
+`prepareUpdateRestart`. On Windows the update runs with its own duplicate of
+the administrator's elevated token (`holdUpdateToken`), closed when the update
+reports completion or an error, since the UI's token is closed when the UI
+exits.
 
 ## Windows install path
 

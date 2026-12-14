@@ -319,6 +319,7 @@ func dropRoundOnce() {
 		dropBase, dropInboxes, dropError, dropReadyInbox = "", nil, "", ""
 		dropSkip = map[string]bool{}
 		dropFailures.Reset()
+		dropResetHeldLocked()
 		dropScope = scope
 		dropInboxesAt = time.Time{}
 		dropWaitReady, dropWaitState, dropNoWaitUntil = nil, "", time.Time{}
@@ -341,6 +342,7 @@ func dropRoundOnce() {
 					dropInboxes, dropReadyInbox = nil, ""
 					dropSkip = map[string]bool{}
 					dropFailures.Reset()
+					dropResetHeldLocked()
 				}
 				dropBase = base
 			}
@@ -382,13 +384,14 @@ func dropServe(base string) {
 	dropMu.Unlock()
 
 	fail := func(err error) {
-		msg := fmt.Sprintf("%s unreachable (%v)", base, err)
+		text := dropErrText(err)
+		msg := fmt.Sprintf("%s unreachable (%s)", base, text)
 		dropMu.Lock()
 		changed := dropError != msg
 		dropError = msg
 		dropMu.Unlock()
 		if changed {
-			logger.Info("Drop: %v", err)
+			logger.Info("Drop: %s", text)
 		}
 	}
 
@@ -405,10 +408,13 @@ func dropServe(base string) {
 
 	dir := dropDestDir()
 	skip := func(e drop.Entry) bool {
+		// Failures.Skip first, for every listed file: it notes the listing,
+		// so files no longer listed are forgotten.
+		held := dropFailures.Skip(e)
 		dropMu.Lock()
 		skipped := dropSkip[e.Key()]
 		dropMu.Unlock()
-		return skipped || dropFailures.Skip(e)
+		return skipped || held
 	}
 	var got []drop.Arrival
 	var err error
@@ -419,20 +425,12 @@ func dropServe(base string) {
 		got, err = c.Collect(ctx, me, dir, skip)
 	}
 	// A file that keeps failing is put on hold and reported once.
-	for _, fe := range dropFailures.Record(got, err) {
-		logger.Error("Drop: collecting %s: %v; trying again in %v", me, fe, drop.DefaultFailureHold)
-		// A file over the size limit is never retried; its error already
-		// says it stays on the server.
-		body := fmt.Sprintf("%v. The app tries again later.", fe.Err)
-		if errors.Is(fe.Err, drop.ErrTooLarge) {
-			body = fmt.Sprintf("%v.", fe.Err)
-		}
-		notify("Could Not Receive "+drop.SafeFileName(fe.Entry.Name), body)
-	}
+	dropReportHeld(me, dropFailures.Record(got, err))
 	if len(got) > 0 {
 		dropMu.Lock()
 		for _, a := range got {
-			if a.Undeleted {
+			// Bounded like drop.Failures; past it a file is downloaded again.
+			if a.Undeleted && len(dropSkip) < drop.MaxTrackedFailures {
 				dropSkip[a.Entry.Key()] = true
 			}
 		}
@@ -457,13 +455,25 @@ func dropServe(base string) {
 		return
 	default:
 		// A file failed (hash mismatch, a full or read-only disk, a delete
-		// the server refused); the others are fine. Log each problem once.
+		// the server refused); the others are fine. Log each problem once,
+		// and new ones at most once a minute (the rest at debug level), so a
+		// server that keeps changing its files can't flood the log.
+		text := dropErrText(err)
+		now := time.Now()
 		dropMu.Lock()
-		repeat := dropLastCollectErr == err.Error()
-		dropLastCollectErr = err.Error()
+		repeat := dropLastCollectErr == text
+		quiet := now.Sub(dropLastCollectErrAt) < dropCollectErrLogEvery
+		dropLastCollectErr = text
+		if !repeat && !quiet {
+			dropLastCollectErrAt = now
+		}
 		dropMu.Unlock()
-		if !repeat {
-			logger.Error("Drop: collecting %s: %v", me, err)
+		switch {
+		case repeat:
+		case quiet:
+			logger.Debug("Drop: collecting %s: %s", me, text)
+		default:
+			logger.Error("Drop: collecting %s: %s", me, text)
 		}
 	}
 
@@ -485,6 +495,92 @@ func dropServe(base string) {
 	dropMu.Lock()
 	dropError = ""
 	dropMu.Unlock()
+}
+
+const (
+	// dropHeldNotifyEvery is the least time between "Could Not Receive"
+	// notifications; files put on hold in between are counted into the next.
+	dropHeldNotifyEvery = 10 * time.Minute
+	// dropCollectErrLogEvery is the least time between logged collect errors
+	// that differ from the last one.
+	dropCollectErrLogEvery = time.Minute
+	// dropHeldLogged is how many files put on hold in one round are named in
+	// the log.
+	dropHeldLogged = 3
+)
+
+var (
+	dropLastCollectErrAt time.Time
+	// dropHeldPending counts files put on hold since the last notification;
+	// dropHeldFirst is the first of them, named when it's the only one.
+	dropHeldPending  int
+	dropHeldFirst    *drop.FileError
+	dropHeldNotified time.Time
+)
+
+// dropErrText is a collect error for the log and drop.json: per-file errors
+// are summarized as the first one and a count, since a server can list a
+// great many failing files, and each message is bounded.
+func dropErrText(err error) string {
+	fes := drop.FileErrors(err)
+	switch len(fes) {
+	case 0:
+		return drop.ShortError(err, 500)
+	case 1:
+		return fes[0].Error()
+	}
+	return fmt.Sprintf("%v (and %d more files)", fes[0], len(fes)-1)
+}
+
+// dropReportHeld logs the files Failures.Record just put on hold and shows at
+// most one notification per round, and then none for dropHeldNotifyEvery:
+// files put on hold meanwhile are counted into the next one. Call it every
+// round, so that one comes once the time is up.
+func dropReportHeld(me string, held []*drop.FileError) {
+	for i, fe := range held {
+		if i == dropHeldLogged {
+			logger.Error("Drop: collecting %s: %d more files on hold", me, len(held)-i)
+			break
+		}
+		logger.Error("Drop: collecting %s: %v; trying again in %v", me, fe, drop.DefaultFailureHold)
+	}
+	title, body, ok := dropHeldNotice(held, time.Now())
+	if ok {
+		notify(title, body)
+	}
+}
+
+// dropHeldNotice adds held to the files waiting to be reported and returns
+// the notification to show now, if one is due.
+func dropHeldNotice(held []*drop.FileError, now time.Time) (title, body string, ok bool) {
+	dropMu.Lock()
+	defer dropMu.Unlock()
+	if dropHeldPending == 0 && len(held) > 0 {
+		dropHeldFirst = held[0]
+	}
+	dropHeldPending += len(held)
+	if dropHeldPending == 0 || now.Sub(dropHeldNotified) < dropHeldNotifyEvery {
+		return "", "", false
+	}
+	n, fe := dropHeldPending, dropHeldFirst
+	dropHeldPending, dropHeldFirst, dropHeldNotified = 0, nil, now
+	if n > 1 || fe == nil {
+		return fmt.Sprintf("Could Not Receive %d Files", n),
+			fmt.Sprintf("%d files could not be received. They stay on the server; the app tries again later.", n), true
+	}
+	// A file over the size limit is never retried; its error already says it
+	// stays on the server.
+	body = drop.ShortError(fe.Err, 300) + ". The app tries again later."
+	if errors.Is(fe.Err, drop.ErrTooLarge) {
+		body = drop.ShortError(fe.Err, 300) + "."
+	}
+	return "Could Not Receive " + drop.SafeFileName(fe.Entry.Name), body, true
+}
+
+// dropResetHeldLocked forgets files waiting to be reported, e.g. when the
+// server changes. Caller holds dropMu.
+func dropResetHeldLocked() {
+	dropHeldPending, dropHeldFirst = 0, nil
 }
 
 func dropListInboxes(ctx context.Context, c *drop.Client, me string) ([]dropInbox, error) {
@@ -693,6 +789,12 @@ func sendDropFileAt(index int) {
 // sendDropFiles asks for files and sends them to inbox. The picker's title
 // names the inbox, so the user sees where the files go before choosing.
 func sendDropFiles(inbox string) {
+	// The name comes back from the menu or the widget; only a plain inbox
+	// name may reach a title, a notification or the log.
+	if !drop.ValidInboxName(inbox) {
+		logger.Error("Drop: not an inbox name: %q", drop.SafeFileName(inbox))
+		return
+	}
 	base := dropActiveBase()
 	if base == "" || app == nil {
 		notify("Drop Unavailable", "Connect to an organization with a Drop server first.")

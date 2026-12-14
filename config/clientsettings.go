@@ -94,6 +94,13 @@ func mergeOrgConfig(base, override OrgConfig) OrgConfig {
 	return base
 }
 
+// MinMTU and MaxMTU bound an MTU the server pushes (IPv4's minimum datagram
+// and a jumbo frame).
+const (
+	MinMTU = 576
+	MaxMTU = 9000
+)
+
 // TunnelSettings are the settings a tunnel to an org runs with, after every
 // layer is applied.
 type TunnelSettings struct {
@@ -164,7 +171,9 @@ func (cm *ConfigManager) EffectiveSettings(orgID string, server *ClientSettings)
 	if len(server.MatchDomains) > 0 {
 		settings.MatchDomains = server.MatchDomains
 	}
-	if server.MTU != nil {
+	// An MTU outside what a tunnel can use (the Settings form's range) is
+	// ignored rather than breaking the connection.
+	if server.MTU != nil && *server.MTU >= MinMTU && *server.MTU <= MaxMTU {
 		settings.MTU = *server.MTU
 	}
 	if server.PreferLocalRoutes != nil {

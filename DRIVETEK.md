@@ -71,14 +71,35 @@ for every name the forks share.
     root/SYSTEM tunnel at another server, turn on the subnet router (IP
     forwarding) or fake the device posture. The manager sets the owner
     (`tunnel.Config.Owner`) from the IPC caller.
-  - The manager won't let a standard user replace or stop another user's
-    running tunnel: they get "another user on this computer is connected".
-    Administrators still can. After a Windows manager restart, the owner comes
-    from the running tunnel's config file. The device posture comes only from
-    the manager, never the client. `StopAllTunnels` from a standard user stops only
-    their own, and `Quit` needs an administrator.
-  - The tunnel name from the client is ignored (always `olm`), so it can't
-    pick the path the Windows service writes and deletes as SYSTEM.
+  - The manager won't let anyone but the owner replace or stop a running
+    tunnel: others get "another user on this computer is connected".
+    Administrators get no override either, so one administrator's app can't
+    take down another's tunnel. A tunnel whose owner has signed out (no
+    `/run/user/<uid>` or logind session on Linux; no Windows session of their
+    SID) is free for anyone, so it can't lock the next user out. On Windows
+    the manager stops a user's tunnel when they sign out, also one started
+    before the manager restarted (it records the owner's session from the
+    tunnel's config file at start). The device posture comes only from the
+    manager, never the client. `StopAllTunnels` (the app calls it on quit)
+    stops only the caller's own tunnel, and the IPC `Quit` method, which
+    stopped and on Windows uninstalled the manager, is refused for everyone.
+  - The tunnel name (always `olm`) and interface name (always `Drivetek`)
+    from the client are ignored, so it can't pick paths or names the tunnel
+    uses as root/SYSTEM.
+  - Updates: a standard user can only install an update that is already
+    staged, taken in one locked step (no download); "automatic downloads
+    turned on" from a standard user counts only if their own config (with the
+    machine config) has downloads on. An administrator's update gets its own
+    copy of the elevated token, so it survives the UI exiting mid-update.
+  - Linux daemon socket: the caller's UID is checked at accept, before it
+    takes a slot. A UID without a passwd entry (a user namespace's
+    subordinate UIDs, 100000 and up) is refused, so it can't multiply the
+    per-UID allowance; the request byte must arrive within 1 s. Saved
+    Always-On values of such UIDs are removed when the daemon starts.
+  - Left as is: an administrator's unelevated app still has the administrator
+    IPC rights for `Update` and `InstallCLI`, so a program running as that
+    user can trigger them; both install only signed artifacts. `Quit` and the
+    tunnel override are gone.
   - Windows: the manager service locks `%ProgramData%\DrivetekConnect` at
     startup (`config.SecureSystemDirs`): Users may read it, `Tunnels` (which
     holds the connected user's credentials) is SYSTEM and Administrators only,
@@ -89,8 +110,9 @@ for every name the forks share.
   - Windows: the ui-action and ui-launch pipes take the caller's session from
     the pipe, so one user can't connect, disconnect or switch the exit node of
     another user's session.
-  - Credentials and the WireGuard private key are no longer written to debug
-    logs, and a server-sent IPv6 address no longer crashes the tunnel.
+  - Credentials, the WireGuard private key and the device fingerprint (with
+    the serial number) are no longer written to debug logs, and a server-sent
+    IPv6 address no longer crashes the tunnel.
   - Windows: an administrator's UI runs unelevated; the service holds the
     elevated token and still allows their admin actions. The service reads
     users' config files only if they are regular files under 1 MiB.
@@ -280,11 +302,26 @@ package, so the app, the `pgdrop` command and the phone shortcuts interoperate.
   downloaded; a download is cut off at the size the server listed. A file
   that fails 3 times in a row (by name, size and mtime; in memory) is put on
   hold for 30 minutes, then tried once more; a file over the limit goes on
-  hold at once. Going on hold logs once and shows one "Could Not Receive"
-  notification. Such files stay on the server. Names lose control
+  hold at once. Network failures (unreachable server, a stall, a deadline)
+  don't count. Only files in the current listing are remembered, at most
+  1024 (`drop.MaxTrackedFailures`), so a server that keeps renaming or
+  touching files can't grow the app's memory. Going on hold logs the first
+  3 files of a round and shows at most one "Could Not Receive"
+  notification per round ("Could Not Receive N Files" for several), and
+  none for the next 10 minutes; files put on hold meanwhile are counted
+  into the next one. Other collect errors are logged once, new ones at
+  most once a minute. Names in errors and logs are the saved name (below,
+  at most 200 bytes), and an error's cause is cut at 300 bytes. Such files
+  stay on the server. Where the folder can't take hard links, the save
+  renames without replacing (`renameat2(RENAME_NOREPLACE)` on Linux,
+  falling back to claiming the name with `O_EXCL` first; `MoveFileEx`
+  without `MOVEFILE_REPLACE_EXISTING` on Windows). Names lose control
   characters (C0, DEL, C1) and invisible format characters (bidi overrides,
   zero-width, BOM), and Windows device names (`CON`, `COM1`, `COM¹`,
-  `CONIN$`...) get a `_` prefix. On Windows a received file gets the Mark
+  `CONIN$`...) get a `_` prefix; a name cut to 200 bytes loses a trailing
+  dot or space and is checked for device names again. Inbox names from the
+  server are used only if `drop.InboxName` leaves them unchanged (at most
+  256 inboxes). On Windows a received file gets the Mark
   of the Web (a `Zone.Identifier` stream, Internet zone), so SmartScreen
   and Office's Protected View treat it like a download; a volume without
   alternate data streams only logs. Redirects that leave the Drop server's
@@ -360,15 +397,13 @@ app for administrators; tar.gz installs show the release link.
 
 ### Keys and secrets
 
-- **Update signing key:** signify (Ed25519), made 9 Dec 2026.
-  `~/.config/drivetek-connect/update-signify.sec` on luna (mode 600, no
-  passphrase; the app's 1.5 migration moves only its own files out of that
-  folder, so the key stays) and the secret `UPDATE_SIGNING_KEY` of the
+- **Update signing key:** signify (Ed25519), made 9 Dec 2026. The secret key
+  is kept offline by the owner and is the secret `UPDATE_SIGNING_KEY` of the
   `release` environment (see below). The public key is
   `releasePublicKeyBase64` in `updater/constants.go`:
   `RWRhBJ/PlCahGpDn/2Q1CDBrfhaGqq+CyO+cYzsz5YWQ2viJHvWehI7N`. **Back the secret
-  key up** (Bitwarden): without it no installed copy accepts another update,
-  and a replacement key needs a manual reinstall everywhere.
+  key up**: without it no installed copy accepts another update, and a
+  replacement key needs a manual reinstall everywhere.
 - **Windows code signing (optional):** `WINDOWS_SIGNING_PFX_B64` and
   `WINDOWS_SIGNING_PFX_PASSWORD`. Without them the exe and MSI are unsigned and
   SmartScreen warns on first install. Updates don't depend on it: upstream's
@@ -384,10 +419,25 @@ app for administrators; tar.gz installs show the release link.
   the tag ("Use workflow from" → the `dtc-X.Y` tag, or
   `gh workflow run drivetek-release.yml --ref dtc-X.Y -f tag=dtc-X.Y`), or the
   signing jobs are refused.
+- **Settings the owner must check by hand** (the workflow can't enforce them):
+  1. Settings → Environments → `release` → Required reviewers: add yourself,
+     so every signing run waits for your approval.
+  2. Settings → Rules → Rulesets → New tag ruleset targeting `dtc-*`:
+     restrict creations, updates and deletions to yourself (bypass list), so
+     no one else with push access can make a release tag.
+  3. Settings → Secrets and variables → Actions → Repository secrets: confirm
+     `UPDATE_SIGNING_KEY` and the two `WINDOWS_SIGNING_PFX_*` are gone (only
+     the environment copies remain).
+- **What the workflow checks:** it builds only `refs/tags/dtc-X.Y`, never a
+  branch of the same name (actions/checkout would prefer the branch). The
+  first job takes the tag's commit from `git ls-remote --tags` and every job
+  checks it built that commit; a push run must be the tag push itself. The
+  Windows certificate is written to disk only inside each signing step and
+  deleted at its end, so the WiX build never runs with it present.
 
 ## Building by hand
 
-Linux, on a machine with Go, Node.js, GTK 3 and WebKitGTK 4.1 (luna has them),
+Linux, on a machine with Go, Node.js, GTK 3 and WebKitGTK 4.1,
 plus [nfpm](https://nfpm.goreleaser.com) for packages:
 
 ```sh

@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -90,9 +93,14 @@ type SystemConfig struct {
 
 // ConfigManager manages loading and saving of application configuration
 type ConfigManager struct {
-	config     *Config
-	configPath string
-	mu         sync.RWMutex
+	// config is the merged configuration: machine, then user (mergeConfig).
+	config *Config
+	// machine and user are the two layers config was merged from, as last
+	// loaded or saved; save writes only the user layer. nil until load (a
+	// manager built by hand treats config as all its own).
+	machine, user *Config
+	configPath    string
+	mu            sync.RWMutex
 }
 
 // NewConfigManager creates a new ConfigManager instance
@@ -131,14 +139,14 @@ func (cm *ConfigManager) GetConfigCopy() *Config {
 // Returns a default config if the file doesn't exist or can't be read
 func (cm *ConfigManager) load() *Config {
 	// Load machine-wide defaults first, then overlay user-specific values.
-	merged := configFromSystemConfig(LoadSystemConfig())
+	cm.machine = configFromSystemConfig(LoadSystemConfig())
 
 	userCfg, ok := cm.loadUserConfig()
 	if !ok {
-		return merged
+		userCfg = &Config{}
 	}
-
-	return mergeConfig(merged, userCfg)
+	cm.user = userCfg
+	return mergeConfig(cm.machine, userCfg)
 }
 
 // Load loads the configuration from the file
@@ -152,9 +160,31 @@ func (cm *ConfigManager) Load() *Config {
 
 // save saves the configuration to the file without locking
 // Caller must hold the lock
+//
+// cfg is the whole merged configuration, as GetConfigCopy returns it with the
+// caller's changes. Only the user's own layer is written: the user file keeps
+// what it had, plus each value cfg changes compared with the current merged
+// configuration. Machine values the caller left alone are not copied into
+// it, so a later change to the machine config still takes effect.
 func (cm *ConfigManager) save(cfg *Config) bool {
+	user := cfg
+	if cm.machine != nil {
+		var err error
+		user, err = userLayerAfterChange(cm.user, cm.config, cfg)
+		if err != nil {
+			logger.Error("Error encoding config: %v", err)
+			return false
+		}
+	}
+	return cm.writeUserLayer(user, cfg)
+}
+
+// writeUserLayer writes user as the user config file and makes it the
+// current user layer. merged is the configuration to use when the manager
+// has no layers (built by hand). Caller must hold the lock.
+func (cm *ConfigManager) writeUserLayer(user, merged *Config) bool {
 	// Marshal with pretty printing (equivalent to Swift's .prettyPrinted and .sortedKeys)
-	data, err := json.MarshalIndent(cfg, "", "  ")
+	data, err := json.MarshalIndent(user, "", "  ")
 	if err != nil {
 		logger.Error("Error encoding config: %v", err)
 		return false
@@ -167,8 +197,110 @@ func (cm *ConfigManager) save(cfg *Config) bool {
 	}
 
 	// Update stored config
-	cm.config = cfg
+	if cm.machine != nil {
+		cm.user = user
+		cm.config = mergeConfig(cm.machine, user)
+	} else {
+		cm.config = merged
+	}
 	return true
+}
+
+// userLayerAfterChange returns the user layer user with the changes from
+// oldMerged to newMerged applied: a value newMerged sets differently is set,
+// one it no longer has is removed, and the rest of user is kept. It compares
+// the JSON forms, so it needs no list of fields; objects (orgs and each org's
+// section) are compared key by key.
+func userLayerAfterChange(user, oldMerged, newMerged *Config) (*Config, error) {
+	toMap := func(c *Config) (map[string]json.RawMessage, error) {
+		m := map[string]json.RawMessage{}
+		if c == nil {
+			return m, nil
+		}
+		b, err := json.Marshal(c)
+		if err != nil {
+			return nil, err
+		}
+		return m, json.Unmarshal(b, &m)
+	}
+	u, err := toMap(user)
+	if err != nil {
+		return nil, err
+	}
+	o, err := toMap(oldMerged)
+	if err != nil {
+		return nil, err
+	}
+	n, err := toMap(newMerged)
+	if err != nil {
+		return nil, err
+	}
+	if err := applyJSONChanges(u, o, n); err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(u)
+	if err != nil {
+		return nil, err
+	}
+	var out Config
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// applyJSONChanges applies the changes from old to next onto user (see
+// userLayerAfterChange). Keys left empty in user are removed.
+func applyJSONChanges(user, old, next map[string]json.RawMessage) error {
+	isObject := func(b json.RawMessage) bool {
+		s := strings.TrimSpace(string(b))
+		return strings.HasPrefix(s, "{")
+	}
+	for k, nv := range next {
+		ov, had := old[k]
+		if had && string(ov) == string(nv) {
+			continue
+		}
+		if !isObject(nv) || (had && !isObject(ov)) {
+			user[k] = nv
+			continue
+		}
+		var us, olds, ns map[string]json.RawMessage
+		if uv, ok := user[k]; ok && isObject(uv) {
+			if err := json.Unmarshal(uv, &us); err != nil {
+				return err
+			}
+		}
+		if us == nil {
+			us = map[string]json.RawMessage{}
+		}
+		if had {
+			if err := json.Unmarshal(ov, &olds); err != nil {
+				return err
+			}
+		}
+		if err := json.Unmarshal(nv, &ns); err != nil {
+			return err
+		}
+		if err := applyJSONChanges(us, olds, ns); err != nil {
+			return err
+		}
+		if len(us) == 0 {
+			delete(user, k)
+			continue
+		}
+		b, err := json.Marshal(us)
+		if err != nil {
+			return err
+		}
+		user[k] = b
+	}
+	for k := range old {
+		if _, ok := next[k]; !ok {
+			delete(user, k)
+		}
+	}
+	return nil
 }
 
 // Save saves the configuration to the file
@@ -179,15 +311,15 @@ func (cm *ConfigManager) Save(cfg *Config) bool {
 	return cm.save(cfg)
 }
 
-// Clear clears user-specific fields
+// Clear clears user-specific fields: the whole user layer, including
+// settings the machine config hides while it sets userSettingsDisabled
+// (save only removes what the merged configuration shows).
 // Returns true if successful
 func (cm *ConfigManager) Clear() bool {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 
-	clearedConfig := &Config{}
-
-	return cm.save(clearedConfig)
+	return cm.writeUserLayer(&Config{}, &Config{})
 }
 
 // GetDNSOverride returns the DNS override setting from config or the default value
@@ -799,14 +931,18 @@ func readConfigBytes(path string) ([]byte, error) {
 		}
 		return nil, err
 	}
+	// Checked here too only so a FIFO is never opened; the checks that count
+	// are on the opened file below, since the path can change in between.
 	if !before.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	if before.Size() > maxConfigFileSize {
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxConfigFileSize)
-	}
-	f, err := os.Open(path)
+	// openConfigFile doesn't follow a link at path on Windows and doesn't
+	// block on a FIFO on Linux.
+	f, err := openConfigFile(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	defer f.Close()
@@ -814,8 +950,14 @@ func readConfigBytes(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !opened.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
 	if !os.SameFile(before, opened) {
 		return nil, fmt.Errorf("%s changed while being opened", path)
+	}
+	if opened.Size() > maxConfigFileSize {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxConfigFileSize)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxConfigFileSize+1))
 	if err != nil {
@@ -835,11 +977,27 @@ func configFromSystemConfig(sys *SystemConfig) *Config {
 	return copyConfig(&sys.Config)
 }
 
-// mergeConfig overlays override values onto base values.
+// mergeConfig overlays override values onto base values. base is the machine
+// config and override the user's, so the machine's policy holds: when base
+// sets userSettingsDisabled, override can set only the user's own state
+// (userOnlyLayer), not settings; and userSettingsDisabled and
+// autoDownloadUpdatesEnabled set in base can't be overridden.
 func mergeConfig(base, override *Config) *Config {
 	merged := copyConfig(base)
 	if override == nil {
 		return merged
+	}
+	if base != nil && base.UserSettingsDisabled != nil && *base.UserSettingsDisabled {
+		override = userOnlyLayer(override)
+	}
+	if base != nil && (base.UserSettingsDisabled != nil || base.AutoDownloadUpdatesEnabled != nil) {
+		override = copyConfig(override)
+		if base.UserSettingsDisabled != nil {
+			override.UserSettingsDisabled = nil
+		}
+		if base.AutoDownloadUpdatesEnabled != nil {
+			override.AutoDownloadUpdatesEnabled = nil
+		}
 	}
 
 	if override.DNSOverride != nil {
@@ -948,6 +1106,33 @@ func mergeConfig(base, override *Config) *Config {
 		merged.Orgs[orgID] = mergeOrgConfig(merged.Orgs[orgID], org)
 	}
 	return merged
+}
+
+// userOnlyLayer is the part of a user config that stays the user's when the
+// machine config sets userSettingsDisabled: what the app records as the user
+// goes (the Resources section folded, onboarding progress, each org's chosen
+// exit node), none of the settings. A new Config field is a setting, and
+// locked, unless it is added here.
+func userOnlyLayer(user *Config) *Config {
+	out := &Config{}
+	if user == nil {
+		return out
+	}
+	src := copyConfig(user)
+	out.ResourcesCollapsed = src.ResourcesCollapsed
+	out.OnboardingSeenWelcome = src.OnboardingSeenWelcome
+	out.OnboardingAcknowledgedPrivacy = src.OnboardingAcknowledgedPrivacy
+	for orgID, org := range src.Orgs {
+		if org.ExitNodeResourceID == nil {
+			continue
+		}
+		if out.Orgs == nil {
+			out.Orgs = map[string]OrgConfig{}
+		}
+		id := *org.ExitNodeResourceID
+		out.Orgs[orgID] = OrgConfig{ExitNodeResourceID: &id}
+	}
+	return out
 }
 
 // copyConfig creates a deep copy of all pointer fields.
@@ -1079,8 +1264,8 @@ func GetFriendlyDeviceName() string {
 const formerDefaultHostname = "https://pangolin.aloqaili.xyz"
 
 // SameServer reports whether a and b name the same server: equal once
-// normalized (scheme added if missing, case of scheme and host, trailing
-// slashes), or both Drivetek's built-in server under either of its names.
+// normalized (see normalizeServer), or both Drivetek's built-in server under
+// either of its names. An address normalizeServer refuses matches nothing.
 func SameServer(a, b string) bool {
 	if IsDefaultServer(a) && IsDefaultServer(b) {
 		return true
@@ -1089,25 +1274,142 @@ func SameServer(a, b string) bool {
 	return na != "" && na == nb
 }
 
+// SameServerOrHTTPSUpgrade reports whether something saved for savedHost may
+// be used with newHost: the same server, or the same address moved from
+// http:// to https:// (how an account saved with plain http moves to https).
+// The reverse, https to http, is not allowed.
+func SameServerOrHTTPSUpgrade(savedHost, newHost string) bool {
+	if SameServer(savedHost, newHost) {
+		return true
+	}
+	saved, ok := parseServer(savedHost)
+	if !ok || saved.scheme != "http" {
+		return false
+	}
+	next, ok := parseServer(newHost)
+	if !ok || next.scheme != "https" {
+		return false
+	}
+	// Default ports (80, 443) are already dropped; an explicit port must be
+	// the same on both.
+	return saved.host == next.host && saved.port == next.port && saved.path == next.path
+}
+
+// IsServerAddress reports whether s is a server address normalizeServer
+// accepts: http or https, an ASCII host, no user info, query or fragment.
+func IsServerAddress(s string) bool {
+	return normalizeServer(s) != ""
+}
+
+// serverAddr is a parsed, normalized server address.
+type serverAddr struct {
+	scheme string // "http" or "https"
+	host   string // lowercase ASCII name or canonical IP, no trailing dot
+	port   string // "" for the scheme's default port
+	path   string // escaped, without trailing slashes
+}
+
+func (a serverAddr) String() string {
+	host := a.host
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if a.port != "" {
+		host += ":" + a.port
+	}
+	return a.scheme + "://" + host + a.path
+}
+
+// normalizeServer returns s as scheme://host[:port][/path], or "" when s is
+// not an address this app trusts to compare: see parseServer.
 func normalizeServer(s string) string {
-	s = strings.TrimRight(strings.TrimSpace(s), "/")
-	if s == "" {
+	a, ok := parseServer(s)
+	if !ok {
 		return ""
+	}
+	return a.String()
+}
+
+// parseServer parses a server address, adding https:// when it has no
+// scheme. It refuses user info, a query or fragment, schemes other than http
+// and https, and any host that isn't plain ASCII: Unicode case mapping turns
+// lookalikes into ASCII (Go lowercases U+0130 'İ' to 'i'), so
+// p.aloqaİli.xyz would otherwise compare equal to p.aloqaili.xyz while the
+// HTTP client connects to its punycode form, another domain. Internationalized
+// names have to be given in punycode (xn--…). The host is lowercased (ASCII
+// only), one trailing dot is dropped (it is the same DNS name), and the
+// scheme's default port is dropped.
+func parseServer(s string) (serverAddr, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return serverAddr{}, false
 	}
 	if !strings.Contains(s, "://") {
 		s = "https://" + s
 	}
-	scheme, rest, _ := strings.Cut(s, "://")
-	host, path, _ := strings.Cut(rest, "/")
-	if path != "" {
-		path = "/" + path
+	u, err := url.Parse(s)
+	if err != nil || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return serverAddr{}, false
 	}
-	return strings.ToLower(scheme) + "://" + strings.ToLower(host) + path
+	a := serverAddr{scheme: strings.ToLower(u.Scheme)}
+	if a.scheme != "http" && a.scheme != "https" {
+		return serverAddr{}, false
+	}
+	host, ok := asciiServerHost(u.Hostname())
+	if !ok {
+		return serverAddr{}, false
+	}
+	a.host = host
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return serverAddr{}, false
+		}
+		if !(a.scheme == "https" && n == 443) && !(a.scheme == "http" && n == 80) {
+			a.port = strconv.Itoa(n)
+		}
+	} else if strings.HasSuffix(u.Host, ":") {
+		// "host:" with an empty port.
+		return serverAddr{}, false
+	}
+	a.path = strings.TrimRight(u.EscapedPath(), "/")
+	return a, true
+}
+
+// asciiServerHost returns host lowercased, as a canonical IP literal or a DNS
+// name of ASCII letters, digits, '-', '_' and '.', or false for anything
+// else (including any non-ASCII character).
+func asciiServerHost(host string) (string, bool) {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String(), true
+	}
+	host = strings.TrimSuffix(host, ".")
+	if host == "" || len(host) > 253 {
+		return "", false
+	}
+	b := make([]byte, len(host))
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		switch {
+		case c >= 'A' && c <= 'Z':
+			c += 'a' - 'A'
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
+		case c == '.':
+			if i == 0 || host[i-1] == '.' {
+				return "", false // empty label
+			}
+		default:
+			return "", false
+		}
+		b[i] = c
+	}
+	return string(b), true
 }
 
 // IsDefaultServer reports whether hostname is Drivetek's built-in server,
-// under its current or its earlier name.
+// under its current or its earlier name. It compares normalized addresses, so
+// a lookalike host (non-ASCII, or with user info) never counts.
 func IsDefaultServer(hostname string) bool {
-	h := strings.TrimRight(strings.TrimSpace(hostname), "/")
-	return strings.EqualFold(h, DefaultHostname) || strings.EqualFold(h, formerDefaultHostname)
+	h := normalizeServer(hostname)
+	return h != "" && (h == normalizeServer(DefaultHostname) || h == normalizeServer(formerDefaultHostname))
 }

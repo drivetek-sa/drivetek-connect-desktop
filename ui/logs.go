@@ -3,6 +3,7 @@ package ui
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,13 +142,12 @@ func loadInitialLogsLocked() {
 	logsSize = info.Size()
 
 	lines := make([]string, 0, maxInitialLogLines)
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		lines = append(lines, scanner.Text())
+	consumed, _ := scanLogLines(io.LimitReader(file, logsSize), func(line string) {
+		lines = append(lines, line)
 		if len(lines) > maxInitialLogLines {
 			lines = lines[1:]
 		}
-	}
+	})
 
 	parsed := make([]LogLine, 0, len(lines))
 	for _, line := range lines {
@@ -156,7 +156,77 @@ func loadInitialLogsLocked() {
 		}
 	}
 	appendLogLinesLocked(parsed)
-	logsFilePos = logsSize
+	logsFilePos = consumed
+}
+
+// maxLogLineLen is the most of one log line kept for display; the rest of a
+// longer line is skipped.
+const maxLogLineLen = 16 << 10
+
+// scanLogLines calls emit with each complete line in r, cut to maxLogLineLen
+// and cleaned for display (see cleanLogLine), and returns how many bytes it
+// consumed. Unlike bufio.Scanner, a long line doesn't stop it. A last line
+// without its newline isn't consumed, so the next read sees it whole, unless
+// it is already longer than maxLogLineLen.
+func scanLogLines(r io.Reader, emit func(string)) (int64, error) {
+	br := bufio.NewReaderSize(r, 64<<10)
+	var consumed int64
+	for {
+		var line []byte
+		var n int64
+		long := false
+		for {
+			chunk, err := br.ReadSlice('\n')
+			n += int64(len(chunk))
+			if room := maxLogLineLen - len(line); room > 0 {
+				if len(chunk) > room {
+					chunk, long = chunk[:room], true
+				}
+				line = append(line, chunk...)
+			} else if len(chunk) > 0 {
+				long = true
+			}
+			switch {
+			case err == bufio.ErrBufferFull:
+				continue
+			case err == io.EOF:
+				if n > maxLogLineLen {
+					consumed += n
+					emit(cleanLogLine(line, true))
+				}
+				return consumed, nil
+			case err != nil:
+				return consumed, err
+			}
+			break
+		}
+		consumed += n
+		emit(cleanLogLine(line, long))
+	}
+}
+
+// cleanLogLine makes a log line safe to show: no line ending, CR or other
+// control characters (a tab becomes a space), no bidi overrides, valid UTF-8,
+// and "…" where it was cut.
+func cleanLogLine(b []byte, cut bool) string {
+	s := strings.ToValidUTF8(string(b), "�")
+	if cut {
+		// The cut may have split a character; ToValidUTF8 marked it.
+		s = strings.TrimSuffix(s, "�")
+	}
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t':
+			return ' '
+		case r < 0x20, r >= 0x7F && r <= 0x9F, r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069:
+			return -1
+		}
+		return r
+	}, s)
+	if cut {
+		s += "…"
+	}
+	return s
 }
 
 func readNewLogLines(quit chan struct{}) {
@@ -197,13 +267,14 @@ func readNewLogLines(quit chan struct{}) {
 		return
 	}
 	var newLines []LogLine
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		if p := parseLogLine(scanner.Text()); p != nil {
+	// Only up to the size checked above, and the position moves only past
+	// what was read: a line still being written is read next time.
+	consumed, _ := scanLogLines(io.LimitReader(file, currentSize-logsFilePos), func(line string) {
+		if p := parseLogLine(line); p != nil {
 			newLines = append(newLines, *p)
 		}
-	}
-	logsFilePos = currentSize
+	})
+	logsFilePos += consumed
 	logsSize = currentSize
 
 	added := appendLogLinesLocked(newLines)

@@ -1,8 +1,6 @@
 package secrets
 
 import (
-	"strings"
-
 	"github.com/fosrl/newt/logger"
 	"github.com/t1nk333r/drivetek-connect-desktop/config"
 	"github.com/t1nk333r/drivetek-connect-desktop/managers/secretstore"
@@ -123,20 +121,19 @@ func (sm *SecretManager) GetOlmCredentialsFor(userId, host string) (olmId, secre
 // with host. Credentials with no host recorded (saved before 1.7 for an
 // account that has since been signed out; see
 // auth.bindLegacyOlmCredentials) are only trusted for Drivetek's built-in
-// server; anyone else gets theirs again from the server.
+// server; anyone else gets theirs again from the server. Hosts are compared
+// as config.SameServer does, so a non-ASCII lookalike never matches.
+//
+// The Drivetek Connect CLI applies the same rule to the olmHost the manager
+// hands it (internal/companion in drivetek-connect-cli); keep them in step.
 func OlmHostMatches(stored, host string) bool {
 	if stored == "" {
 		return config.IsDefaultServer(host)
 	}
-	if config.SameServer(stored, host) {
-		return true
-	}
-	// The same server moved from http to https (an http account signed in
-	// again over https): EnsureOlmCredentials then records the https address.
-	if after, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(stored)), "http://"); ok {
-		return config.SameServer("https://"+after, host) && strings.HasPrefix(strings.ToLower(strings.TrimSpace(host)), "https://")
-	}
-	return false
+	// Also the same server moved from http to https (an http account signed
+	// in again over https): EnsureOlmCredentials then records the https
+	// address.
+	return config.SameServerOrHTTPSUpgrade(stored, host)
 }
 
 // DeleteSessionToken removes a session token for a given user.

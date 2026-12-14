@@ -162,15 +162,10 @@ func autoDownloadUpdatesEnabled() {
 	}()
 }
 
-// takeStagedUpdate reports whether an update is staged, handing it to the caller to install.
-// stagedUpdateWaiting reports whether a downloaded update is staged, without
-// taking it.
-func stagedUpdateWaiting() bool {
-	updateLock.Lock()
-	defer updateLock.Unlock()
-	return stagedUpdate != nil
-}
-
+// takeStagedUpdate reports whether an update is staged, handing it to the
+// caller to install. The check and the take are one locked step, so a
+// standard user's Update can't pass a check and then install an update that
+// another caller took (or one that was never staged).
 func takeStagedUpdate() bool {
 	updateLock.Lock()
 	defer updateLock.Unlock()

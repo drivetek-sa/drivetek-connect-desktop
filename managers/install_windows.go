@@ -85,12 +85,21 @@ func normalizeDir(path string) string {
 // so it must be somewhere users can't write: a copy in Downloads that an
 // administrator installed the service for once could later be replaced.
 func CheckManagerLocation() error {
-	path, err := os.Executable()
+	_, err := checkedManagerPath()
+	return err
+}
+
+// checkedManagerPath returns this executable's final path
+// (executableFinalPath) when it is inside Program Files, the path the
+// service must be registered with: the one checked, with no junction or
+// link left in it that could later be pointed elsewhere.
+func checkedManagerPath() (string, error) {
+	path, err := executableFinalPath()
 	if err != nil {
-		return fmt.Errorf("finding this executable: %w", err)
+		return "", fmt.Errorf("finding this executable: %w", err)
 	}
 	if !filepath.IsAbs(path) {
-		return fmt.Errorf("%w (running from %s)", ErrManagerLocation, path)
+		return "", fmt.Errorf("%w (running from %s)", ErrManagerLocation, path)
 	}
 	dir := normalizeDir(filepath.Dir(path))
 	for _, pf := range programFilesDirs() {
@@ -98,22 +107,65 @@ func CheckManagerLocation() error {
 			continue
 		}
 		if strings.HasPrefix(dir, normalizeDir(pf)) {
-			return nil
+			return path, nil
 		}
 	}
-	return fmt.Errorf("%w (running from %s)", ErrManagerLocation, path)
+	return "", fmt.Errorf("%w (running from %s)", ErrManagerLocation, path)
+}
+
+// executableFinalPath returns where this executable really is: os.Executable
+// opened, and its path read back from the handle (GetFinalPathNameByHandle),
+// which resolves every junction, symlink and short name in it. A path on a
+// network share is refused.
+func executableFinalPath() (string, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", err
+	}
+	h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		return "", fmt.Errorf("open %s: %w", path, err)
+	}
+	defer windows.CloseHandle(h)
+	buf := make([]uint16, windows.MAX_PATH)
+	for {
+		// Flags 0: FILE_NAME_NORMALIZED, VOLUME_NAME_DOS.
+		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
+		if err != nil {
+			return "", fmt.Errorf("resolving %s: %w", path, err)
+		}
+		if int(n) < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		if n > 32768 {
+			return "", fmt.Errorf("resolving %s: path too long", path)
+		}
+		buf = make([]uint16, n+1)
+	}
+	final := windows.UTF16ToString(buf)
+	switch {
+	case strings.HasPrefix(final, `\\?\UNC\`):
+		return "", fmt.Errorf("%w (running from the network share %s)", ErrManagerLocation, final)
+	case strings.HasPrefix(final, `\\?\`):
+		final = final[len(`\\?\`):]
+	}
+	return final, nil
 }
 
 func InstallManager() error {
-	if err := CheckManagerLocation(); err != nil {
+	path, err := checkedManagerPath()
+	if err != nil {
 		logger.Error("Not installing the manager service: %v", err)
 		return err
 	}
 	m, err := serviceManager()
-	if err != nil {
-		return err
-	}
-	path, err := os.Executable()
 	if err != nil {
 		return err
 	}

@@ -40,10 +40,13 @@ const (
 	// (SetReadLimit) and after gunzipping a binary frame. The largest
 	// legitimate message is olm/dns/blocklist: up to three domain lists, each
 	// zlib-compressed and base64-encoded inside the JSON. A list of a million
-	// domains comes to about 9 MiB that way, and sync messages with hundreds
-	// of sites and peers stay well under 1 MiB, so 32 MiB leaves room for
-	// large lists while bounding a single frame or a gzip bomb.
+	// domains comes to about 9 MiB that way, and connect and sync messages
+	// for a big org can pass 4 MiB, so 32 MiB leaves room for them while
+	// bounding a single frame or a gzip bomb.
 	maxMessageSize = 32 << 20
+	// defaultMaxDataSize bounds the "data" field of every other message type
+	// (see maxDataSize).
+	defaultMaxDataSize = 4 << 20
 	// maxTokenResponseSize bounds the get-token response (a token, the exit
 	// node list and a version) and the error body logged when it fails.
 	maxTokenResponseSize = 1 << 20
@@ -82,10 +85,49 @@ type ExitNode struct {
 	SiteIds   []int  `json:"siteIds"`
 }
 
+// WSMessage is a message received from the server.
+//
+// Drivetek: Data stays raw JSON that each handler decodes into its own type.
+// Upstream decoded it into interface{} first, which costs about 40 bytes of
+// heap per byte of input (a 32 MiB message took about 1.3 GiB), and every
+// handler then re-marshaled it to decode it again.
 type WSMessage struct {
+	Type          string          `json:"type"`
+	Data          json.RawMessage `json:"data"`
+	ConfigVersion int             `json:"configVersion,omitempty"`
+}
+
+// outgoingMessage is a message sent to the server (Drivetek: WSMessage now
+// carries raw JSON, which senders don't have).
+type outgoingMessage struct {
 	Type          string      `json:"type"`
 	Data          interface{} `json:"data"`
 	ConfigVersion int         `json:"configVersion,omitempty"`
+}
+
+// maxDataSize returns the largest "data" field accepted for a message type
+// (Drivetek). The blocklist (compressed domain lists) and the messages that
+// carry the org's whole site and peer set (olm/wg/connect, olm/sync) may use
+// the whole maxMessageSize: a big org can push those past 4 MiB, and a
+// dropped connect would leave the client never connecting. Every other
+// message carries one site, peer or exit node and stays under
+// defaultMaxDataSize.
+func maxDataSize(messageType string) int {
+	switch messageType {
+	case "olm/dns/blocklist", "olm/wg/connect", "olm/sync":
+		return maxMessageSize
+	}
+	return defaultMaxDataSize
+}
+
+// normalizeData gives a message with no "data" key the JSON null that
+// upstream's interface{} decode produced (Drivetek). An empty RawMessage
+// makes json.Unmarshal fail ("unexpected end of JSON input"), so handlers
+// such as olm/error and olm/terminate would ignore a data-less message.
+func normalizeData(msg *WSMessage) {
+	if len(msg.Data) == 0 {
+		msg.Data = json.RawMessage("null")
+	}
 }
 
 // this is not json anymore
@@ -399,7 +441,7 @@ func (c *Client) SendMessage(messageType string, data interface{}) error {
 		return fmt.Errorf("not connected")
 	}
 
-	msg := WSMessage{
+	msg := outgoingMessage{
 		Type: messageType,
 		Data: data,
 	}
@@ -426,7 +468,7 @@ func (c *Client) SendMessageNoLog(messageType string, data interface{}) error {
 		return fmt.Errorf("not connected")
 	}
 
-	msg := WSMessage{
+	msg := outgoingMessage{
 		Type: messageType,
 		Data: data,
 	}
@@ -894,7 +936,7 @@ func (c *Client) sendPing() {
 		}
 	}
 
-	pingMsg := WSMessage{
+	pingMsg := outgoingMessage{
 		Type:          "olm/ping",
 		Data:          pingData,
 		ConfigVersion: configVersion,
@@ -1092,6 +1134,13 @@ func (c *Client) readPumpWithDisconnectDetection(conn *websocket.Conn) {
 				logger.Error("websocket: failed to parse message: %v", err)
 				continue
 			}
+			// Drivetek: only the blocklist, connect and sync may be large (see
+			// maxDataSize).
+			if limit := maxDataSize(msg.Type); len(msg.Data) > limit {
+				logger.Error("websocket: dropping %s message: data is %d bytes, over the %d byte limit", msg.Type, len(msg.Data), limit)
+				continue
+			}
+			normalizeData(&msg)
 
 			// Update config version from incoming message
 			c.setConfigVersion(msg.ConfigVersion)

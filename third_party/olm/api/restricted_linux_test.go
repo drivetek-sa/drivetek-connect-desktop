@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -78,9 +79,55 @@ func TestRestrictedRefusesOtherUsers(t *testing.T) {
 		t.Skip("root is always allowed")
 	}
 	// Owned by some other UID: this (non-root) process must be turned away.
-	path := startRestricted(t, strconv.Itoa(os.Getuid()+1))
+	// Drivetek: a non-root process can't give the socket to another UID, so
+	// Start fails closed here; as root it would chown and serve only them.
+	path := filepath.Join(t.TempDir(), "olm.sock")
+	s := NewAPISocket(path)
+	s.SetRestricted(strconv.Itoa(os.Getuid() + 1))
+	if err := s.Start(); err != nil {
+		return
+	}
+	defer s.Stop()
 	if _, err := socketClient(path).Get("http://olm/status"); err == nil {
 		t.Error("a non-owner was served")
+	}
+}
+
+// Drivetek: a restricted socket is 0600 and belongs to its owner, so other
+// users can't even connect (and fill the backlog).
+func TestRestrictedSocketMode(t *testing.T) {
+	path := startRestricted(t, strconv.Itoa(os.Getuid()))
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := fi.Mode().Perm(); mode != 0600 {
+		t.Errorf("socket mode %o, want 600", mode)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
+		t.Errorf("socket owned by uid %d, want %d", st.Uid, os.Getuid())
+	}
+}
+
+// Drivetek: request bodies are capped at maxRequestBody.
+func TestRequestBodyLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "olm.sock")
+	s := NewAPISocket(path)
+	s.SetRestricted(strconv.Itoa(os.Getuid()))
+	var got int
+	s.SetHandlers(nil, func(req SwitchOrgRequest) error { got = len(req.OrgID); return nil },
+		nil, nil, nil, nil, nil, nil, nil, nil)
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	body := `{"orgId":"` + strings.Repeat("a", maxRequestBody) + `"}`
+	resp, err := socketClient(path).Post("http://olm/switch-org", "application/json", strings.NewReader(body))
+	if err == nil {
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Errorf("oversized body accepted (status %d, org ID %d bytes)", resp.StatusCode, got)
+		}
 	}
 }
 

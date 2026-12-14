@@ -152,7 +152,13 @@ func (m *Manager) prepareLocked() (*CA, error) {
 // that while olm may already be running with an older, untrusted one. A
 // missing or unreadable CA keeps the one in memory.
 func (m *Manager) reloadFromDiskLocked() {
+	// Drivetek: readCA checks the folder (checkCADir) before reading it, so
+	// a CA someone else put there is never picked up.
 	cert, key, err := readCA(m.dir)
+	if errors.Is(err, errUntrustedCADir) {
+		logger.Warn("Block page: not reloading the CA: %v", err)
+		return
+	}
 	if err != nil || bytes.Equal(cert.Raw, m.ca.cert.Raw) || time.Until(cert.NotAfter) <= caRenewBefore {
 		return
 	}

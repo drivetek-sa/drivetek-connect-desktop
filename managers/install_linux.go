@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -156,6 +157,24 @@ func runningTunnelOwner(name string) string {
 		return ""
 	}
 	return tunnelOwnerIn(proc.configPath)
+}
+
+// userKeySessions returns the sessions of the user key names, a UID: the UID
+// itself (a session is a UID on Linux) while logind has /run/user/<uid> or a
+// session for them, none once they signed out. except is only used on
+// Windows. A key that is not a UID names no one.
+func userKeySessions(key string, except uint32) (sessions []uint32, ok bool) {
+	uid, err := strconv.ParseUint(key, 10, 32)
+	if err != nil {
+		return nil, true
+	}
+	if st, err := os.Stat(filepath.Join("/run/user", key)); err == nil && st.IsDir() {
+		return []uint32{uint32(uid)}, true
+	}
+	if userSignedIn(uint32(uid)) {
+		return []uint32{uint32(uid)}, true
+	}
+	return nil, true
 }
 
 // stopAllTunnelProcesses stops every tunnel, for daemon shutdown.

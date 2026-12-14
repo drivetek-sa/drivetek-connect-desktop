@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/fosrl/newt/logger"
+	"github.com/t1nk333r/drivetek-connect-desktop/managers/secretstore"
 )
 
 // Companion mode: the Drivetek Connect CLI signs in with this app's session. It reads
@@ -38,17 +39,34 @@ func serveCLISecrets(conn io.ReadWriter, userKey string) {
 		return
 	}
 
+	status, payload := cliSecretsReply(secrets, userID)
+	writeCLISecretsResponse(conn, status, payload)
+}
+
+// cliSecretsReply is the status and payload sent back for secrets.
+//
+// The payload carries olmHost, the server that issued the OLM credentials,
+// and the CLI uses them only with that server (the rule of
+// secrets.OlmHostMatches). The request names no server, so the manager can't
+// check that itself. Credentials with no server recorded (saved before 1.7,
+// not yet bound by the app at its start) would be used by a CLI before 1.7
+// with any server its accounts.json names, so they are left out: the CLI then
+// recovers this device's own from the server it connects to.
+func cliSecretsReply(secrets secretstore.UserSecrets, userID string) (uint32, []byte) {
+	if secrets.OlmHost == "" && (secrets.OlmId != "" || secrets.OlmSecret != "") {
+		logger.Info("CLI secrets: leaving out OLM credentials with no server recorded (userId=%s)", userID)
+		secrets.OlmId, secrets.OlmSecret = "", ""
+	}
+
 	if secrets.SessionToken == "" && secrets.OlmId == "" && secrets.OlmSecret == "" {
-		writeCLISecretsResponse(conn, cliSecretsStatusNotFound, []byte("{}"))
-		return
+		return cliSecretsStatusNotFound, []byte("{}")
 	}
 
 	payload, err := json.Marshal(secrets)
 	if err != nil {
-		writeCLISecretsResponse(conn, cliSecretsStatusError, []byte("failed to encode secrets"))
-		return
+		return cliSecretsStatusError, []byte("failed to encode secrets")
 	}
-	writeCLISecretsResponse(conn, cliSecretsStatusOK, payload)
+	return cliSecretsStatusOK, payload
 }
 
 func readCLISecretsUserID(r io.Reader) (string, error) {

@@ -255,7 +255,7 @@ func collectMenuInputs() menuInputs {
 	}
 
 	if accountManager != nil {
-		for _, a := range accountManager.Accounts {
+		for _, a := range accountManager.AccountsSnapshot() {
 			a := a
 			in.Accounts = append(in.Accounts, menuAccount{
 				UserID:   a.UserID,
@@ -332,21 +332,34 @@ func handleMenuOpen() {
 			return
 		}
 
+		// The server picks the user it reports. Only the active account's
+		// own user may become the current user; any other answer (or no
+		// active account) asks to sign in again instead.
+		var activeAccount *config.Account
+		if accountManager != nil {
+			activeAccount, _ = accountManager.ActiveAccount()
+		}
+		if activeAccount == nil {
+			logger.Warn("Menu: not updating the current user: no active account")
+			publish()
+			return
+		}
+		if err := auth.CheckUserMatches(user, activeAccount.UserID); err != nil {
+			authManager.MarkSessionExpired()
+			publish()
+			return
+		}
+
 		authManager.UpdateCurrentUser(user)
 
-		if accountManager != nil {
-			activeAccount, _ := accountManager.ActiveAccount()
-			if activeAccount != nil && activeAccount.UserID == user.UserId {
-				var username, name string
-				if user.Username != nil {
-					username = *user.Username
-				}
-				if user.Name != nil {
-					name = *user.Name
-				}
-				_ = accountManager.UpdateAccountUserInfo(activeAccount.UserID, username, name)
-			}
+		var username, name string
+		if user.Username != nil {
+			username = *user.Username
 		}
+		if user.Name != nil {
+			name = *user.Name
+		}
+		_ = accountManager.UpdateAccountUserInfo(activeAccount.UserID, username, name)
 
 		setLoggedOut(false)
 		publish()

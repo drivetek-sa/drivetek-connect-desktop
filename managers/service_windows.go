@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -325,6 +326,9 @@ func (service *managerService) Execute(args []string, r <-chan svc.ChangeRequest
 
 	loadStagedUpdate()
 	go checkForUpdates()
+	// A tunnel still running from before this manager started belongs to the
+	// session its owner is signed in to, so their sign-out stops it.
+	adoptRunningTunnel()
 
 	// TODO: Add driver cleanup when driver package is implemented
 	// go driver.UninstallLegacyWintun()
@@ -470,7 +474,12 @@ loop:
 						proc.Kill()
 					}
 					procsLock.Unlock()
-					go stopSessionTunnels(sessionNotification.SessionID)
+					go func(session uint32) {
+						stopSessionTunnels(session)
+						// Also a tunnel the manager has no session for (one
+						// started before it restarted) whose owner signed out.
+						stopTunnelOfSignedOutOwner(session)
+					}(sessionNotification.SessionID)
 				case windows.WTS_SESSION_LOGON:
 					onSessionLogon(sessionNotification.SessionID)
 				default:
@@ -669,56 +678,92 @@ func signedInSessions() []uint32 {
 
 // launchUIAtLoginForSession reports whether the user logged into sessionID
 // should have the UI opened at sign-in. The manager runs as LocalSystem, so
-// the setting is read from that user's LOCALAPPDATA rather than the process environment.
+// the setting is read from that user's own config (sessionUserConfig) rather
+// than the process environment. If it can't be read, only the machine config
+// counts.
 func launchUIAtLoginForSession(sessionID uint32) bool {
-	localAppData, err := localAppDataForSession(sessionID)
+	data, err := sessionUserConfig(sessionID)
 	if err != nil {
 		logger.Error("Open at login: %v", err)
-		return false
 	}
-	enabled := config.LaunchUIAtLoginEnabled(localAppData)
+	enabled := config.LaunchUIAtLoginEnabledWithUserConfig(data)
 	logger.Info("Open UI at login for session %d: %v", sessionID, enabled)
 	return enabled
 }
 
-// localAppDataForSession returns the LOCALAPPDATA directory of the user logged into sessionID.
-func localAppDataForSession(sessionID uint32) (string, error) {
+// sessionUserConfig reads the config file of the user logged into
+// sessionID, or returns nil and no error when they have none.
+//
+// The user controls everything under their profile, so the file is opened
+// while impersonating them: whatever a junction or link there leads to, the
+// service gets only the user's own access, never SYSTEM's, and any network
+// authentication is theirs, not the computer account's. The folder comes
+// from the profile directory (localAppDataForToken), not the user's
+// environment, and must be a plain local path (config.CheckLocalDrivePath).
+func sessionUserConfig(sessionID uint32) ([]byte, error) {
 	var token windows.Token
 	if err := windows.WTSQueryUserToken(sessionID, &token); err != nil {
-		return "", fmt.Errorf("WTSQueryUserToken(session %d) failed: %w", sessionID, err)
+		return nil, fmt.Errorf("WTSQueryUserToken(session %d) failed: %w", sessionID, err)
 	}
 	defer token.Close()
 
-	localAppData, err := localAppDataFromToken(token)
+	localAppData, err := localAppDataForToken(token)
 	if err != nil {
-		return "", fmt.Errorf("failed to read LOCALAPPDATA for session %d: %w", sessionID, err)
+		return nil, fmt.Errorf("session %d: %w", sessionID, err)
 	}
-	if localAppData == "" {
-		return "", fmt.Errorf("LOCALAPPDATA is empty for session %d", sessionID)
+
+	var data []byte
+	err = asSessionUser(token, func() error {
+		var err error
+		data, err = config.ReadUserConfigIn(localAppData)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("session %d: reading the user's config: %w", sessionID, err)
 	}
-	return localAppData, nil
+	return data, nil
 }
 
-func localAppDataFromToken(token windows.Token) (string, error) {
-	var block *uint16
-	if err := windows.CreateEnvironmentBlock(&block, token, false); err != nil {
-		return "", err
+// localAppDataForToken returns <profile>\AppData\Local for token's user. The
+// profile directory comes from the machine's profile list, which only
+// administrators can change; LOCALAPPDATA in the user's environment comes from
+// their own registry hive, so they could point it anywhere, a UNC path
+// included. The result must be a plain local path.
+func localAppDataForToken(token windows.Token) (string, error) {
+	profile, err := token.GetUserProfileDirectory()
+	if err != nil {
+		return "", fmt.Errorf("finding the user's profile folder: %w", err)
 	}
-	defer windows.DestroyEnvironmentBlock(block)
+	if err := config.CheckLocalDrivePath(profile); err != nil {
+		return "", fmt.Errorf("user's profile folder: %w", err)
+	}
+	return filepath.Join(profile, "AppData", "Local"), nil
+}
 
-	const key = "LOCALAPPDATA="
-	p := unsafe.Pointer(block)
-	for {
-		entry := windows.UTF16PtrToString((*uint16)(p))
-		if entry == "" {
-			return "", nil
-		}
-		if len(entry) >= len(key) && strings.EqualFold(entry[:len(key)], key) {
-			return entry[len(key):], nil
-		}
-		// StringToUTF16 includes the terminating NUL. Each unit is two bytes.
-		p = unsafe.Add(p, len(windows.StringToUTF16(entry))*2)
+// asSessionUser runs fn on this goroutine's OS thread while impersonating
+// token's user. If reverting fails, the thread stays locked, so Go ends it
+// with the goroutine rather than run other code as that user.
+func asSessionUser(token windows.Token, fn func() error) error {
+	var imp windows.Token
+	if err := windows.DuplicateTokenEx(token, windows.TOKEN_QUERY|windows.TOKEN_IMPERSONATE, nil,
+		windows.SecurityImpersonation, windows.TokenImpersonation, &imp); err != nil {
+		return fmt.Errorf("duplicating the user's token: %w", err)
 	}
+	defer imp.Close()
+
+	runtime.LockOSThread()
+	if err := windows.SetThreadToken(nil, imp); err != nil {
+		runtime.UnlockOSThread()
+		return fmt.Errorf("impersonating the user: %w", err)
+	}
+	defer func() {
+		if err := windows.RevertToSelf(); err != nil {
+			logger.Error("Could not stop impersonating a user, ending this thread: %v", err)
+			return
+		}
+		runtime.UnlockOSThread()
+	}()
+	return fn()
 }
 
 // waitForSessionExplorer polls until explorer.exe is running in the session.
@@ -764,4 +809,49 @@ func sessionHasExplorer(sessionID uint32) bool {
 
 func Run() error {
 	return svc.Run(config.AppID+"Manager", &managerService{})
+}
+
+// userKeySessions returns the sessions, other than except, that the user
+// whose SID is key is signed in to, connected or not. ok is false when the
+// sessions can't be listed.
+func userKeySessions(key string, except uint32) (sessions []uint32, ok bool) {
+	var infos *windows.WTS_SESSION_INFO
+	var count uint32
+	if err := windows.WTSEnumerateSessions(0, 0, 1, &infos, &count); err != nil {
+		logger.Error("WTSEnumerateSessions failed: %v", err)
+		return nil, false
+	}
+	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(infos)))
+
+	for _, info := range unsafe.Slice(infos, count) {
+		if info.SessionID == 0 || info.SessionID == except {
+			continue
+		}
+		var token windows.Token
+		if err := windows.WTSQueryUserToken(info.SessionID, &token); err != nil {
+			continue // no user signed in to it
+		}
+		user, err := token.GetTokenUser()
+		if err == nil && user.User.Sid.String() == key {
+			sessions = append(sessions, info.SessionID)
+		}
+		token.Close()
+	}
+	return sessions, true
+}
+
+// holdUpdateToken returns a token for an update to run msiexec with: a
+// duplicate of the UI's elevated token, closed by release once the update
+// is done. The UI's own token is closed when its UI process exits, which may
+// be while the update is still running.
+func holdUpdateToken(token userToken) (held uintptr, release func(), err error) {
+	if token == 0 {
+		return 0, func() {}, nil
+	}
+	var dup windows.Token
+	// Access 0 asks for the same access as the UI's token.
+	if err := windows.DuplicateTokenEx(token, 0, nil, windows.SecurityImpersonation, windows.TokenPrimary, &dup); err != nil {
+		return 0, func() {}, fmt.Errorf("duplicate the administrator's token: %w", err)
+	}
+	return uintptr(dup), func() { dup.Close() }, nil
 }

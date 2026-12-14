@@ -30,9 +30,12 @@ func runUI(startupWarning string) error {
 
 	// When any authenticated request gets 401, mark the session expired.
 	// This runs asynchronously, as walk's Synchronize did, because the request
-	// may have been made while the auth manager holds its lock.
-	apiClient.SetOnUnauthorized(func() {
-		go authManager.MarkSessionExpired()
+	// may have been made while the auth manager holds its lock. By the time it
+	// runs the client may be on another account, so MarkSessionExpiredFor
+	// checks, under the auth manager's lock, that the refused server and token
+	// are still the current ones.
+	apiClient.SetOnUnauthorized(func(baseURL, sessionToken string) {
+		go authManager.MarkSessionExpiredFor(baseURL, sessionToken)
 	})
 
 	// Initialize auth manager (loads saved session token if available)

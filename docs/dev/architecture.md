@@ -180,7 +180,15 @@ per-platform menu duplication is the one-item right-click "Quit Drivetek Connect
 | Machine (`SystemConfig`, adds `logLevel`) | `%ProgramData%\DrivetekConnect\drivetek-connect.json` | `/etc/drivetek-connect-client/drivetek-connect.json` |
 | User | `%LOCALAPPDATA%\DrivetekConnect\drivetek-connect.json` | `~/.config/drivetek-connect-client/drivetek-connect.json` |
 
-Merge: machine first, user overrides (`mergeConfig`). Some keys are machine-only
+Merge: machine first, user overrides (`mergeConfig`). When the machine config
+sets `userSettingsDisabled`, the user file keeps only its own state (the user
+layer in `userOnlyLayer`: folded sections, onboarding progress, each org's exit
+node), and the machine's `userSettingsDisabled` and
+`autoDownloadUpdatesEnabled` always win. Saving writes only the user's own
+layer, never machine values. A server-pushed MTU outside 576–9000 is ignored.
+The Windows service reads a user's file while impersonating them, from their
+profile folder, never a UNC or device path (`config.CheckLocalDrivePath`).
+Some keys are machine-only
 in effect because they're read via `LoadSystemConfig()` directly:
 `autoUpdateChecksEnabled`, `checkForUpdatesButtonEnabled`,
 `updateCheckIntervalSeconds` (min 3600), `logLevel`. Per-org overrides live in

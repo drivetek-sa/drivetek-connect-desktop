@@ -213,7 +213,14 @@ func (c *Client) List(ctx context.Context, parts ...string) ([]Entry, error) {
 	return listing.Paths, nil
 }
 
-// Inboxes returns the inbox names, sorted.
+// MaxInboxes bounds how many inboxes Inboxes returns: each is a menu item and
+// a request for its waiting count.
+const MaxInboxes = 256
+
+// Inboxes returns the inbox names, sorted, at most MaxInboxes. Names come from
+// the server and end up in menus, titles, notifications and logs, so only
+// names InboxName leaves unchanged (lowercase letters, digits, '.', '_', '-',
+// at most 63 bytes, no leading dot) are kept.
 func (c *Client) Inboxes(ctx context.Context) ([]string, error) {
 	entries, err := c.List(ctx)
 	if err != nil {
@@ -221,12 +228,21 @@ func (c *Client) Inboxes(ctx context.Context) ([]string, error) {
 	}
 	var names []string
 	for _, e := range entries {
-		if e.IsDir() && !strings.HasPrefix(e.Name, ".") {
+		if e.IsDir() && ValidInboxName(e.Name) {
 			names = append(names, e.Name)
 		}
 	}
 	sort.Strings(names)
+	if len(names) > MaxInboxes {
+		names = names[:MaxInboxes]
+	}
 	return names, nil
+}
+
+// ValidInboxName reports whether name is a usable inbox name: not empty and
+// unchanged by InboxName.
+func ValidInboxName(name string) bool {
+	return name != "" && InboxName(name) == name
 }
 
 // Files returns the files waiting in an inbox, without upload temporaries.

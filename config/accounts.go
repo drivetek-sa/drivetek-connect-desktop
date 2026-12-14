@@ -124,6 +124,41 @@ func (m *AccountManager) RemoveAccount(userID string) error {
 	return m.saveLocked()
 }
 
+// Account returns a copy of the saved account userID, read under the lock.
+// Use it (or HasAccount, AccountsSnapshot, GetActiveUserID) instead of the
+// Accounts map and ActiveUserID fields, which other goroutines write.
+func (m *AccountManager) Account(userID string) (Account, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	account, ok := m.Accounts[userID]
+	return account, ok
+}
+
+// HasAccount reports whether an account is saved for userID.
+func (m *AccountManager) HasAccount(userID string) bool {
+	_, ok := m.Account(userID)
+	return ok
+}
+
+// AccountsSnapshot returns a copy of the saved accounts, by user ID, to
+// iterate over without holding the lock.
+func (m *AccountManager) AccountsSnapshot() map[string]Account {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]Account, len(m.Accounts))
+	for id, account := range m.Accounts {
+		out[id] = account
+	}
+	return out
+}
+
+// GetActiveUserID returns the active account's user ID, or "".
+func (m *AccountManager) GetActiveUserID() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.ActiveUserID
+}
+
 func (m *AccountManager) ActiveAccount() (*Account, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

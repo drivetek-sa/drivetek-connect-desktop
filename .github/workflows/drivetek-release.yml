@@ -29,10 +29,14 @@ name: Drivetek release
 # release: it is marked as a prerelease and the update channel is left alone.
 #
 # Secrets:
-# - UPDATE_SIGNING_KEY (required): the signify secret key, the contents of
-#   update-signify.sec in ~/.config/drivetek-connect on luna (not moved by
-#   the app's 1.5 migration, which takes only its own files). Its public key is
-#   releasePublicKeyBase64 in updater/constants.go.
+# Every job checks out refs/tags/$TAG, never the bare name: actions/checkout
+# prefers a branch over a tag with the same name, so a branch called dtc-X.Y
+# would otherwise be built, signed and shipped. The check job records the
+# commit the tag points at and every job confirms it built that commit.
+#
+# Secrets (in the release environment only; see DRIVETEK.md):
+# - UPDATE_SIGNING_KEY (required): the signify secret key, kept offline by the
+#   owner. Its public key is releasePublicKeyBase64 in updater/constants.go.
 # - WINDOWS_SIGNING_PFX_B64 and WINDOWS_SIGNING_PFX_PASSWORD (optional): a code
 #   signing certificate as base64 PFX. Without them the exe and MSI are
 #   unsigned: SmartScreen warns on first install, and updates still work
@@ -72,13 +76,17 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.tag.outputs.sha }}
     steps:
       - name: Check the tag is a Drivetek release version
         id: version
+        shell: bash
         run: |
           set -eu
-          if ! printf '%s' "$TAG" | grep -Eq '^dtc-[0-9]+\.[0-9]+$'; then
-            echo "Invalid tag: $TAG (expected dtc-X.Y, the Drivetek version all the apps share)" >&2; exit 1
+          # [[ =~ ]] matches the whole value, so a multi-line input can't
+          # pass on one good line (grep would test each line on its own).
+          if ! [[ $TAG =~ ^dtc-[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid tag (expected dtc-X.Y, the Drivetek version all the apps share)" >&2; exit 1
           fi
           version="${TAG#dtc-}"
           # Each part must fit the updater's uint16 and the MSI's limits
@@ -89,6 +97,36 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Check the tag exists as a tag
+        id: tag
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if [ "$EVENT" = push ] && { [ "$REF_TYPE" != tag ] || [ "$REF_NAME" != "$TAG" ]; }; then
+            echo "This run was not started by pushing the tag $TAG" >&2; exit 1
+          fi
+          # The commit the tag points at (the peeled ^{} line for an
+          # annotated tag). A branch of the same name is not listed.
+          refs=$(git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          sha=$(printf '%s\n' "$refs" | awk -v r="refs/tags/$TAG^{}" '$2 == r { print $1 }')
+          if [ -z "$sha" ]; then
+            sha=$(printf '%s\n' "$refs" | awk -v r="refs/tags/$TAG" '$2 == r { print $1 }')
+          fi
+          if ! [[ $sha =~ ^[0-9a-f]{40}$ ]]; then
+            echo "There is no tag $TAG" >&2; exit 1
+          fi
+          if [ "$EVENT" = push ] && [ "$sha" != "$EVENT_SHA" ]; then
+            echo "The tag $TAG points at $sha, not at the pushed commit $EVENT_SHA" >&2; exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   test:
     name: Vet and test
     needs: check
@@ -96,7 +134,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Check this is the tagged commit
+        shell: bash
+        env:
+          TAG_SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          head=$(git -c safe.directory='*' rev-parse HEAD)
+          [ "$head" = "$TAG_SHA" ] || { echo "Checked out $head, but the tag is at $TAG_SHA" >&2; exit 1; }
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -151,7 +197,15 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Check this is the tagged commit
+        shell: bash
+        env:
+          TAG_SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          head=$(git -c safe.directory='*' rev-parse HEAD)
+          [ "$head" = "$TAG_SHA" ] || { echo "Checked out $head, but the tag is at $TAG_SHA" >&2; exit 1; }
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -192,7 +246,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Check this is the tagged commit
+        shell: bash
+        env:
+          TAG_SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          head=$(git -c safe.directory='*' rev-parse HEAD)
+          [ "$head" = "$TAG_SHA" ] || { echo "Checked out $head, but the tag is at $TAG_SHA" >&2; exit 1; }
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -236,7 +298,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Check this is the tagged commit
+        shell: bash
+        env:
+          TAG_SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          head=$(git -c safe.directory='*' rev-parse HEAD)
+          [ "$head" = "$TAG_SHA" ] || { echo "Checked out $head, but the tag is at $TAG_SHA" >&2; exit 1; }
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -269,6 +339,9 @@ jobs:
           & "$tools\wix.exe" extension add -g "WixToolset.Util.wixext/$env:WIX_VERSION"
           if ($LASTEXITCODE -ne 0) { throw "failed to add WixToolset.Util.wixext" }
 
+      # The certificate is only on disk while signtool runs: each signing step
+      # writes it, signs and deletes it, so the MSI build (WiX and its
+      # extension) never runs with it present.
       - name: Prepare code signing
         env:
           WINDOWS_SIGNING_PFX_B64: ${{ secrets.WINDOWS_SIGNING_PFX_B64 }}
@@ -277,22 +350,26 @@ jobs:
             "::warning::WINDOWS_SIGNING_PFX_B64 is not set; the exe and MSI are unsigned"
             exit 0
           }
-          $pfx = Join-Path $env:RUNNER_TEMP "signing.pfx"
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX_B64))
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $signtool) { throw "signtool.exe not found" }
-          "SIGNING_PFX=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SIGNING_PFX=$(Join-Path $env:RUNNER_TEMP 'signing.pfx')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "SIGNTOOL=$($signtool.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Sign DrivetekConnect.exe
         if: env.SIGNING_PFX != ''
         env:
+          WINDOWS_SIGNING_PFX_B64: ${{ secrets.WINDOWS_SIGNING_PFX_B64 }}
           WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
         run: |
-          & $env:SIGNTOOL sign /fd SHA256 /td SHA256 /tr $env:TSA_URL /d "Drivetek Connect" `
-            /f $env:SIGNING_PFX /p $env:WINDOWS_SIGNING_PFX_PASSWORD $env:EXE
-          if ($LASTEXITCODE -ne 0) { throw "signtool failed for $env:EXE" }
+          try {
+            [IO.File]::WriteAllBytes($env:SIGNING_PFX, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX_B64))
+            & $env:SIGNTOOL sign /fd SHA256 /td SHA256 /tr $env:TSA_URL /d "Drivetek Connect" `
+              /f $env:SIGNING_PFX /p $env:WINDOWS_SIGNING_PFX_PASSWORD $env:EXE
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $env:EXE" }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $env:SIGNING_PFX
+          }
 
       - name: Build MSI
         run: |
@@ -305,11 +382,17 @@ jobs:
       - name: Sign MSI
         if: env.SIGNING_PFX != ''
         env:
+          WINDOWS_SIGNING_PFX_B64: ${{ secrets.WINDOWS_SIGNING_PFX_B64 }}
           WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
         run: |
-          & $env:SIGNTOOL sign /fd SHA256 /td SHA256 /tr $env:TSA_URL /d "Drivetek Connect" `
-            /f $env:SIGNING_PFX /p $env:WINDOWS_SIGNING_PFX_PASSWORD $env:MSI
-          if ($LASTEXITCODE -ne 0) { throw "signtool failed for $env:MSI" }
+          try {
+            [IO.File]::WriteAllBytes($env:SIGNING_PFX, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX_B64))
+            & $env:SIGNTOOL sign /fd SHA256 /td SHA256 /tr $env:TSA_URL /d "Drivetek Connect" `
+              /f $env:SIGNING_PFX /p $env:WINDOWS_SIGNING_PFX_PASSWORD $env:MSI
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $env:MSI" }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $env:SIGNING_PFX
+          }
 
       - name: Remove the certificate
         if: always()
@@ -339,7 +422,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Check this is the tagged commit
+        shell: bash
+        env:
+          TAG_SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          head=$(git -c safe.directory='*' rev-parse HEAD)
+          [ "$head" = "$TAG_SHA" ] || { echo "Checked out $head, but the tag is at $TAG_SHA" >&2; exit 1; }
 
       - name: Read the upstream version
         run: echo "UPSTREAM_VERSION=$(cat UPSTREAM_VERSION)" >> "$GITHUB_ENV"
@@ -449,8 +540,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
           path: src
+
+      - name: Check this is the tagged commit
+        shell: bash
+        env:
+          TAG_SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          head=$(git -C src rev-parse HEAD)
+          [ "$head" = "$TAG_SHA" ] || { echo "Checked out $head, but the tag is at $TAG_SHA" >&2; exit 1; }
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

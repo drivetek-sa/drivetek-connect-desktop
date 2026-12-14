@@ -19,7 +19,8 @@ const (
 
 func openURL(url string) {
 	if err := browser.OpenURL(url); err != nil {
-		logger.Error("Failed to open %s: %v", url, err)
+		// Sign-in URLs carry the device code and the email in the query.
+		logger.Error("Failed to open %s: %v", redactURLForLog(url), err)
 	}
 }
 
@@ -165,7 +166,7 @@ func switchAccount(userID string) {
 	if accountManager == nil || authManager == nil {
 		return
 	}
-	if _, ok := accountManager.Accounts[userID]; !ok {
+	if !accountManager.HasAccount(userID) {
 		logger.Error("Account %s no longer exists", userID)
 		publish()
 		return
@@ -263,10 +264,12 @@ func selectOrganization(orgID string) {
 // logout signs out of the active account and removes it, like the macOS
 // client's Log Out.
 func logout() {
-	if accountManager == nil || accountManager.ActiveUserID == "" {
+	if accountManager == nil {
 		return
 	}
-	deleteAccount(accountManager.ActiveUserID)
+	if id := accountManager.GetActiveUserID(); id != "" {
+		deleteAccount(id)
+	}
 }
 
 // quit stops any active tunnels and exits the UI process. The manager service

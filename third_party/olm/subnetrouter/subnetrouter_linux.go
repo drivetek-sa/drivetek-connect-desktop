@@ -19,6 +19,7 @@ import (
 
 	"github.com/fosrl/newt/logger"
 	"github.com/google/nftables"
+	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
 )
@@ -46,13 +47,17 @@ var (
 // It is idempotent: any table left behind by a previous run (e.g. after a
 // crash) is torn down first, so repeated Enable/Disable cycles across
 // reconnects never conflict with stale state.
-func Enable(interfaceName string, tunnelIP netip.Addr) error {
+//
+// Drivetek: localOnly (the DNS proxy address; invalid for none) is never
+// forwarded to, and only replies are forwarded from the tunnel.
+func Enable(interfaceName string, tunnelIP, localOnly netip.Addr) error {
 	if !tunnelIP.Is4() {
 		return fmt.Errorf("subnet router requires an IPv4 tunnel address, got %v", tunnelIP)
 	}
 
 	// Best-effort cleanup of anything left over from a previous run.
-	if err := Disable(interfaceName); err != nil {
+	// Drivetek: the table only; enableIPForward sorts out ip_forward.
+	if err := removeTable(); err != nil {
 		logger.Debug("subnetrouter: pre-enable cleanup: %v", err)
 	}
 
@@ -110,17 +115,67 @@ func Enable(interfaceName string, tunnelIP netip.Addr) error {
 		Priority: nftables.ChainPriorityFilter,
 	})
 
-	for _, key := range []expr.MetaKey{expr.MetaKeyIIFNAME, expr.MetaKeyOIFNAME} {
+	// Drivetek: upstream accepted everything to and from the tunnel. Now
+	// LAN hosts may not reach localOnly (the DNS proxy and block page, which
+	// serve this host only), the LAN may open connections into the tunnel,
+	// and from the tunnel only replies are forwarded, so a WireGuard peer
+	// can't reach the LAN through this host.
+	if localOnly.Is4() {
+		la := localOnly.As4()
 		conn.AddRule(&nftables.Rule{
 			Table: table,
 			Chain: forward,
 			Exprs: []expr.Any{
-				&expr.Meta{Key: key, Register: 1},
+				&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
 				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname(interfaceName)},
-				&expr.Verdict{Kind: expr.VerdictAccept},
+				&expr.Payload{
+					DestRegister: 1,
+					Base:         expr.PayloadBaseNetworkHeader,
+					Offset:       16, // IPv4 destination address offset
+					Len:          4,
+				},
+				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: la[:]},
+				&expr.Verdict{Kind: expr.VerdictDrop},
 			},
 		})
 	}
+	conn.AddRule(&nftables.Rule{
+		Table: table,
+		Chain: forward,
+		Exprs: []expr.Any{
+			&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname(interfaceName)},
+			&expr.Verdict{Kind: expr.VerdictAccept},
+		},
+	})
+	conn.AddRule(&nftables.Rule{
+		Table: table,
+		Chain: forward,
+		Exprs: []expr.Any{
+			&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname(interfaceName)},
+			// ct state established,related
+			&expr.Ct{Register: 1, Key: expr.CtKeySTATE},
+			&expr.Bitwise{
+				SourceRegister: 1,
+				DestRegister:   1,
+				Len:            4,
+				Mask:           binaryutil.NativeEndian.PutUint32(expr.CtStateBitESTABLISHED | expr.CtStateBitRELATED),
+				Xor:            binaryutil.NativeEndian.PutUint32(0),
+			},
+			&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: binaryutil.NativeEndian.PutUint32(0)},
+			&expr.Verdict{Kind: expr.VerdictAccept},
+		},
+	})
+	conn.AddRule(&nftables.Rule{
+		Table: table,
+		Chain: forward,
+		Exprs: []expr.Any{
+			&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname(interfaceName)},
+			&expr.Verdict{Kind: expr.VerdictDrop},
+		},
+	})
 
 	if err := conn.Flush(); err != nil {
 		// Roll back the forwarding sysctl change too, so a failed Enable
@@ -137,6 +192,19 @@ func Enable(interfaceName string, tunnelIP netip.Addr) error {
 // exist) and restores ip_forward to whatever it was before Enable, but only
 // if Enable is what changed it.
 func Disable(interfaceName string) error {
+	tableErr := removeTable()
+	forwardErr := disableIPForwardIfWeEnabledIt()
+	if tableErr != nil {
+		return tableErr
+	}
+	return forwardErr
+}
+
+// removeTable removes the nftables table added by Enable, if any. Drivetek:
+// split from Disable so Enable's cleanup leaves ip_forward alone (it would
+// only turn it off and on again; enableIPForward keeps the record of who
+// turned it on).
+func removeTable() error {
 	conn := &nftables.Conn{}
 
 	tables, err := conn.ListTables()
@@ -153,17 +221,12 @@ func Disable(interfaceName string) error {
 		}
 	}
 
-	var flushErr error
 	if found {
-		flushErr = conn.Flush()
+		if err := conn.Flush(); err != nil {
+			return fmt.Errorf("failed to remove nftables table: %w", err)
+		}
 	}
-
-	forwardErr := disableIPForwardIfWeEnabledIt()
-
-	if flushErr != nil {
-		return fmt.Errorf("failed to remove nftables table: %w", flushErr)
-	}
-	return forwardErr
+	return nil
 }
 
 // enableIPForward turns on IPv4 forwarding if it isn't already on, recording
@@ -177,31 +240,74 @@ func enableIPForward() error {
 		return err
 	}
 	if current {
-		weEnabledForward = false
+		// Drivetek: still ours if this process or a run that did not stop
+		// cleanly turned it on (forwardStateFile holds the value it wrote).
+		if !weEnabledForward {
+			data, err := os.ReadFile(forwardStateFile)
+			weEnabledForward = err == nil && strings.TrimSpace(string(data)) == forwardValueSet
+			if err == nil && !weEnabledForward {
+				_ = os.Remove(forwardStateFile)
+			}
+		}
 		return nil
 	}
 
-	if err := os.WriteFile(ipForwardSys, []byte("1\n"), 0644); err != nil {
+	// Drivetek: record it on disk first, so a crash before Disable doesn't
+	// leave forwarding on for good (see disableIPForwardIfWeEnabledIt). The
+	// file holds the value written, which a restore checks is still there.
+	if err := os.WriteFile(forwardStateFile, []byte(forwardValueSet+"\n"), 0600); err != nil {
+		return fmt.Errorf("failed to record ip_forward state: %w", err)
+	}
+	if err := os.WriteFile(ipForwardSys, []byte(forwardValueSet+"\n"), 0644); err != nil {
+		_ = os.Remove(forwardStateFile)
 		return err
 	}
 	weEnabledForward = true
 	return nil
 }
 
+// forwardStateFile exists while ip_forward is on because Enable turned it on
+// (Drivetek). It lives in /run, which like ip_forward resets at boot, and
+// holds the value Enable wrote (forwardValueSet).
+var forwardStateFile = "/run/olm-subnetrouter-ip_forward"
+
+// forwardValueSet is the ip_forward value enableIPForward writes (Drivetek).
+const forwardValueSet = "1"
+
 // disableIPForwardIfWeEnabledIt restores ip_forward to 0, but only if a
-// prior enableIPForward call is what turned it on.
+// prior enableIPForward call is what turned it on. Drivetek: or a previous
+// run that crashed, as forwardStateFile records; and only while ip_forward
+// still holds the value written then, so a change someone else made since
+// is left alone. ip_forward is a single 0/1 switch, so a program that
+// relied on it being on without writing it can't be told apart.
 func disableIPForwardIfWeEnabledIt() error {
 	ipForwardMu.Lock()
 	defer ipForwardMu.Unlock()
 
+	written := forwardValueSet
 	if !weEnabledForward {
+		data, err := os.ReadFile(forwardStateFile)
+		if err != nil {
+			return nil
+		}
+		written = strings.TrimSpace(string(data))
+		logger.Info("subnetrouter: found IPv4 forwarding turned on by a run that did not stop cleanly")
+	}
+	weEnabledForward = false
+
+	current, err := os.ReadFile(ipForwardSys)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(current)) != written {
+		logger.Info("subnetrouter: ip_forward changed since olm turned it on; leaving it as it is")
+		_ = os.Remove(forwardStateFile)
 		return nil
 	}
-
 	if err := os.WriteFile(ipForwardSys, []byte("0\n"), 0644); err != nil {
 		return err
 	}
-	weEnabledForward = false
+	_ = os.Remove(forwardStateFile)
 	return nil
 }
 

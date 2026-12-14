@@ -40,3 +40,25 @@ func TestLoginServerError(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginServerErrorLookalike(t *testing.T) {
+	if msg := loginServerError(normalizeURL("p.aloqaİli.xyz")); !strings.Contains(msg, "punycode") {
+		t.Errorf("loginServerError(lookalike) = %q, want the punycode message", msg)
+	}
+}
+
+func TestRedactURLForLog(t *testing.T) {
+	got := redactURLForLog("https://vpn.example.com/auth/login/device?code=ABCDEF23&user=a%40example.com")
+	if strings.Contains(got, "ABCDEF23") || strings.Contains(got, "example.com&") || strings.Contains(got, "a%40") {
+		t.Errorf("redactURLForLog kept the query: %q", got)
+	}
+	if !strings.HasPrefix(got, "https://vpn.example.com/auth/login/device") {
+		t.Errorf("redactURLForLog = %q, want the page kept", got)
+	}
+	if got := redactURLForLog("https://example.com/docs"); got != "https://example.com/docs" {
+		t.Errorf("redactURLForLog(plain) = %q", got)
+	}
+	if got := redactURLForLog("not a url\x00"); got != "<url>" {
+		t.Errorf("redactURLForLog(bad) = %q", got)
+	}
+}

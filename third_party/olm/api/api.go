@@ -261,6 +261,10 @@ func (s *API) SetHandlers(
 	s.onDisableGateway = onDisableGateway
 }
 
+// maxRequestBody bounds a local API request body (Drivetek). The largest is
+// /connect's tunnel configuration, a few KiB.
+const maxRequestBody = 64 << 10
+
 // Start starts the HTTP server
 func (s *API) Start() error {
 	if s.socketPath == "" && s.addr == "" {
@@ -288,8 +292,17 @@ func (s *API) Start() error {
 	mux.HandleFunc("/blockpage/ca", s.handleBlockPageCA)
 	mux.HandleFunc("/blockpage/recheck", s.handleBlockPageRecheck)
 
+	// Drivetek: bound what a local client can make the root/SYSTEM process
+	// hold. Upstream read request bodies without limit and set no timeouts,
+	// so a client could stream an endless body or hold connections open
+	// half-sent. No WriteTimeout: /switch-org and /blockpage/recheck can
+	// legitimately take a while (tunnel start, trust store install).
 	s.server = &http.Server{
-		Handler: mux,
+		Handler:           http.MaxBytesHandler(mux, maxRequestBody),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
 	}
 
 	var err error

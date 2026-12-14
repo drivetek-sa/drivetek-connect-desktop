@@ -385,3 +385,102 @@ func TestKeepAliveShellRequests(t *testing.T) {
 		t.Fatalf("status text:\n%s", text)
 	}
 }
+
+// Saved Always-On values of a user namespace's subordinate UIDs (in
+// /etc/subuid, no passwd entry) are removed when the keepalive starts. A UID
+// outside every subordinate range is kept even without a passwd entry: it
+// may be a directory user NSS can't see yet.
+func TestPruneKeepAliveRecordsOfSubordinateUIDs(t *testing.T) {
+	dir := useTempKeepAlive(t)
+	old := localUIDKnown
+	localUIDKnown = func(uid uint32) bool { return uid == 1000 || uid == 100001 }
+	t.Cleanup(func() { localUIDKnown = old })
+	subuid := filepath.Join(t.TempDir(), "subuid")
+	if err := os.WriteFile(subuid, []byte("# comment\nalice:100000:65536\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := subuidPath
+	subuidPath = subuid
+	t.Cleanup(func() { subuidPath = oldPath })
+
+	keys := []string{"1000", "100000", "100001", "1500000000"}
+	for _, key := range keys {
+		if err := writeKeepAliveRecord(key, keepAliveRecord{AlwaysOn: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pruneKeepAliveRecords()
+	want := map[string]bool{
+		"1000":       true,  // a real user
+		"100000":     false, // subordinate, no passwd entry
+		"100001":     true,  // inside the range, but a passwd entry
+		"1500000000": true,  // no passwd entry yet, outside every range (LDAP)
+	}
+	for _, key := range keys {
+		_, err := os.Stat(filepath.Join(dir, key+".json"))
+		if kept := err == nil; kept != want[key] {
+			t.Errorf("uid %s: kept = %v, want %v", key, kept, want[key])
+		}
+	}
+
+	// Without /etc/subuid nothing is removed.
+	subuidPath = filepath.Join(t.TempDir(), "missing")
+	if err := writeKeepAliveRecord("100002", keepAliveRecord{AlwaysOn: true}); err != nil {
+		t.Fatal(err)
+	}
+	pruneKeepAliveRecords()
+	if _, err := os.Stat(filepath.Join(dir, "100002.json")); err != nil {
+		t.Errorf("removed a record without /etc/subuid: %v", err)
+	}
+}
+
+func TestParseSubordinateRanges(t *testing.T) {
+	in := "alice:100000:65536\n\n# note\nbob:165536:65536\nbad line\ncarol:x:10\ndave:300000:0\n:400000:5\n  erin:500000:1  \n"
+	got := parseSubordinateRanges(strings.NewReader(in))
+	want := []uidRange{{100000, 65536}, {165536, 65536}, {500000, 1}}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	for uid, in := range map[uint32]bool{
+		99999: false, 100000: true, 165535: true, 165536: true, 231071: true,
+		231072: false, 500000: true, 500001: false, 1000: false, 4294967295: false,
+	} {
+		if inSubordinateRange(uid, got) != in {
+			t.Errorf("inSubordinateRange(%d) = %v, want %v", uid, !in, in)
+		}
+	}
+}
+
+// A known UID is remembered for a minute, an unknown one only for a few
+// seconds, since NSS may not have been ready when it was asked.
+func TestUIDLookupCacheTTL(t *testing.T) {
+	uidLookupsLock.Lock()
+	saved := uidLookups
+	uidLookups = make(map[uint32]uidLookup)
+	uidLookupsLock.Unlock()
+	t.Cleanup(func() {
+		uidLookupsLock.Lock()
+		uidLookups = saved
+		uidLookupsLock.Unlock()
+	})
+	now := time.Now()
+	rememberUIDLookup(1000, true, now)
+	rememberUIDLookup(100000, false, now)
+	check := func(uid uint32, after time.Duration, wantKnown, wantCached bool) {
+		t.Helper()
+		known, cached := cachedUIDKnown(uid, now.Add(after))
+		if known != wantKnown || cached != wantCached {
+			t.Errorf("uid %d after %v: known=%v cached=%v, want %v %v", uid, after, known, cached, wantKnown, wantCached)
+		}
+	}
+	check(1000, 30*time.Second, true, true)
+	check(1000, uidKnownTTL, false, false)
+	check(100000, time.Second, false, true)
+	check(100000, uidUnknownTTL, false, false)
+	check(4242, 0, false, false)
+}

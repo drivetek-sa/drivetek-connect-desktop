@@ -989,6 +989,14 @@ func (pm *PeerManager) restoreResourceRoutesLocked() {
 }
 
 func (pm *PeerManager) AddPeer(siteConfig SiteConfig) error {
+	// Drivetek: refuse a malformed server-sent key before touching anything
+	// (see wgkey.go).
+	if siteConfig.PublicKey != "" {
+		if err := ValidateKey(siteConfig.PublicKey); err != nil {
+			return fmt.Errorf("refusing site %d: %w", siteConfig.SiteId, err)
+		}
+	}
+
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 
@@ -1228,6 +1236,14 @@ func (pm *PeerManager) RemovePeer(siteId int) error {
 }
 
 func (pm *PeerManager) UpdatePeer(siteConfig SiteConfig) error {
+	// Drivetek: refuse a malformed server-sent key before touching anything
+	// (see wgkey.go).
+	if siteConfig.PublicKey != "" {
+		if err := ValidateKey(siteConfig.PublicKey); err != nil {
+			return fmt.Errorf("refusing update for site %d: %w", siteConfig.SiteId, err)
+		}
+	}
+
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 
@@ -1813,12 +1829,24 @@ func (pm *PeerManager) RelayPeer(siteId int, relayEndpoint string, relayPort uin
 		formattedEndpoint = fmt.Sprintf("[%s]", relayEndpoint)
 	}
 
+	// Drivetek: FixKey returns an error instead of exiting (wgkey.go).
+	publicKeyHex, err := FixKey(peer.PublicKey)
+	if err != nil {
+		logger.Error("Cannot relay site %d: %v", siteId, err)
+		return
+	}
+
+	if err := CheckUAPIValue(formattedEndpoint); err != nil { // Drivetek
+		logger.Error("Cannot relay site %d: %v", siteId, err)
+		return
+	}
+
 	// Update only the endpoint for this peer (update_only preserves other settings)
 	wgConfig := fmt.Sprintf(`public_key=%s
 update_only=true
-endpoint=%s:%d`, util.FixKey(peer.PublicKey), formattedEndpoint, relayPort)
+endpoint=%s:%d`, publicKeyHex, formattedEndpoint, relayPort)
 
-	err := pm.device.IpcSet(wgConfig)
+	err = pm.device.IpcSet(wgConfig)
 	if err != nil {
 		logger.Error("Failed to configure WireGuard device: %v\n", err)
 		return
@@ -2034,12 +2062,22 @@ func (pm *PeerManager) UnRelayPeer(siteId int, endpoint string) error {
 		return nil
 	}
 
+	// Drivetek: FixKey returns an error instead of exiting (wgkey.go).
+	publicKeyHex, err := FixKey(peer.PublicKey)
+	if err != nil {
+		return fmt.Errorf("site %d: %w", siteId, err)
+	}
+
+	if err := CheckUAPIValue(endpoint); err != nil { // Drivetek
+		return fmt.Errorf("site %d: %w", siteId, err)
+	}
+
 	// Update WireGuard to use the direct endpoint
 	wgConfig := fmt.Sprintf(`public_key=%s
 update_only=true
-endpoint=%s`, util.FixKey(peer.PublicKey), endpoint)
+endpoint=%s`, publicKeyHex, endpoint)
 
-	err := pm.device.IpcSet(wgConfig)
+	err = pm.device.IpcSet(wgConfig)
 	if err != nil {
 		logger.Error("Failed to switch peer %d to direct connection: %v", siteId, err)
 		return err
@@ -2072,10 +2110,22 @@ func (pm *PeerManager) LocalPeer(siteId int, localEndpoint string) {
 		return
 	}
 
+	// Drivetek: FixKey returns an error instead of exiting (wgkey.go).
+	publicKeyHex, err := FixKey(peer.PublicKey)
+	if err != nil {
+		logger.Error("Cannot switch site %d to its local endpoint: %v", siteId, err)
+		return
+	}
+
+	if err := CheckUAPIValue(localEndpoint); err != nil { // Drivetek
+		logger.Error("Cannot switch site %d to its local endpoint: %v", siteId, err)
+		return
+	}
+
 	// Update only the endpoint for this peer (update_only preserves other settings)
 	wgConfig := fmt.Sprintf(`public_key=%s
 update_only=true
-endpoint=%s`, util.FixKey(peer.PublicKey), localEndpoint)
+endpoint=%s`, publicKeyHex, localEndpoint)
 
 	if err := pm.device.IpcSet(wgConfig); err != nil {
 		logger.Error("Failed to switch peer %d to local connection: %v", siteId, err)

@@ -1,14 +1,19 @@
 package managers
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"syscall"
+	"unsafe"
 
 	"github.com/fosrl/newt/logger"
+	"golang.org/x/sys/windows"
 )
 
 // The Drivetek Connect CLI's installer, and where it puts drivetek-connect.exe.
@@ -52,7 +57,7 @@ func InstallCLI(userToken uintptr) error {
 	}
 	logger.Info("Installing Drivetek Connect CLI %s from %s", release.Version, installerURL)
 
-	tempDir, err := os.MkdirTemp("", "drivetek-connect-cli-install-*")
+	tempDir, err := cliInstallerTempDir()
 	if err != nil {
 		return fmt.Errorf("failed to create temp dir: %w", err)
 	}
@@ -70,11 +75,51 @@ func InstallCLI(userToken uintptr) error {
 	return nil
 }
 
-func runCLIInstaller(installerPath string, userToken uintptr) error {
-	msiExecPath := filepath.Join(os.Getenv("WINDIR"), "System32", "msiexec.exe")
-	if _, statErr := os.Stat(msiExecPath); statErr != nil {
-		msiExecPath = "msiexec.exe"
+// cliInstallerTempDir creates a new, randomly named folder in the Windows
+// temp folder that only SYSTEM can change and administrators (msiexec runs
+// as the installing administrator) can read. os.MkdirTemp's folder would
+// take its permissions from the temp folder, which users can create in, so
+// the installer could be changed between the download's hash check and
+// msiexec reading it. Same approach as the updater's msiTempFile.
+func cliInstallerTempDir() (string, error) {
+	var randBytes [16]byte
+	if _, err := rand.Read(randBytes[:]); err != nil {
+		return "", err
 	}
+	windir, err := windows.GetWindowsDirectory()
+	if err != nil {
+		return "", err
+	}
+	sd, err := windows.SecurityDescriptorFromString("O:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BA)")
+	if err != nil {
+		return "", err
+	}
+	sa := &windows.SecurityAttributes{
+		Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
+		SecurityDescriptor: sd,
+	}
+	name := filepath.Join(windir, "Temp", "drivetek-connect-cli-"+hex.EncodeToString(randBytes[:]))
+	name16, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return "", err
+	}
+	// Fails if the name exists, so nobody can have prepared it.
+	err = windows.CreateDirectory(name16, sa)
+	runtime.KeepAlive(sd)
+	if err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+func runCLIInstaller(installerPath string, userToken uintptr) error {
+	// msiexec by its full path in System32, never found through PATH or
+	// WINDIR, which come from the environment.
+	system32, err := windows.GetSystemDirectory()
+	if err != nil {
+		return fmt.Errorf("finding the System32 folder: %w", err)
+	}
+	msiExecPath := filepath.Join(system32, "msiexec.exe")
 
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {

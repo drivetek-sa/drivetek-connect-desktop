@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -106,7 +107,7 @@ type APIClient struct {
 	sessionCookieName string
 	csrfToken         string
 	client            *http.Client
-	onUnauthorized    func()
+	onUnauthorized    func(baseURL, sessionToken string)
 
 	// launcherNoTypeFilter holds servers whose launcher rejected the
 	// `resourceType` filter, so it isn't sent to them again.
@@ -118,6 +119,12 @@ type APIClient struct {
 func NewAPIClient(baseURL string, sessionToken string) *APIClient {
 	client := &http.Client{
 		Timeout: 30 * time.Second,
+		// The JSON API never redirects. Following one would resend the
+		// session cookie (Go keeps it on a same-host https -> http
+		// redirect), so a 3xx comes back as is and makeRequestTo fails it.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 
 	apiClient := &APIClient{
@@ -177,8 +184,10 @@ func (c *APIClient) endpoint() *endpoint {
 }
 
 // SetOnUnauthorized sets the callback invoked when a request sent with a session
-// token returns 401.
-func (c *APIClient) SetOnUnauthorized(fn func()) {
+// token returns 401. It gets the server and token the request used, so the
+// receiver can check, under its own lock, that they are still the current
+// ones before expiring the session.
+func (c *APIClient) SetOnUnauthorized(fn func(baseURL, sessionToken string)) {
 	c.onUnauthorized = fn
 }
 
@@ -216,14 +225,26 @@ var ErrInsecureServerURL = errors.New("Use an https:// address. With http://, yo
 // be https://, or http:// to this computer (localhost, 127.0.0.0/8, ::1),
 // where nothing crosses the network. An address without a scheme counts as
 // https://.
+//
+// The host must be plain ASCII: an internationalized name has to be entered
+// in its punycode form (xn--…). Unicode hosts can look like another server
+// (p.aloqaİli.xyz) while connecting to a different domain, so they are refused
+// rather than converted. User info (user@host), a query and a fragment are
+// refused too.
 func ValidateServerURL(serverURL string) error {
 	trimmed := strings.TrimSpace(serverURL)
 	if strings.Contains(trimmed, "://") && !hasHTTPScheme(trimmed) {
-		return errors.New("Enter a valid server address, such as https://connect.example.com.")
+		return errInvalidServerURL
 	}
 	u, err := url.Parse(normalizeBaseURL(trimmed))
 	if err != nil || u.Hostname() == "" {
-		return errors.New("Enter a valid server address, such as https://connect.example.com.")
+		return errInvalidServerURL
+	}
+	if !isASCII(u.Hostname()) {
+		return ErrNonASCIIServerURL
+	}
+	if u.User != nil || !config.IsServerAddress(trimmed) {
+		return errInvalidServerURL
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "https":
@@ -234,8 +255,23 @@ func ValidateServerURL(serverURL string) error {
 		}
 		return ErrInsecureServerURL
 	default:
-		return errors.New("Enter a valid server address, such as https://connect.example.com.")
+		return errInvalidServerURL
 	}
+}
+
+var errInvalidServerURL = errors.New("Enter a valid server address, such as https://connect.example.com.")
+
+// ErrNonASCIIServerURL is returned by ValidateServerURL for a host with
+// non-ASCII characters.
+var ErrNonASCIIServerURL = errors.New("Enter the server's address in plain ASCII letters. For a name with other characters, use its punycode form (xn--…).")
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // IsInsecureServerURL reports whether serverURL is plain http:// to a host
@@ -275,6 +311,21 @@ func apiURL(baseURL, path string) (string, error) {
 	return fullURL, nil
 }
 
+// devicePollPath is where a device sign-in code is polled; the code follows.
+const devicePollPath = "/auth/device-web-auth/poll/"
+
+// redactPath returns an API path fit for logs: the device code in a poll
+// path is replaced, as anyone holding it before approval can take the session.
+func redactPath(path string) string {
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	if strings.HasPrefix(path, devicePollPath) {
+		return devicePollPath + "<code>"
+	}
+	return path
+}
+
 // makeRequest makes an HTTP request to the current endpoint and returns the
 // response data and status
 func (c *APIClient) makeRequest(method, path string, body []byte) ([]byte, *http.Response, error) {
@@ -284,17 +335,25 @@ func (c *APIClient) makeRequest(method, path string, body []byte) ([]byte, *http
 // makeRequestTo makes an HTTP request to ep, which the caller read once, so
 // the server and the token always come from the same endpoint.
 func (c *APIClient) makeRequestTo(ep *endpoint, method, path string, body []byte) ([]byte, *http.Response, error) {
+	return c.makeRequestCtx(context.Background(), ep, method, path, body)
+}
+
+// makeRequestCtx is makeRequestTo with a context that cancels the request.
+func (c *APIClient) makeRequestCtx(ctx context.Context, ep *endpoint, method, path string, body []byte) ([]byte, *http.Response, error) {
 	fullURL, err := apiURL(ep.baseURL, path)
 	if err != nil {
 		return nil, nil, err
 	}
+	// What logs may show of the URL: the device code in a poll path is a
+	// sign-in secret until it is approved.
+	logURL := ep.baseURL + "/api/v1" + redactPath(path)
 
 	var bodyReader io.Reader
 	if body != nil {
 		bodyReader = bytes.NewReader(body)
 	}
 
-	req, err := http.NewRequest(method, fullURL, bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
 	if err != nil {
 		return nil, nil, &APIError{Type: ErrorTypeInvalidURL, Err: err}
 	}
@@ -310,10 +369,13 @@ func (c *APIClient) makeRequestTo(ep *endpoint, method, path string, body []byte
 		req.Header.Set("Cookie", fmt.Sprintf("%s=%s", c.sessionCookieName, ep.sessionToken))
 	}
 
-	logger.Debug("Making request to: %s", fullURL)
+	logger.Debug("Making request to: %s", logURL)
 
 	resp, err := c.client.Do(req)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, nil, ctxErr
+		}
 		// Handle network errors with more specific messages
 		if urlErr, ok := err.(*url.Error); ok {
 			if urlErr.Timeout() {
@@ -341,15 +403,26 @@ func (c *APIClient) makeRequestTo(ep *endpoint, method, path string, body []byte
 		return nil, resp, &APIError{Type: ErrorTypeInvalidResponse, Err: err}
 	}
 	if len(data) > maxResponseBytes {
-		logger.Error("Response from %s is larger than %d bytes, discarding it", fullURL, maxResponseBytes)
+		logger.Error("Response from %s is larger than %d bytes, discarding it", logURL, maxResponseBytes)
 		return nil, resp, &APIError{Type: ErrorTypeInvalidResponse, Message: "The server's response is too large"}
+	}
+
+	// Redirects aren't followed (see NewAPIClient), and the API has none.
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		logger.Warn("API: %s answered %d, a redirect; not following it", logURL, resp.StatusCode)
+		return nil, resp, &APIError{
+			Type:    ErrorTypeHTTPError,
+			Status:  resp.StatusCode,
+			Message: "The server redirected the request to another address. Check the server address, and that it starts with https://.",
+		}
 	}
 
 	// Notify when an authenticated request gets 401 so session-expired state can be set.
 	// 403 means the token is accepted but this action is forbidden — leave the session alone.
-	// A 401 for a token the client has since replaced says nothing about the current session.
+	// A 401 for a token the client has since replaced says nothing about the current session;
+	// the receiver checks that again under its own lock, as the client may switch meanwhile.
 	if resp.StatusCode == 401 && ep.sessionToken != "" && c.onUnauthorized != nil && c.endpoint() == ep {
-		c.onUnauthorized()
+		c.onUnauthorized(ep.baseURL, ep.sessionToken)
 	}
 
 	return data, resp, nil

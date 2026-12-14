@@ -15,7 +15,7 @@ import (
 // and collects it back, touching nothing else in the inbox. It only runs with
 // DROP_TEST_URL and DROP_TEST_INBOX set, e.g.
 //
-//	DROP_TEST_URL=https://drop.example.com DROP_TEST_INBOX=luna go test -run Live ./drop/
+//	DROP_TEST_URL=https://drop.example.com DROP_TEST_INBOX=laptop go test -run Live ./drop/
 //
 // Use this device's own inbox: another receiver on it (pgdrop's) may collect
 // the file first, which the test reports instead of failing.

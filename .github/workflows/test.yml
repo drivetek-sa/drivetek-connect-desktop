@@ -5,7 +5,7 @@ name: Test
 on:
   pull_request:
   push:
-    branches: [main, linux]
+    branches: [drivetek, main, linux]
 
 permissions:
   contents: read

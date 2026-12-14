@@ -57,33 +57,87 @@ func userSecretsPath(windowsSID, userID string) (string, error) {
 	return path, nil
 }
 
+// ensureCredentialsRoot returns the Credentials folder, creating it if
+// needed. Every call checks it, and the data folder it is in, and sets its
+// permissions again (secureDir), failing rather than use a folder someone
+// else could control.
 func ensureCredentialsRoot() (string, error) {
+	// The manager service secured this at startup (config.SecureSystemDirs).
+	if err := checkDir(config.GetProgramDataDir(), 0, nil); err != nil {
+		return "", err
+	}
 	root := credentialsRoot()
-	if err := verifyNotReparsePoint(root, true); err == nil {
-		return root, nil
-	} else if !os.IsNotExist(err) {
+	if err := os.Mkdir(root, 0); err != nil && !os.IsExist(err) {
 		return "", err
 	}
-
-	if err := os.MkdirAll(root, 0); err != nil {
-		return "", err
-	}
-	if err := applySecurityDescriptor(root, credentialsRootSDDL); err != nil {
-		return "", err
-	}
-	return root, verifyNotReparsePoint(root, true)
+	return root, secureDir(root)
 }
 
+// ensureUserDir creates a user's folder in the Credentials folder if needed,
+// and checks it and sets its permissions every time (secureDir).
 func ensureUserDir(userDir string) error {
-	if err := verifyNotReparsePoint(userDir, true); err == nil {
-		return nil
-	} else if !os.IsNotExist(err) {
+	if err := os.Mkdir(userDir, 0); err != nil && !os.IsExist(err) {
 		return err
 	}
-	if err := os.Mkdir(userDir, 0); err != nil {
+	return secureDir(userDir)
+}
+
+// secureDir sets dir's owner, group and DACL from credentialsRootSDDL. It
+// first checks, through the same handle, that dir is a folder, not a
+// reparse point, and owned by SYSTEM or Administrators: anyone else who
+// owned it could change its permissions back, and a link would take the
+// secrets somewhere else.
+func secureDir(dir string) error {
+	sd, err := windows.SecurityDescriptorFromString(credentialsRootSDDL)
+	if err != nil {
 		return err
 	}
-	return applySecurityDescriptor(userDir, credentialsRootSDDL)
+	return checkDir(dir, windows.WRITE_DAC|windows.WRITE_OWNER, func(h windows.Handle) error {
+		return windows.SetKernelObjectSecurity(h,
+			windows.OWNER_SECURITY_INFORMATION|windows.GROUP_SECURITY_INFORMATION|
+				windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, sd)
+	})
+}
+
+// checkDir opens dir itself (not a link's target) with extra access on top
+// of what the check needs, returns an error unless it is a folder owned by
+// SYSTEM or Administrators and not a reparse point, then calls then (if
+// given) with the handle.
+func checkDir(dir string, access uint32, then func(windows.Handle) error) error {
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(p, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES|access,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", dir, err)
+	}
+	defer windows.CloseHandle(h)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return fmt.Errorf("check %s: %w", dir, err)
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return fmt.Errorf("path is a reparse point: %s", dir)
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return fmt.Errorf("path is not a folder: %s", dir)
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("read the owner of %s: %w", dir, err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil ||
+		!(owner.IsWellKnown(windows.WinLocalSystemSid) || owner.IsWellKnown(windows.WinBuiltinAdministratorsSid)) {
+		return fmt.Errorf("%s is not owned by SYSTEM or Administrators", dir)
+	}
+	if then != nil {
+		return then(h)
+	}
+	return nil
 }
 
 func verifyNotReparsePoint(path string, allowMissing bool) error {

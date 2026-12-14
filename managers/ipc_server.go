@@ -9,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/fosrl/newt/logger"
@@ -28,8 +27,7 @@ func RunTunnelService(configJSON string) error {
 var (
 	managerServices     = make(map[*ManagerService]bool)
 	managerServicesLock sync.RWMutex
-	haveQuit            uint32
-	quitManagersChan    = make(chan struct{}, 1)
+	quitManagersChan    = make(chan struct{}, 1)  // never sent on: Quit is refused
 	activeTunnels       = make(map[string]uint32) // Active tunnel names and the session that started each
 	activeTunnelsLock   sync.RWMutex
 	alwaysOnUsers       = make(map[string]bool)
@@ -103,47 +101,17 @@ func (s *ManagerService) AlwaysOnEnabled() bool {
 	return userAlwaysOn(s.clientUserKey)
 }
 
+// errQuitRefused is returned to every Quit request.
+var errQuitRefused = errors.New("the background service can't be quit from the app")
+
+// Quit would stop (and on Windows uninstall) the manager for every user and
+// stop everyone's tunnels. No client asks for it, so it is refused for all
+// callers, administrators included; the manager stops through the service
+// manager or an uninstall. The method stays in the protocol so the method
+// numbers don't move, and nothing sends on quitManagersChan any more.
 func (s *ManagerService) Quit(stopTunnelsOnQuit bool) (alreadyQuit bool, err error) {
-	// Quitting stops (and on Windows uninstalls) the manager for every user.
-	// The app never asks for it, so only an administrator may.
-	if s.elevatedToken == 0 {
-		logger.Warn("IPC server: refusing Quit from session %d, which is not an administrator", s.session)
-		return false, errNotAdmin
-	}
-	if !atomic.CompareAndSwapUint32(&haveQuit, 0, 1) {
-		return true, nil
-	}
-
-	// Work around potential race condition of delivering messages to the wrong process by removing from notifications.
-	managerServicesLock.Lock()
-	s.eventLock.Lock()
-	s.events = nil
-	s.eventLock.Unlock()
-	delete(managerServices, s)
-	managerServicesLock.Unlock()
-
-	if stopTunnelsOnQuit {
-		// Stop all active tunnels before quitting
-		logger.Info("Quit requested with stopTunnelsOnQuit=true, stopping all tunnels")
-		activeTunnelsLock.Lock()
-		tunnelNames := make([]string, 0, len(activeTunnels))
-		for name := range activeTunnels {
-			tunnelNames = append(tunnelNames, name)
-		}
-		activeTunnelsLock.Unlock()
-
-		for _, name := range tunnelNames {
-			logger.Info("Stopping tunnel: %s", name)
-			if err := UninstallTunnel(name); err != nil {
-				logger.Error("Failed to stop tunnel %s: %v", name, err)
-				// Continue stopping other tunnels even if one fails
-			}
-		}
-		logger.Info("All tunnels stopped")
-	}
-
-	quitManagersChan <- struct{}{}
-	return false, nil
+	logger.Warn("IPC server: refusing Quit from session %d", s.session)
+	return false, errQuitRefused
 }
 
 func (s *ManagerService) UpdateState() UpdateState {
@@ -175,26 +143,52 @@ func (s *ManagerService) CheckForUpdates() (UpdateState, error) {
 }
 
 // AutoDownloadUpdatesTurnedOn is called after a user turns on automatic update
-// downloads in Settings, so an available update downloads now.
+// downloads in Settings, so an available update downloads now. A standard
+// user's request counts only when their own merged config (with the machine
+// config) really has downloads on, as it would at the next scheduled check.
 func (s *ManagerService) AutoDownloadUpdatesTurnedOn() {
+	if s.elevatedToken == 0 {
+		enabled, err := sessionAutoDownloadUpdates(s.session)
+		if err != nil {
+			logger.Error("Automatic update downloads: %v", err)
+		}
+		if !enabled {
+			logger.Warn("IPC server: ignoring AutoDownloadUpdatesTurnedOn from session %d, whose config has automatic downloads off", s.session)
+			return
+		}
+	}
 	logger.Info("Automatic update downloads turned on from Settings")
 	autoDownloadUpdatesEnabled()
 }
 
 func (s *ManagerService) Update() {
-	// A standard user may install an update that is already staged, but not
-	// start a download that disconnects everyone. Refuse before anything is
-	// taken or recorded, and tell only this user's UI.
-	if s.elevatedToken == 0 && !stagedUpdateWaiting() {
+	refuse := func(err error) {
+		// Tell only this user's UI.
 		notifySessions(UpdateProgressNotificationType, func(m *ManagerService) bool { return m == s },
-			"", uint64(0), uint64(0), errNotAdmin.Error(), false)
+			"", uint64(0), uint64(0), err.Error(), false)
+	}
+	// The UI's token is closed when its process exits, which may be before
+	// the update is done, so the update gets its own copy.
+	token, release, err := holdUpdateToken(s.elevatedToken)
+	if err != nil {
+		logger.Error("IPC server: Update: %v", err)
+		refuse(err)
 		return
 	}
-	// Install the silently downloaded update, if any, instead of downloading again.
+	// Install the silently downloaded update, if any, instead of downloading
+	// again. A standard user may install an update that is already staged,
+	// but not start a download that disconnects everyone; checking and taking
+	// the staged update is one locked step, so the check can't go stale.
 	staged := takeStagedUpdate()
+	if s.elevatedToken == 0 && !staged {
+		release()
+		refuse(errNotAdmin)
+		return
+	}
 	prepareUpdateRestart()
-	progress := updater.DownloadVerifyAndExecute(uintptr(s.elevatedToken), staged)
+	progress := updater.DownloadVerifyAndExecute(token, staged)
 	go func() {
+		defer release()
 		for {
 			dp := <-progress
 			IPCServerNotifyUpdateProgress(dp)
@@ -222,36 +216,48 @@ func (s *ManagerService) InstallCLI() error {
 var errNotAdmin = errors.New("this needs an administrator")
 
 // errTunnelInUse is returned when another user's tunnel is running.
-var errTunnelInUse = errors.New("another user on this computer is connected; only they or an administrator can disconnect them")
+var errTunnelInUse = errors.New("another user on this computer is connected; only they can disconnect, or it frees up when they sign out")
 
 // tunnelOwnershipLock makes checking who holds the tunnel, starting or
 // stopping it and recording the owner one step, so two sessions can't both
 // pass the check.
 var tunnelOwnershipLock sync.Mutex
 
-// tunnelHeldByOther reports whether the tunnel called name is running and was
-// started from another session, which this client may not replace or stop
-// unless it is an administrator. A tunnel this manager didn't start (on
-// Windows, one still running after the manager restarted) is judged by the
-// owner in its config file.
+// tunnelHeldByOther reports whether the tunnel called name is running and
+// belongs to someone else who is still signed in, so this client may not
+// replace or stop it. Administrators get no override: only the owner may,
+// and a tunnel whose owner signed out is free for anyone, so it can't lock
+// the next user out. A tunnel this manager has no session for (on Windows,
+// one still running after the manager restarted) is judged by the owner in
+// its config file.
 func (s *ManagerService) tunnelHeldByOther(name string) bool {
-	if s.elevatedToken != 0 || !tunnelRunning(name) {
+	if !tunnelRunning(name) {
 		return false
 	}
-	activeTunnelsLock.Lock()
-	session, ok := activeTunnels[name]
-	activeTunnelsLock.Unlock()
-	if ok {
-		return session != s.session
+	activeTunnelsLock.RLock()
+	session, tracked := activeTunnels[name]
+	activeTunnelsLock.RUnlock()
+	if tracked && session == s.session {
+		return false
 	}
 	owner := runningTunnelOwner(name)
-	return owner != "" && owner != s.clientUserKey
+	if owner == "" {
+		// Started from another session, but whose isn't known: keep it.
+		return tracked
+	}
+	if !tracked && owner == s.clientUserKey {
+		return false
+	}
+	return tunnelOwnerSignedIn(owner)
 }
 
 func (s *ManagerService) StartTunnel(config tunnel.Config) error {
 	// The app only ever starts the default tunnel. Taking the name from the
-	// client would let it pick file paths the manager writes as root/SYSTEM.
+	// client would let it pick file paths the manager writes as root/SYSTEM,
+	// and the interface name is pinned for the same reason: it reaches
+	// commands and paths the tunnel runs as root/SYSTEM.
 	config.Name = tunnel.DefaultTunnelName
+	config.InterfaceName = tunnel.DefaultInterfaceName
 	// Only the user who started the tunnel may use its OLM socket.
 	config.Owner = s.clientUserKey
 	// The device posture comes from the manager only; a client's own would
@@ -332,14 +338,10 @@ func (s *ManagerService) StopTunnel() error {
 	if err != nil {
 		return err
 	}
-	// Remove tunnel from active list
-	// Get the tunnel name from the tunnel package
-	tunnelName := tunnel.GetTunnelName()
-	if tunnelName != "" {
-		activeTunnelsLock.Lock()
-		delete(activeTunnels, tunnelName)
-		activeTunnelsLock.Unlock()
-	}
+	// tunnel.StopTunnel clears its name, so use the one read before.
+	activeTunnelsLock.Lock()
+	delete(activeTunnels, name)
+	activeTunnelsLock.Unlock()
 	// Notify UI of initial state change (stopping)
 	state := tunnel.GetState()
 	IPCServerNotifyTunnelStateChange(state)
@@ -355,65 +357,83 @@ func (s *ManagerService) StopAllTunnels() error {
 		return UninstallTunnel(name)
 	})
 
-	// A standard user stops only their own tunnels.
-	if s.elevatedToken == 0 {
-		stopSessionTunnels(s.session)
-		return nil
-	}
-	stopActiveTunnels()
+	// Everyone, administrators included, stops only their own tunnels: the
+	// app calls this when it quits, which must not disconnect another user.
+	stopSessionTunnels(s.session)
+	// And this user's tunnel that the manager has no session for (on
+	// Windows, one started before the manager restarted).
+	name := tunnel.DefaultTunnelName
+	stopTunnelIf(name, func() bool {
+		activeTunnelsLock.RLock()
+		_, tracked := activeTunnels[name]
+		activeTunnelsLock.RUnlock()
+		return !tracked && s.clientUserKey != "" && tunnelRunning(name) && runningTunnelOwner(name) == s.clientUserKey
+	}, func() { logger.Info("Stopping tunnel %s of %s", name, s.clientUserKey) })
 	return nil
 }
 
 // stopSessionTunnels stops the tunnels started from a session, so a tunnel
 // does not stay connected with a user's credentials after they sign out.
 func stopSessionTunnels(session uint32) {
-	activeTunnelsLock.Lock()
+	activeTunnelsLock.RLock()
 	tunnelNames := make([]string, 0, len(activeTunnels))
 	for name, owner := range activeTunnels {
 		if owner == session {
 			tunnelNames = append(tunnelNames, name)
 		}
 	}
-	activeTunnelsLock.Unlock()
+	activeTunnelsLock.RUnlock()
 
 	for _, name := range tunnelNames {
-		logger.Info("Stopping tunnel %s of session %d", name, session)
-		if err := UninstallTunnel(name); err != nil {
-			logger.Error("Failed to stop tunnel %s: %v", name, err)
-			continue
-		}
-		activeTunnelsLock.Lock()
-		if activeTunnels[name] == session {
-			delete(activeTunnels, name)
-		}
-		activeTunnelsLock.Unlock()
-		if tunnel.GetTunnelName() == name {
-			tunnel.SetState(tunnel.StateStopped)
-		}
-		IPCServerNotifyTunnelStateChange(tunnel.StateStopped)
+		stopTunnelIf(name, func() bool {
+			activeTunnelsLock.RLock()
+			defer activeTunnelsLock.RUnlock()
+			owner, ok := activeTunnels[name]
+			return ok && owner == session
+		}, func() { logger.Info("Stopping tunnel %s of session %d", name, session) })
 	}
 }
 
-// stopActiveTunnels stops every tunnel the manager started.
+// stopActiveTunnels stops every tunnel the manager started, for an update.
 func stopActiveTunnels() {
-	activeTunnelsLock.Lock()
+	activeTunnelsLock.RLock()
 	tunnelNames := make([]string, 0, len(activeTunnels))
 	for name := range activeTunnels {
 		tunnelNames = append(tunnelNames, name)
 	}
-	activeTunnelsLock.Unlock()
+	activeTunnelsLock.RUnlock()
 
 	for _, name := range tunnelNames {
-		logger.Info("Stopping tunnel: %s", name)
-		if err := UninstallTunnel(name); err != nil {
-			logger.Error("Failed to stop tunnel %s: %v", name, err)
-			// Continue stopping other tunnels even if one fails
-		} else {
-			activeTunnelsLock.Lock()
-			delete(activeTunnels, name)
-			activeTunnelsLock.Unlock()
-		}
+		stopTunnelIf(name, func() bool {
+			activeTunnelsLock.RLock()
+			defer activeTunnelsLock.RUnlock()
+			_, ok := activeTunnels[name]
+			return ok
+		}, func() { logger.Info("Stopping tunnel: %s", name) })
 	}
+}
+
+// stopTunnelIf stops the tunnel called name if still holds once
+// tunnelOwnershipLock is held: the tunnel may have been stopped, or started
+// again by someone else, since the caller listed it.
+func stopTunnelIf(name string, still func() bool, logStop func()) {
+	tunnelOwnershipLock.Lock()
+	defer tunnelOwnershipLock.Unlock()
+	if !still() {
+		return
+	}
+	logStop()
+	if err := UninstallTunnel(name); err != nil {
+		logger.Error("Failed to stop tunnel %s: %v", name, err)
+		return
+	}
+	activeTunnelsLock.Lock()
+	delete(activeTunnels, name)
+	activeTunnelsLock.Unlock()
+	if tunnel.GetTunnelName() == name {
+		tunnel.SetState(tunnel.StateStopped)
+	}
+	IPCServerNotifyTunnelStateChange(tunnel.StateStopped)
 }
 
 func (s *ManagerService) GetUserSecrets(userID string) (secretstore.UserSecrets, error) {

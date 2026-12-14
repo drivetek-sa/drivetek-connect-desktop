@@ -21,7 +21,7 @@ step "model.test.js"
 if command -v node >/dev/null; then
   node "$HERE/model.test.js" || fail "model.test.js"
 else
-  # No node (luna since the CachyOS reinstall): Qt's V4, the engine the shell
+  # No node (as on some dev machines): Qt's V4, the engine the shell
   # itself runs Model.js in. QT_FORCE_STDERR_LOGGING, or Qt logs to journald.
   echo "(node not found; running under Qt's JS engine)"
   QT_FORCE_STDERR_LOGGING=1 QT_QPA_PLATFORM=offscreen QML_XHR_ALLOW_FILE_READ=1 \

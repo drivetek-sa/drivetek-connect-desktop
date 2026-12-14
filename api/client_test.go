@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -124,10 +125,128 @@ func TestStaleUnauthorizedIgnored(t *testing.T) {
 	c := NewAPIClient(srv.URL, "token-a")
 	client.Store(c)
 	var called atomic.Bool
-	c.SetOnUnauthorized(func() { called.Store(true) })
+	c.SetOnUnauthorized(func(string, string) { called.Store(true) })
 	_, _ = c.GetUser()
 	if called.Load() {
 		t.Fatal("onUnauthorized ran for a replaced session")
+	}
+}
+
+func TestUnauthorizedPassesEndpoint(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	c := NewAPIClient(srv.URL, "token-a")
+	var gotBase, gotToken string
+	c.SetOnUnauthorized(func(base, token string) { gotBase, gotToken = base, token })
+	_, _ = c.GetUser()
+	if gotBase != srv.URL || gotToken != "token-a" {
+		t.Fatalf("onUnauthorized got %q, %q", gotBase, gotToken)
+	}
+}
+
+func TestRedirectNotFollowed(t *testing.T) {
+	// A same-host redirect would carry the session cookie along (to http://
+	// here); the client must stop at the 3xx and report it.
+	var followed atomic.Bool
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			followed.Store(true)
+			return
+		}
+		http.Redirect(w, r, srv.URL+"/elsewhere", http.StatusFound)
+	}))
+	defer srv.Close()
+	c := NewAPIClient(srv.URL, "token-a")
+	_, err := c.GetUser()
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusFound {
+		t.Fatalf("GetUser after a redirect = %v, want a 302 APIError", err)
+	}
+	if followed.Load() {
+		t.Fatal("the redirect was followed")
+	}
+	if ok, _ := c.CheckHealth(); !ok {
+		t.Error("a redirecting server counted as down")
+	}
+}
+
+func TestValidateServerURLLookalikes(t *testing.T) {
+	for _, u := range []string{
+		"https://p.aloqaİli.xyz",
+		"https://p.аloqaili.xyz",
+		"p.aloqaİli.xyz",
+	} {
+		if err := ValidateServerURL(u); !errors.Is(err, ErrNonASCIIServerURL) {
+			t.Errorf("ValidateServerURL(%q) = %v, want ErrNonASCIIServerURL", u, err)
+		}
+	}
+	for _, u := range []string{
+		"https://p.aloqaili.xyz@evil.example.com",
+		"https://user:pass@vpn.example.com",
+		"https://vpn.example.com/?a=1",
+		"https://vpn.example.com/#x",
+		"https://vpn..example.com",
+	} {
+		if err := ValidateServerURL(u); err == nil {
+			t.Errorf("ValidateServerURL(%q) = nil, want an error", u)
+		}
+	}
+	for _, u := range []string{
+		"https://xn--mnchen-3ya.example",
+		"https://vpn.example.com.",
+		"https://vpn.example.com:8443/base",
+	} {
+		if err := ValidateServerURL(u); err != nil {
+			t.Errorf("ValidateServerURL(%q) = %v, want ok", u, err)
+		}
+	}
+}
+
+func TestDeviceCode(t *testing.T) {
+	for _, code := range []string{"ABCD-EF23", "abcd1234", "WXYZ"} {
+		if !ValidDeviceCode(code) {
+			t.Errorf("ValidDeviceCode(%q) = false", code)
+		}
+	}
+	for _, code := range []string{"", "ABC", "AB\x00CD", "ABCD/../x", "ABCD?x=1", "ABCD&user=x", "ABCD EF", "ÄBCD-1234", strings.Repeat("A", 33)} {
+		if ValidDeviceCode(code) {
+			t.Errorf("ValidDeviceCode(%q) = true", code)
+		}
+	}
+	if got := redactPath("/auth/device-web-auth/poll/ABCD-EF23"); strings.Contains(got, "ABCD") {
+		t.Errorf("redactPath kept the code: %q", got)
+	}
+	if got := redactPath("/user"); got != "/user" {
+		t.Errorf("redactPath(/user) = %q", got)
+	}
+}
+
+func TestStartDeviceAuthRefusesBadCode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":{"code":"AB\u0000CD/x","expiresInSeconds":300},"success":true}`)
+	}))
+	defer srv.Close()
+	c := NewAPIClient(srv.URL, "")
+	if _, err := c.StartDeviceAuth(context.Background(), "app", nil); err == nil {
+		t.Fatal("StartDeviceAuth accepted a code with a NUL and a slash")
+	}
+}
+
+func TestStartDeviceAuthCanceled(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+	}))
+	defer srv.Close()
+	defer close(release)
+	c := NewAPIClient(srv.URL, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.StartDeviceAuth(ctx, "app", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("StartDeviceAuth with a canceled context = %v, want context.Canceled", err)
 	}
 }
 

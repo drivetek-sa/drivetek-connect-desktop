@@ -10,7 +10,7 @@ import (
 )
 
 func (o *Olm) handleWgPeerAddData(msg websocket.WSMessage) {
-	logger.Debug("Received add-remote-subnets-aliases message: %v", msg.Data)
+	logger.Debug("Received add-remote-subnets-aliases message: %s", msg.Data)
 
 	// Check if tunnel is still running
 	if !o.tunnelRunning {
@@ -18,14 +18,9 @@ func (o *Olm) handleWgPeerAddData(msg websocket.WSMessage) {
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling data: %v", err)
-		return
-	}
-
+	// Drivetek: msg.Data is raw JSON (websocket.WSMessage), no re-marshal.
 	var addSubnetsData peers.PeerAdd
-	if err := json.Unmarshal(jsonData, &addSubnetsData); err != nil {
+	if err := json.Unmarshal(msg.Data, &addSubnetsData); err != nil {
 		logger.Error("Error unmarshaling add-remote-subnets data: %v", err)
 		return
 	}
@@ -57,7 +52,7 @@ func (o *Olm) handleWgPeerAddData(msg websocket.WSMessage) {
 }
 
 func (o *Olm) handleWgPeerRemoveData(msg websocket.WSMessage) {
-	logger.Debug("Received remove-remote-subnets-aliases message: %v", msg.Data)
+	logger.Debug("Received remove-remote-subnets-aliases message: %s", msg.Data)
 
 	// Check if tunnel is still running
 	if !o.tunnelRunning {
@@ -65,14 +60,9 @@ func (o *Olm) handleWgPeerRemoveData(msg websocket.WSMessage) {
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling data: %v", err)
-		return
-	}
-
+	// Drivetek: msg.Data is raw JSON (websocket.WSMessage), no re-marshal.
 	var removeSubnetsData peers.RemovePeerData
-	if err := json.Unmarshal(jsonData, &removeSubnetsData); err != nil {
+	if err := json.Unmarshal(msg.Data, &removeSubnetsData); err != nil {
 		logger.Error("Error unmarshaling remove-remote-subnets data: %v", err)
 		return
 	}
@@ -104,7 +94,7 @@ func (o *Olm) handleWgPeerRemoveData(msg websocket.WSMessage) {
 }
 
 func (o *Olm) handleWgPeerUpdateData(msg websocket.WSMessage) {
-	logger.Debug("Received update-remote-subnets-aliases message: %v", msg.Data)
+	logger.Debug("Received update-remote-subnets-aliases message: %s", msg.Data)
 
 	// Check if tunnel is still running
 	if !o.tunnelRunning {
@@ -112,14 +102,9 @@ func (o *Olm) handleWgPeerUpdateData(msg websocket.WSMessage) {
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling data: %v", err)
-		return
-	}
-
+	// Drivetek: msg.Data is raw JSON (websocket.WSMessage), no re-marshal.
 	var updateSubnetsData peers.UpdatePeerData
-	if err := json.Unmarshal(jsonData, &updateSubnetsData); err != nil {
+	if err := json.Unmarshal(msg.Data, &updateSubnetsData); err != nil {
 		logger.Error("Error unmarshaling update-remote-subnets data: %v", err)
 		return
 	}
@@ -172,7 +157,7 @@ func (o *Olm) handleWgPeerUpdateData(msg websocket.WSMessage) {
 
 // Handler for syncing peer configuration - reconciles expected state with actual state
 func (o *Olm) handleSync(msg websocket.WSMessage) {
-	logger.Debug("Received sync message: %v", msg.Data)
+	logger.Debug("Received sync message: %s", msg.Data)
 
 	if !o.registered {
 		logger.Warn("Not connected, ignoring sync request")
@@ -185,14 +170,9 @@ func (o *Olm) handleSync(msg websocket.WSMessage) {
 		return
 	}
 
-	jsonData, err := json.Marshal(msg.Data)
-	if err != nil {
-		logger.Error("Error marshaling sync data: %v", err)
-		return
-	}
-
+	// Drivetek: msg.Data is raw JSON (websocket.WSMessage), no re-marshal.
 	var syncData SyncData
-	if err := json.Unmarshal(jsonData, &syncData); err != nil {
+	if err := json.Unmarshal(msg.Data, &syncData); err != nil {
 		logger.Error("Error unmarshaling sync data: %v", err)
 		return
 	}

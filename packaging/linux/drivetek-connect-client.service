@@ -3,6 +3,10 @@ Description=Drivetek Connect client background service
 Documentation=https://github.com/t1nk333r/drivetek-connect-desktop/blob/drivetek/DRIVETEK.md
 Wants=network-online.target
 After=network-online.target
+# Start once directory users (LDAP, SSSD) can be looked up: the daemon asks
+# NSS who a connecting UID is. This target is passive, so it is ordered
+# after but not pulled in (systemd.special(7)).
+After=nss-user-lookup.target
 
 [Service]
 Type=simple
