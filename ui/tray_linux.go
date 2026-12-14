@@ -187,6 +187,8 @@ func focusTrayWindow() {
 	presentNow(trayWindow)
 	logger.Debug("Tray: popup shown")
 	go setShellPopupVisible(true)
+	// The window has just been asked to map; Hyprland lists it moments later.
+	go undecorateTrayOnHyprland()
 }
 
 // trayClickPoint returns the last tray click in CSS pixels. Without one it

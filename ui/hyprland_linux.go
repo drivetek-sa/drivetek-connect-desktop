@@ -3,11 +3,14 @@ package ui
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/fosrl/newt/logger"
@@ -84,26 +87,36 @@ func hyprlandSocket() string {
 	return ""
 }
 
-// hyprlandQuery sends `j/<cmd>` and decodes the JSON reply. Hyprland closes
-// the connection after answering.
+// hyprlandQuery sends `j/<cmd>` and decodes the JSON reply.
 func hyprlandQuery(sock, cmd string, v any) error {
-	c, err := net.DialTimeout("unix", sock, 500*time.Millisecond)
+	b, err := hyprlandRequest(sock, "j/"+cmd)
 	if err != nil {
 		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+// hyprlandRequest sends one request, as hyprctl would ("j/clients",
+// "/eval <code>"), and returns the reply. Hyprland closes the connection
+// after answering.
+func hyprlandRequest(sock, req string) ([]byte, error) {
+	c, err := net.DialTimeout("unix", sock, 500*time.Millisecond)
+	if err != nil {
+		return nil, err
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(time.Second))
-	if _, err := c.Write([]byte("j/" + cmd)); err != nil {
-		return err
+	if _, err := c.Write([]byte(req)); err != nil {
+		return nil, err
 	}
 	b, err := io.ReadAll(io.LimitReader(c, 1<<20))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(b) == 0 {
-		return errors.New("empty reply")
+		return nil, errors.New("empty reply")
 	}
-	return json.Unmarshal(b, v)
+	return b, nil
 }
 
 // hyprlandToX maps a pointer at (cx, cy) in Hyprland's layout to GTK units on
@@ -161,4 +174,144 @@ func xMonitorFor(name string, hyprCount int, xmons []monitor) (monitor, bool) {
 		return xmons[0], true
 	}
 	return monitor{}, false
+}
+
+// The tray popup is a transparent window far larger than the menu it draws:
+// it has room for two submenus and the shadow (see placeTrayWindow). Hyprland
+// decorates every window it manages, with blur behind it, a border, a shadow
+// and rounded corners, so the whole empty box showed as a blurred panel around
+// the menu. A rule in the user's Hyprland config could turn that off, but the
+// app shouldn't need one: it sets the properties on its own popup over
+// Hyprland's IPC as the popup opens. Hyprland keeps them while the window is
+// hidden; setting them on every open is cheap and survives a config reload.
+
+// hyprProp is a window property under Hyprland's current name and its older
+// name, from before the window rule rewrite.
+type hyprProp struct{ name, legacy, value string }
+
+// hyprTrayProps turn off what Hyprland draws on and around the popup. The
+// popup fades its menu in by itself, so Hyprland's open animation, which
+// would zoom or slide the whole box, goes too.
+var hyprTrayProps = []hyprProp{
+	{"no_blur", "noblur", "1"},
+	{"no_shadow", "noshadow", "1"},
+	{"no_dim", "nodim", "1"},
+	{"border_size", "bordersize", "0"},
+	{"rounding", "rounding", "0"},
+	{"no_anim", "noanim", "1"},
+}
+
+// hyprClient is the part of an entry of Hyprland's `j/clients` used here.
+type hyprClient struct {
+	Address string `json:"address"`
+	Pid     int    `json:"pid"`
+	Title   string `json:"title"`
+	Mapped  bool   `json:"mapped"`
+	Hidden  bool   `json:"hidden"`
+}
+
+// hyprAddress is the form of a window address; anything else is not passed
+// on to Hyprland.
+var hyprAddress = regexp.MustCompile(`^0x[0-9a-f]+$`)
+
+// undecorateTrayOnHyprland sets hyprTrayProps on the tray popup once Hyprland
+// lists it. It runs, in its own goroutine, as the popup opens.
+func undecorateTrayOnHyprland() {
+	sock := hyprlandSocket()
+	if sock == "" {
+		return
+	}
+	addr, ok := hyprlandWaitForWindow(sock, os.Getpid(), trayWindowTitle, time.Second)
+	if !ok {
+		logger.Debug("Tray: Hyprland doesn't list the popup")
+		return
+	}
+	if err := hyprlandSetProps(sock, addr, hyprTrayProps); err != nil {
+		logger.Debug("Tray: Hyprland window properties: %v", err)
+		return
+	}
+	logger.Debug("Tray: Hyprland decorations off on the popup (%s)", addr)
+}
+
+// hyprlandWaitForWindow polls the window list until the process has a mapped,
+// visible window with that title, and returns its address. The popup is
+// listed a few milliseconds after it maps.
+func hyprlandWaitForWindow(sock string, pid int, title string, wait time.Duration) (string, bool) {
+	deadline := time.Now().Add(wait)
+	for {
+		var clients []hyprClient
+		if err := hyprlandQuery(sock, "clients", &clients); err == nil {
+			if addr, ok := findHyprWindow(clients, pid, title); ok {
+				return addr, true
+			}
+		}
+		if time.Now().After(deadline) {
+			return "", false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func findHyprWindow(clients []hyprClient, pid int, title string) (string, bool) {
+	for _, c := range clients {
+		if c.Pid == pid && c.Title == title && c.Mapped && !c.Hidden && hyprAddress.MatchString(c.Address) {
+			return c.Address, true
+		}
+	}
+	return "", false
+}
+
+// hyprlandSetProps sets props on the window at addr. Hyprland with Lua
+// configuration (0.57 here) takes them as hl.window.set_prop dispatches run
+// through `eval`, and answers `setprop` with "unknown request". Earlier
+// versions take `setprop`, with the current property names or, before the
+// window rule rewrite, the older ones. The first way that Hyprland accepts
+// for every property wins.
+func hyprlandSetProps(sock, addr string, props []hyprProp) error {
+	if !hyprAddress.MatchString(addr) {
+		return fmt.Errorf("not a window address: %q", addr)
+	}
+	reply, err := hyprlandRequest(sock, "/eval "+hyprSetPropLua(addr, props))
+	if err == nil && strings.TrimSpace(string(reply)) == "ok" {
+		return nil
+	}
+	tried := []string{fmt.Sprintf("eval: %s", hyprReply(reply, err))}
+	for _, legacy := range []bool{false, true} {
+		failed := ""
+		for _, p := range props {
+			name := p.name
+			if legacy {
+				name = p.legacy
+			}
+			reply, err := hyprlandRequest(sock, fmt.Sprintf("/setprop address:%s %s %s", addr, name, p.value))
+			if err != nil || strings.TrimSpace(string(reply)) != "ok" {
+				failed = fmt.Sprintf("setprop %s: %s", name, hyprReply(reply, err))
+				break
+			}
+		}
+		if failed == "" {
+			return nil
+		}
+		tried = append(tried, failed)
+	}
+	return errors.New(strings.Join(tried, "; "))
+}
+
+// hyprSetPropLua is the Lua for `eval` that sets props on the window at addr.
+// The names and values are ours and addr has been checked, so nothing needs
+// quoting beyond %q.
+func hyprSetPropLua(addr string, props []hyprProp) string {
+	parts := make([]string, len(props))
+	for i, p := range props {
+		parts[i] = fmt.Sprintf("hl.dispatch(hl.dsp.window.set_prop({ prop = %q, value = %q, window = %q }))",
+			p.name, p.value, "address:"+addr)
+	}
+	return strings.Join(parts, " ")
+}
+
+func hyprReply(reply []byte, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	return strings.TrimSpace(string(reply))
 }

@@ -63,10 +63,14 @@ var (
 	settingsLoginID       int
 )
 
+// trayWindowTitle is the tray popup's window title, which no other window
+// has; on Hyprland it is how the app finds its popup (hyprland_linux.go).
+const trayWindowTitle = "Drivetek Connect"
+
 func createTrayWindow() {
 	opts := application.WebviewWindowOptions{
 		Name:                       "tray",
-		Title:                      "Drivetek Connect",
+		Title:                      trayWindowTitle,
 		URL:                        "/#/tray",
 		Width:                      trayWindowWidth,
 		Height:                     trayHeight,

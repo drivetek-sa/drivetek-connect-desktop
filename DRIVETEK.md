@@ -50,6 +50,13 @@ for every name the forks share.
   uses the X pointer, which under XWayland is wherever the pointer last
   crossed an X window. `ui/hyprland_linux.go` asks Hyprland for the pointer and
   maps it onto the X screen by output name, held off the bar's reserved edge.
+- On Hyprland the tray menu shows without a blurred box around it. The popup
+  is a transparent window much larger than the menu (room for two submenus),
+  and Hyprland blurs behind every window and gives it a border, shadow and
+  rounded corners, so the empty part showed as a blurred panel. The app turns
+  those off on its own popup through Hyprland's IPC as it opens (`no_blur`,
+  `no_shadow`, `no_dim`, `border_size 0`, `rounding 0`, `no_anim`), so no
+  window rule is needed in the user's config (`undecorateTrayOnHyprland`).
 - The tunnel library olm is a patched copy, `third_party/olm` (v1.11.2 plus one
   fix, see its `DRIVETEK-PATCH.md`), used through a `replace` in `go.mod`.
   Upstream never refreshes a site's `lastSeen` and RTT while the client reaches

@@ -2,10 +2,15 @@ package ui
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -126,5 +131,157 @@ func TestHyprlandQuery(t *testing.T) {
 	t.Setenv("HYPRLAND_INSTANCE_SIGNATURE", "")
 	if got := hyprlandSocket(); got != "" {
 		t.Errorf("outside Hyprland: %q", got)
+	}
+}
+
+func TestFindHyprWindow(t *testing.T) {
+	clients := []hyprClient{
+		{Address: "0x1", Pid: 7, Title: trayWindowTitle, Mapped: false},              // hidden popup
+		{Address: "0x2", Pid: 8, Title: trayWindowTitle, Mapped: true},               // another process
+		{Address: "0x3", Pid: 7, Title: "Drivetek Connect Settings", Mapped: true},   // another window
+		{Address: "0x4", Pid: 7, Title: trayWindowTitle, Mapped: true, Hidden: true}, // in a hidden group
+		{Address: "0x5; rm", Pid: 7, Title: trayWindowTitle, Mapped: true},           // not an address
+		{Address: "0x6abc", Pid: 7, Title: trayWindowTitle, Mapped: true},
+	}
+	if addr, ok := findHyprWindow(clients, 7, trayWindowTitle); !ok || addr != "0x6abc" {
+		t.Errorf("found %q %v, want 0x6abc", addr, ok)
+	}
+	if _, ok := findHyprWindow(clients[:5], 7, trayWindowTitle); ok {
+		t.Error("found a window that isn't the visible popup")
+	}
+
+	var parsed []hyprClient
+	raw := `[{"address":"0x5651","mapped":true,"hidden":false,"at":[40,40],"size":[946,1030],"pid":42,"title":"Drivetek Connect","xwayland":true}]`
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil || len(parsed) != 1 || parsed[0].Address != "0x5651" || parsed[0].Pid != 42 || !parsed[0].Mapped {
+		t.Errorf("parsed %+v %v", parsed, err)
+	}
+}
+
+func TestHyprSetPropLua(t *testing.T) {
+	got := hyprSetPropLua("0xabc", []hyprProp{{"no_blur", "noblur", "1"}, {"rounding", "rounding", "0"}})
+	want := `hl.dispatch(hl.dsp.window.set_prop({ prop = "no_blur", value = "1", window = "address:0xabc" })) ` +
+		`hl.dispatch(hl.dsp.window.set_prop({ prop = "rounding", value = "0", window = "address:0xabc" }))`
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+// fakeHyprland answers each request on a Unix socket with answer(request) and
+// records the requests.
+func fakeHyprland(t *testing.T, answer func(string) string) (string, func() []string) {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), ".socket.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	var mu sync.Mutex
+	var reqs []string
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			buf := make([]byte, 4096)
+			n, _ := c.Read(buf)
+			req := string(buf[:n])
+			mu.Lock()
+			reqs = append(reqs, req)
+			mu.Unlock()
+			_, _ = c.Write([]byte(answer(req)))
+			c.Close()
+		}
+	}()
+	return sock, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), reqs...)
+	}
+}
+
+func TestHyprlandSetProps(t *testing.T) {
+	props := []hyprProp{{"no_blur", "noblur", "1"}, {"border_size", "bordersize", "0"}}
+
+	// Hyprland 0.57 with a Lua config: eval works, setprop is unknown.
+	sock, reqs := fakeHyprland(t, func(req string) string {
+		if strings.HasPrefix(req, "/eval hl.dispatch(") {
+			return "ok"
+		}
+		return "unknown request"
+	})
+	if err := hyprlandSetProps(sock, "0xabc", props); err != nil || len(reqs()) != 1 {
+		t.Errorf("Lua: %v after %q", err, reqs())
+	}
+
+	// A hyprlang Hyprland with the current property names.
+	sock, reqs = fakeHyprland(t, func(req string) string {
+		switch req {
+		case "/setprop address:0xabc no_blur 1", "/setprop address:0xabc border_size 0":
+			return "ok"
+		}
+		return "unknown request"
+	})
+	if err := hyprlandSetProps(sock, "0xabc", props); err != nil || len(reqs()) != 3 {
+		t.Errorf("current names: %v after %q", err, reqs())
+	}
+
+	// An older one that knows only the old names.
+	sock, reqs = fakeHyprland(t, func(req string) string {
+		switch req {
+		case "/setprop address:0xabc noblur 1", "/setprop address:0xabc bordersize 0":
+			return "ok"
+		case "/setprop address:0xabc no_blur 1":
+			return "prop not found"
+		}
+		return "unknown request"
+	})
+	if err := hyprlandSetProps(sock, "0xabc", props); err != nil {
+		t.Errorf("old names: %v after %q", err, reqs())
+	}
+	if got := reqs(); len(got) != 4 || got[1] != "/setprop address:0xabc no_blur 1" || got[3] != "/setprop address:0xabc bordersize 0" {
+		t.Errorf("old names: requests %q", got)
+	}
+
+	// Nothing works: an error that says what was tried.
+	sock, _ = fakeHyprland(t, func(string) string { return "unknown request" })
+	if err := hyprlandSetProps(sock, "0xabc", props); err == nil || !strings.Contains(err.Error(), "eval: unknown request") || !strings.Contains(err.Error(), "setprop noblur") {
+		t.Errorf("nothing works: %v", err)
+	}
+
+	// Anything but an address never reaches Hyprland.
+	sock, reqs = fakeHyprland(t, func(string) string { return "ok" })
+	if err := hyprlandSetProps(sock, `0xabc" }) os.exit() --`, props); err == nil || len(reqs()) != 0 {
+		t.Errorf("bad address: %v after %q", err, reqs())
+	}
+}
+
+// TestHyprlandSetPropsLive runs against the real Hyprland when
+// DTC_HYPRLAND_TEST_TITLE names a window of process DTC_HYPRLAND_TEST_PID
+// (for example a throwaway GTK window), and checks the properties stuck.
+func TestHyprlandSetPropsLive(t *testing.T) {
+	title := os.Getenv("DTC_HYPRLAND_TEST_TITLE")
+	pid, _ := strconv.Atoi(os.Getenv("DTC_HYPRLAND_TEST_PID"))
+	sock := hyprlandSocket()
+	if title == "" || pid == 0 || sock == "" {
+		t.Skip("set DTC_HYPRLAND_TEST_TITLE and DTC_HYPRLAND_TEST_PID in a Hyprland session")
+	}
+	addr, ok := hyprlandWaitForWindow(sock, pid, title, 2*time.Second)
+	if !ok {
+		t.Fatalf("Hyprland doesn't list %q of pid %d", title, pid)
+	}
+	start := time.Now()
+	if err := hyprlandSetProps(sock, addr, hyprTrayProps); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("set in %v", time.Since(start))
+	for _, p := range hyprTrayProps {
+		reply, err := hyprlandRequest(sock, fmt.Sprintf("/getprop address:%s %s", addr, p.name))
+		got := hyprReply(reply, err)
+		want := map[string]string{"1": "true", "0": "0"}[p.value]
+		if got != want {
+			t.Errorf("%s = %q, want %q", p.name, got, want)
+		}
 	}
 }

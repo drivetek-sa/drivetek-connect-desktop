@@ -192,6 +192,37 @@ Tested: GNOME 51 container at 1x and 2x (2x needs `gsd-xsettings` running, as
 in real sessions), owner's GNOME 51 VM. Not tested: GNOME fractional scaling,
 mixed-scale monitors on GNOME.
 
+## Hyprland
+
+Two fixes, both in `ui/hyprland_linux.go`, over Hyprland's request socket
+(`$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock`):
+
+- **Position.** Quickshell-based bars (haseen, Omarchy) send `Activate(0, 0)`,
+  and the X pointer is stale under XWayland, so `hyprlandPointer` asks Hyprland
+  for the cursor and maps it onto the X screen through the monitor's output
+  name.
+- **No blurred box.** The popup window is far larger than the menu (2
+  submenus' room, the shadow padding, the height for the tallest menu), and
+  Hyprland blurs behind every window and adds a border, shadow and rounding,
+  so the transparent part showed as a blurred panel around the menu.
+  `undecorateTrayOnHyprland` runs as the popup opens (from `focusTrayWindow`):
+  it waits for Hyprland to list the window (pid + `trayWindowTitle`, mapped;
+  2-8 ms after map) and sets `no_blur`, `no_shadow`, `no_dim`, `border_size 0`,
+  `rounding 0` and `no_anim` on it. Hyprland 0.57 with a Lua config takes them
+  as `eval` of `hl.dispatch(hl.dsp.window.set_prop({ prop, value, window }))`
+  and answers `setprop` with "unknown request"; earlier versions take
+  `setprop address:0x… <prop> <value>`, with the current names or the older
+  ones (`noblur`, `bordersize`, …), tried in that order. Hyprland keeps the
+  properties while the window is hidden; they are set again on every open
+  anyway (about 0.2 ms). The very first open can show Hyprland's decorations
+  for the frame or two before they apply.
+
+Tested on Hyprland 0.57.2 (Lua config): the properties read back with
+`getprop` after `set_prop`, and stay after the window is hidden and shown
+again (same address). The `setprop` fallbacks are tested only against a fake
+socket. Not handled: other compositors that blur every window (SwayFX with
+blur on); they would need their own IPC.
+
 ## Per-desktop status
 
 | | Tray | Popup placement | Tested how |
@@ -199,6 +230,7 @@ mixed-scale monitors on GNOME.
 | KDE Plasma Wayland | SNI (built in) | XWayland; Plasma mixed-scale fix | Owner's laptop, real clicks, single + mixed scale |
 | XFCE (X11) | SNI via panel Status Tray plugin | direct X11 | Container with real X11 clicks; owner's Arch XFCE install |
 | GNOME Wayland | our extension (AppIndicator fallback = double-click) | XWayland; stage→root scaling | Containers 1x/2x, owner's VM |
+| Hyprland | SNI via the bar (Quickshell, Waybar) | XWayland; pointer from Hyprland; decorations off over IPC | Owner's Hyprland 0.57.2 with a throwaway GTK window; the real popup not yet |
 
 Dark mode: follows the xdg-desktop-portal `org.freedesktop.appearance color-scheme` and switches
 live (`ui/darkmode_linux.go` `watchColorScheme`, `setPreferDark`), including on
