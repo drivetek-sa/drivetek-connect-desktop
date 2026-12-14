@@ -87,6 +87,15 @@ func (c *APIClient) PollDeviceAuth(code string) (*DeviceAuthPollResponse, *strin
 	if err := c.parseResponse(data, resp, &pollResponse); err != nil {
 		return nil, nil, err
 	}
+	// The server puts the code's state ("Code not yet verified", "Code
+	// expired", "Code not found") in the wrapper's message, not in data.
+	if pollResponse.Message == nil {
+		var wrapper APIResponse[json.RawMessage]
+		if json.Unmarshal(data, &wrapper) == nil && wrapper.Message != "" {
+			message := wrapper.Message
+			pollResponse.Message = &message
+		}
+	}
 
 	// Extract token if verified
 	var sessionToken *string

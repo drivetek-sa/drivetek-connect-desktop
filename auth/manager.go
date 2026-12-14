@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,7 @@ const (
 	AuthErrorEmailVerificationRequired
 	AuthErrorDeviceCodeExpired
 	AuthErrorInvalidToken
+	AuthErrorDeviceCodeClaimed
 )
 
 func (e *AuthError) Error() string {
@@ -40,6 +42,10 @@ func (e *AuthError) Error() string {
 		return "Device code expired. Please try again."
 	case AuthErrorInvalidToken:
 		return "Invalid session token"
+	case AuthErrorDeviceCodeClaimed:
+		return "Another device used this sign-in code before this app could. " +
+			"If you approved it, someone else may be signed in to your account: " +
+			"changing your password signs out every other session. Then try again."
 	default:
 		return "Authentication error"
 	}
@@ -225,19 +231,31 @@ func (am *AuthManager) LoginWithDeviceAuth(ctx context.Context, hostnameOverride
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
+	clearDeviceAuth := func() {
+		am.mu.Lock()
+		am.deviceAuthCode = nil
+		am.deviceAuthLoginURL = nil
+		am.mu.Unlock()
+	}
+	seenPending := false
+
 	for !verified && time.Now().Before(expiresAt) {
 		select {
 		case <-ctx.Done():
 			// Context canceled, clear state and return
-			am.mu.Lock()
-			am.deviceAuthCode = nil
-			am.deviceAuthLoginURL = nil
-			am.mu.Unlock()
+			clearDeviceAuth()
 			return ctx.Err()
 		case <-ticker.C:
 			pollResponse, token, err := loginClient.PollDeviceAuth(code)
 			if err != nil {
-				// Continue polling on error
+				// The server answers 401 when the login that approved the
+				// code is no longer valid, and deletes the code: stop with
+				// its message. Anything else may pass, so keep polling.
+				var apiErr *api.APIError
+				if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized {
+					clearDeviceAuth()
+					return err
+				}
 				continue
 			}
 
@@ -246,15 +264,22 @@ func (am *AuthManager) LoginWithDeviceAuth(ctx context.Context, hostnameOverride
 				if token != nil {
 					sessionToken = token
 				}
-			} else if pollResponse.Message != nil {
-				message := *pollResponse.Message
-				if contains(message, "expired") || contains(message, "not found") {
-					am.mu.Lock()
-					am.deviceAuthCode = nil
-					am.deviceAuthLoginURL = nil
-					am.mu.Unlock()
-					return &AuthError{Type: AuthErrorDeviceCodeExpired}
-				}
+				continue
+			}
+			message := ""
+			if pollResponse.Message != nil {
+				message = *pollResponse.Message
+			}
+			switch pollOutcome(message, seenPending) {
+			case pollExpired:
+				clearDeviceAuth()
+				return &AuthError{Type: AuthErrorDeviceCodeExpired}
+			case pollClaimed:
+				logger.Warn("Auth: the device code was claimed by another poller")
+				clearDeviceAuth()
+				return &AuthError{Type: AuthErrorDeviceCodeClaimed}
+			case pollPending:
+				seenPending = true
 			}
 		}
 	}
@@ -296,6 +321,34 @@ func (am *AuthManager) LoginWithDeviceAuth(ctx context.Context, hostnameOverride
 	am.mu.Unlock()
 
 	return am.handleSuccessfulAuth(user, loginClient.CurrentBaseURL(), *sessionToken)
+}
+
+type devicePollOutcome int
+
+const (
+	pollPending devicePollOutcome = iota
+	pollExpired
+	pollClaimed
+	pollUnknown
+)
+
+// pollOutcome reads an unverified poll answer. The server deletes a code
+// when a poll exchanges it for a session, and only after it expires
+// otherwise. So "Code not found" before expiry means another poller took
+// the session, once this one has seen the code waiting. Before that it can
+// be a read replica that hasn't caught up with the new code.
+func pollOutcome(message string, seenPending bool) devicePollOutcome {
+	switch {
+	case strings.Contains(message, "expired"):
+		return pollExpired
+	case strings.Contains(message, "not found"):
+		if seenPending {
+			return pollClaimed
+		}
+		return pollUnknown
+	default:
+		return pollPending
+	}
 }
 
 // Select an organization if there isn't one already. This happens

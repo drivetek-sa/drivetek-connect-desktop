@@ -72,6 +72,13 @@ for every name the forks share.
   "Self-hosted" with a URL. Accounts saved under the server's earlier name,
   `pangolin.aloqaili.xyz`, count as Drivetek (`config.IsDefaultServer`): its
   API still answers on that name.
+- Signing in stops as soon as the server says the code is gone. When the code
+  disappears after the app saw it waiting, the app says another device used it,
+  and that changing the password signs out every other
+  session (`AuthErrorDeviceCodeClaimed`). Upstream reads the code's state from
+  the wrong field, so it never notices and keeps showing "Waiting for
+  approval…" until its own 5 minutes run out (`api.PollDeviceAuth`,
+  `auth.pollOutcome`).
 - Links to upstream's documentation, terms and privacy policy are gone;
   Documentation opens this file.
 
