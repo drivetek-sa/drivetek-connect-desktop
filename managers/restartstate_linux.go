@@ -14,15 +14,21 @@ import (
 )
 
 // A package upgrade (pacman -U, apt, dnf) or any other service restart stops
-// the daemon, which closes every UI and stops every tunnel, and Always-On only
-// lives in the daemon's memory. So the daemon saves who had a UI open and who
-// had Always-On when it stops, and the next daemon started in the same boot
-// restores Always-On and reopens those UIs; each UI then resumes its tunnel
-// as after an Always-On relaunch. The in-app updater has its own record
-// (updater.RestartUIFile); both are merged on startup.
+// the daemon, which closes every UI and stops every tunnel. So the daemon
+// saves who had a UI open and who had Always-On when it stops, and the next
+// daemon started in the same boot reopens those UIs at once; each UI then
+// resumes its tunnel as after an Always-On relaunch. The in-app updater has
+// its own record (updater.RestartUIFile); both are merged on startup.
 //
-// The boot ID keeps a state saved at shutdown from reconnecting anyone at the
-// next boot: there, open-at-login and connect-at-login decide as before.
+// Always-On itself is saved per user and survives reboots
+// (keepalive_linux.go), and the keepalive starts the UI whenever it is
+// needed, so the restart state only speeds up the reopen. Its Always-On list
+// matters only when the stopping daemon is a version from before the
+// keepalive, which kept Always-On in memory: restoring seeds the saved value
+// of users who have none yet and never changes a saved one.
+//
+// The boot ID keeps a state saved at shutdown from reopening anything at the
+// next boot; the keepalive covers that.
 
 var restartStateFile = filepath.Join(config.GetProgramDataDir(), "restart-state.json")
 
@@ -64,10 +70,17 @@ func saveRestartState() {
 	uis = append(uis, pendingRestartUIs...)
 	pendingRestartUIsLock.Unlock()
 
+	// Only users whose Always-On is saved: the in-memory map also caches the
+	// default for users who were merely asked about (`--keepalive status`),
+	// and they must not come back as Always-On users after the restart.
 	alwaysOnUsersLock.Lock()
 	var alwaysOn []uint32
 	for key, on := range alwaysOnUsers {
-		if uid, err := strconv.ParseUint(key, 10, 32); on && err == nil && uid != 0 {
+		uid, err := strconv.ParseUint(key, 10, 32)
+		if !on || err != nil || uid == 0 {
+			continue
+		}
+		if rec, ok := readKeepAliveRecord(key); ok && rec.AlwaysOn {
 			alwaysOn = append(alwaysOn, uint32(uid))
 		}
 	}
@@ -126,25 +139,30 @@ func readRestartState(path, bootID string) (uis, alwaysOn []uint32) {
 	return sortedUIDs(state.UIs), sortedUIDs(state.AlwaysOn)
 }
 
-// restoreRestartState restores Always-On from the state the last daemon saved
-// and returns the UIs to reopen. Call it before UIs can attach, so a UI that
-// starts meanwhile sees Always-On and resumes its tunnel.
+// restoreRestartState reads the state the last daemon saved and returns the
+// UIs to reopen: the ones that were open, and the Always-On users'. Call it
+// before UIs can attach, so a UI that starts meanwhile sees Always-On and
+// resumes its tunnel.
 //
-// Always-On is also saved per user (keepalive_linux.go), so this only adds
-// something after an upgrade from a version that kept it in memory: a user
-// whose UI was open with Always-On off keeps it off instead of getting the
-// default (on).
+// After an upgrade from a version that kept Always-On in memory, it seeds the
+// saved Always-On of users who have none: on for the state's Always-On users,
+// off for a user whose UI was open with it off (instead of the default, on).
+// A saved value always wins, so a restart never undoes a pause.
 func restoreRestartState() []uint32 {
 	uis, alwaysOn := readRestartState(restartStateFile, currentBootID())
+	reopen := slices.Clone(uis)
 	for _, uid := range alwaysOn {
-		setUserAlwaysOn(strconv.FormatUint(uint64(uid), 10), true, keepAliveSourceRestart)
+		saveAlwaysOnIfUnset(uid, true, keepAliveSourceRestart)
+		if userAlwaysOn(strconv.FormatUint(uint64(uid), 10)) {
+			reopen = append(reopen, uid)
+		}
 	}
 	for _, uid := range uis {
 		if !slices.Contains(alwaysOn, uid) {
 			saveAlwaysOnIfUnset(uid, false, keepAliveSourceRestart)
 		}
 	}
-	reopen := sortedUIDs(append(uis, alwaysOn...))
+	reopen = sortedUIDs(reopen)
 	if len(reopen) > 0 {
 		logger.Info("Restored the state from before the restart: reopening UIs %v, Always-On %v", reopen, alwaysOn)
 	}

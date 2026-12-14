@@ -97,3 +97,74 @@ func TestRestoreRestartStateSeedsSavedAlwaysOn(t *testing.T) {
 		t.Fatalf("restore overwrote a saved value: %+v", rec)
 	}
 }
+
+// useTempRestartState points the restart state at a temporary file for the
+// test, and clears the pending reopen list it leaves behind.
+func useTempRestartState(t *testing.T) {
+	t.Helper()
+	if currentBootID() == "" {
+		t.Skip("no boot ID")
+	}
+	useTempKeepAlive(t)
+	oldFile := restartStateFile
+	restartStateFile = filepath.Join(t.TempDir(), "restart-state.json")
+	t.Cleanup(func() {
+		restartStateFile = oldFile
+		pendingRestartUIsLock.Lock()
+		pendingRestartUIs = nil
+		pendingRestartUIsLock.Unlock()
+	})
+	forgetAlwaysOn()
+}
+
+// `--keepalive status` from a user who never opened the app caches the
+// default (on) in memory; a restart must not turn that into a saved Always-On
+// and start the app for them.
+func TestRestartDoesNotAdoptUsersOnlyAskedAbout(t *testing.T) {
+	useTempRestartState(t)
+	_ = keepAliveSupervisor.status(1005)
+	saveRestartState()
+	forgetAlwaysOn()
+
+	if reopen := restoreRestartState(); len(reopen) != 0 {
+		t.Fatalf("reopen %v", reopen)
+	}
+	if rec, ok := readKeepAliveRecord("1005"); ok {
+		t.Fatalf("uid 1005 got a saved Always-On: %+v", rec)
+	}
+}
+
+// A saved Always-On wins over the restart state's list, so a restart never
+// undoes a pause, and a paused user whose UI was closed isn't reopened.
+func TestRestartKeepsASavedPause(t *testing.T) {
+	useTempRestartState(t)
+	setUserAlwaysOn("1003", false, keepAliveSourceShell)
+	forgetAlwaysOn()
+	state := restartState{BootID: currentBootID(), AlwaysOn: []uint32{1003}}
+	if err := writeRestartState(restartStateFile, state); err != nil {
+		t.Fatal(err)
+	}
+
+	if reopen := restoreRestartState(); len(reopen) != 0 {
+		t.Fatalf("reopen %v", reopen)
+	}
+	forgetAlwaysOn()
+	if userAlwaysOn("1003") {
+		t.Fatal("the restart turned a saved pause back on")
+	}
+	if rec, _ := readKeepAliveRecord("1003"); rec.Source != keepAliveSourceShell {
+		t.Fatalf("the restart overwrote the saved record: %+v", rec)
+	}
+}
+
+// A user whose Always-On is saved on is listed and reopened after a restart.
+func TestRestartReopensSavedAlwaysOnUsers(t *testing.T) {
+	useTempRestartState(t)
+	setUserAlwaysOn("1004", true, keepAliveSourceApp)
+	saveRestartState()
+	forgetAlwaysOn()
+
+	if reopen := restoreRestartState(); !slices.Equal(reopen, []uint32{1004}) {
+		t.Fatalf("reopen %v", reopen)
+	}
+}
