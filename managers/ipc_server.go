@@ -8,10 +8,16 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/fosrl/newt/logger"
 
@@ -39,6 +45,11 @@ var (
 
 	postureRefresherOnce sync.Once
 	secretStore          = secretstore.NewStore()
+
+	// autoDownloadCheckRunning is set while the check that
+	// AutoDownloadUpdatesTurnedOn starts runs (autoDownloadUpdatesEnabled),
+	// so repeated calls can't pile up checks and downloads.
+	autoDownloadCheckRunning atomic.Bool
 )
 
 type ManagerService struct {
@@ -160,6 +171,10 @@ func (s *ManagerService) AutoDownloadUpdatesTurnedOn() {
 			logger.Warn("IPC server: ignoring AutoDownloadUpdatesTurnedOn from session %d, whose config has automatic downloads off", s.session)
 			return
 		}
+	}
+	if autoDownloadCheckRunning.Load() {
+		logger.Debug("IPC server: AutoDownloadUpdatesTurnedOn from session %d: a check is already running", s.session)
+		return
 	}
 	logger.Info("Automatic update downloads turned on from Settings")
 	autoDownloadUpdatesEnabled()
@@ -334,11 +349,35 @@ func (s *ManagerService) StartTunnel(config tunnel.Config) error {
 	// reach the server if the cache below came up empty.
 	config.InitialFingerprint = nil
 	config.InitialPostures = nil
+	// The device posture is gathered again for each connect, so the server
+	// judges the device as it is now (a firewall turned off since the last
+	// refresh shows). It runs while the server's settings are fetched below,
+	// and before the lock: both can take seconds, and the UI waits on this
+	// call with its other IPC calls held.
+	type postureResult struct {
+		snapshot fingerprint.DevicePostureSnapshot
+		ok       bool
+	}
+	postureCh := make(chan postureResult, 1)
+	go func() {
+		snapshot, ok := currentDevicePosture(postureCachedWait, postureUncachedWait)
+		postureCh <- postureResult{snapshot, ok}
+	}()
 	// The tunnel settings come from the client too. While the machine config
 	// sets userSettingsDisabled they must be the machine's (and the
 	// server's), not whatever a client sends over IPC. Before the lock: it
 	// may ask the server.
-	enforceMachineTunnelSettings(&config)
+	if err := enforceMachineTunnelSettings(&config); err != nil {
+		logger.Warn("IPC server: refusing StartTunnel from session %d: %v", s.session, err)
+		return err
+	}
+	posture := <-postureCh
+	snapshot, ok := posture.snapshot, posture.ok
+	if !ok {
+		// The tunnel refuses to start without one (tunnel/build.go).
+		logger.Warn("IPC server: refusing StartTunnel from session %d: no device posture yet", s.session)
+		return errPostureUnavailable
+	}
 
 	tunnelOwnershipLock.Lock()
 	defer tunnelOwnershipLock.Unlock()
@@ -346,11 +385,12 @@ func (s *ManagerService) StartTunnel(config tunnel.Config) error {
 		logger.Warn("IPC server: refusing StartTunnel from session %d: tunnel %q belongs to another session", s.session, config.Name)
 		return errTunnelInUse
 	}
-	snapshot, ok := fingerprint.CachedDevicePosture()
-	if !ok {
-		logger.Debug("IPC server: StartTunnel device posture cache miss, refreshing")
-		fingerprint.RefreshPostureMemory()
-		snapshot, ok = fingerprint.CachedDevicePosture()
+	// The steps above can take seconds, and the user may have signed out
+	// meanwhile; their sign-out already stopped their tunnels, so a tunnel
+	// started now would stay up with their credentials.
+	if !s.callerSignedIn() {
+		logger.Warn("IPC server: refusing StartTunnel from session %d: its user is no longer signed in", s.session)
+		return errCallerSignedOut
 	}
 	if ok {
 		snapshot = postureForClient(snapshot, s.clientUserKey)
@@ -391,47 +431,132 @@ func (s *ManagerService) StartTunnel(config tunnel.Config) error {
 // with the ones the app computes (tunnel.Manager.buildConfig and
 // config.EffectiveSettings) when the machine config sets
 // userSettingsDisabled, and keeps the MTU within what a tunnel can use.
-func enforceMachineTunnelSettings(cfg *tunnel.Config) {
+// While settings are locked the tunnel starts only with the server's
+// settings in hand: a client that could make the fetch fail (a bad token,
+// an address the request can't use) would otherwise connect with neither
+// the server's DNS, match domains nor locked exit node.
+func enforceMachineTunnelSettings(cfg *tunnel.Config) error {
 	if sys := config.LoadSystemConfig(); sys.UserSettingsDisabled != nil && *sys.UserSettingsDisabled {
-		server := fetchServerSettingsWithin(cfg, sys, serverSettingsTimeout)
-		applyLockedTunnelSettings(cfg, &sys.Config, server)
+		if err := validateLockedEndpoint(cfg.Endpoint); err != nil {
+			logger.Warn("IPC server: refusing the server address %s while settings are locked", logSafe(cfg.Endpoint))
+			return err
+		}
+		server, err := fetchServerSettingsWithin(cfg, sys, serverSettingsTimeout)
+		if err != nil {
+			return err
+		}
+		applyLockedTunnelSettings(cfg, &sys.Config, server.settings)
+		applyLockedExitNode(cfg, server)
 	}
 	cfg.MTU = clampMTU(cfg.MTU)
+	return nil
+}
+
+// errLockedEndpoint is returned to StartTunnel, while settings are locked,
+// for a server address the manager won't ask for the server's settings.
+var errLockedEndpoint = errors.New("your administrator manages this computer's connection settings, and the account's server address can't be used to fetch them; sign in again with the server's address, such as https://connect.example.com")
+
+// errLockedSettingsUnavailable is returned to StartTunnel, while settings
+// are locked, when the server's settings can't be fetched.
+var errLockedSettingsUnavailable = errors.New("your administrator manages this computer's connection settings, and the server's settings could not be fetched; check your connection and sign in again if this keeps happening")
+
+// errPostureUnavailable is returned to StartTunnel when no device posture
+// has been gathered yet and gathering one takes longer than
+// postureUncachedWait. The refresh goes on, so a retry soon succeeds.
+var errPostureUnavailable = errors.New("this computer's security check is still running; try connecting again in a minute")
+
+// errCallerSignedOut is returned to a StartTunnel whose user signed out
+// while it was on its way.
+var errCallerSignedOut = errors.New("you are no longer signed in to this computer")
+
+// validateLockedEndpoint accepts only a plain server address,
+// scheme://host[:port] with an optional trailing slash, as the app saves
+// it: the request for the server's settings must go to the same server the
+// tunnel connects to, so a path, query, fragment or user info that the
+// request and olm could read differently is refused.
+func validateLockedEndpoint(endpoint string) error {
+	if endpoint == "" || strings.ContainsFunc(endpoint, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r) || r > unicode.MaxASCII
+	}) || strings.ContainsAny(endpoint, `#?@\`) {
+		return errLockedEndpoint
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Opaque != "" || u.User != nil ||
+		u.Host == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return errLockedEndpoint
+	}
+	if err := api.ValidateServerURL(endpoint); err != nil {
+		return errLockedEndpoint
+	}
+	return nil
+}
+
+// logSafe quotes a value a client sent for the log, so line breaks and
+// other control characters in it can't forge log lines, and shortens it.
+func logSafe(s string) string {
+	const max = 200
+	if len(s) > max {
+		s = s[:max] + "..."
+	}
+	return strconv.QuoteToASCII(s)
 }
 
 // serverSettingsTimeout is how long StartTunnel waits for the server's
-// client settings. The UI waits on StartTunnel with every other IPC call
-// held, so a slow server can't hold it for the API client's 30 seconds.
-var serverSettingsTimeout = 5 * time.Second
+// client settings (the device posture is gathered meanwhile). The UI waits
+// on StartTunnel with every other IPC call held, so a slow server can't
+// hold it for the API client's 30 seconds, but a slow link still gets the
+// settings: without them a locked tunnel is refused.
+var serverSettingsTimeout = 15 * time.Second
 
-// fetchServerSettingsWithin is fetchServerSettings, giving up after timeout:
-// then no server settings are used, so the machine's values hold. A request
-// still running then ends on its own, at the API client's timeout.
-func fetchServerSettingsWithin(cfg *tunnel.Config, sys *config.SystemConfig, timeout time.Duration) *config.ClientSettings {
+// lockedServerSettings is what the server manages for a locked user's
+// tunnel: its client settings (nil when it manages none) and, when it locks
+// the exit node, that node's resource and site IDs (0 and nil when the
+// locked node can't be used: disabled, without sites or deleted).
+type lockedServerSettings struct {
+	settings           *config.ClientSettings
+	exitNodeResourceID int
+	exitNodeSiteIDs    []int
+}
+
+// fetchServerSettingsWithin is fetchServerSettings, giving up after
+// timeout, when the tunnel is refused. A request still running then ends on
+// its own, at the API client's timeout.
+func fetchServerSettingsWithin(cfg *tunnel.Config, sys *config.SystemConfig, timeout time.Duration) (*lockedServerSettings, error) {
 	// The fetch gets its own copy: StartTunnel goes on changing cfg if the
 	// fetch outlasts the timeout.
 	fetchCfg := *cfg
-	done := make(chan *config.ClientSettings, 1)
-	go func() { done <- fetchServerSettings(&fetchCfg, sys) }()
+	fetchCfg.GatewaySiteIds = slices.Clone(cfg.GatewaySiteIds)
+	type result struct {
+		settings *lockedServerSettings
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		settings, err := fetchServerSettings(&fetchCfg, sys)
+		done <- result{settings, err}
+	}()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case settings := <-done:
-		return settings
+	case r := <-done:
+		if r.err == nil && r.settings == nil {
+			r.settings = &lockedServerSettings{}
+		}
+		return r.settings, r.err
 	case <-timer.C:
-		logger.Warn("IPC server: the server's client settings took over %s; using the machine's", timeout)
-		return nil
+		logger.Warn("IPC server: the server's client settings took over %s; refusing the tunnel while settings are locked", timeout)
+		return nil, errLockedSettingsUnavailable
 	}
 }
 
 // fetchServerSettings asks the tunnel's server for the settings it manages
-// for the user, as the app does before it connects. The client's own copy
-// can't be trusted: a client could pass any value off as the server's. When
-// the server can't be asked, none are used, so the machine's values hold.
-// Replaced in tests.
-var fetchServerSettings = func(cfg *tunnel.Config, sys *config.SystemConfig) *config.ClientSettings {
+// for the user, as the app does before it connects, and the sites of the
+// exit node it locks. The client's own copy can't be trusted: a client could
+// pass any value off as the server's. Replaced in tests.
+var fetchServerSettings = func(cfg *tunnel.Config, sys *config.SystemConfig) (*lockedServerSettings, error) {
 	if cfg.Endpoint == "" || cfg.OrgID == "" || cfg.UserToken == "" {
-		return nil
+		logger.Warn("IPC server: StartTunnel without a server session while settings are locked")
+		return nil, errLockedSettingsUnavailable
 	}
 	client := api.NewAPIClient(cfg.Endpoint, cfg.UserToken)
 	if sys.SessionCookieName != nil {
@@ -439,10 +564,51 @@ var fetchServerSettings = func(cfg *tunnel.Config, sys *config.SystemConfig) *co
 	}
 	settings, err := client.GetMyClientSettings(cfg.OrgID)
 	if err != nil {
-		logger.Warn("IPC server: could not fetch the server's client settings; using the machine's: %v", err)
-		return nil
+		logger.Warn("IPC server: could not fetch the client settings from %s: %s", logSafe(cfg.Endpoint), logSafe(err.Error()))
+		return nil, errLockedSettingsUnavailable
 	}
-	return settings
+	locked := &lockedServerSettings{settings: settings}
+	id := settings.LockedExitNode()
+	if id == 0 {
+		return locked, nil
+	}
+	gateways, err := client.ListGatewayResources(cfg.OrgID)
+	if err != nil {
+		var apiErr *api.APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden {
+			// The user may not list exit nodes: the app connects without one
+			// then, and so does this.
+			logger.Warn("IPC server: the server locks exit node %d, but the user may not look it up; connecting without it", id)
+			return locked, nil
+		}
+		logger.Warn("IPC server: could not look up the locked exit node %d: %s", id, logSafe(err.Error()))
+		return nil, errLockedSettingsUnavailable
+	}
+	for _, g := range gateways {
+		if g.SiteResourceID != id {
+			continue
+		}
+		if g.Enabled && len(g.SiteIDs) > 0 {
+			locked.exitNodeResourceID, locked.exitNodeSiteIDs = id, slices.Clone(g.SiteIDs)
+			return locked, nil
+		}
+		break
+	}
+	// As the app does (resolveSavedExitNode): a node that can't be used is
+	// skipped.
+	logger.Warn("IPC server: the locked exit node %d is disabled, has no sites or no longer exists; connecting without it", id)
+	return locked, nil
+}
+
+// applyLockedExitNode replaces the client's exit node with the one the
+// server locks, if it locks one. Otherwise the user's own choice stays: it
+// is part of what a locked user may still set.
+func applyLockedExitNode(cfg *tunnel.Config, server *lockedServerSettings) {
+	if server == nil || server.settings.LockedExitNode() == 0 {
+		return
+	}
+	cfg.GatewaySiteResourceId = server.exitNodeResourceID
+	cfg.GatewaySiteIds = slices.Clone(server.exitNodeSiteIDs)
 }
 
 // applyLockedTunnelSettings sets cfg's settings to what
@@ -565,6 +731,143 @@ func clampMTU(mtu int) int {
 		return config.MaxMTU
 	}
 	return mtu
+}
+
+// callerSignedIn reports whether the client's user is still signed in to
+// the client's session (on Linux the session is the UID, see
+// userKeySessions). When the sessions can't be listed the caller counts as
+// signed in, as tunnel owners do.
+func (s *ManagerService) callerSignedIn() bool {
+	if s.clientUserKey == "" {
+		return false
+	}
+	sessions, ok := userKeySessions(s.clientUserKey, noSession)
+	return !ok || slices.Contains(sessions, s.session)
+}
+
+// postureCachedWait is how long StartTunnel waits for the device posture
+// to be gathered again before it uses the last one (the refresh goes on
+// and updates the cache for the next connect).
+var postureCachedWait = 1500 * time.Millisecond
+
+// postureUncachedWait is how long StartTunnel waits for a device posture
+// when none has been gathered yet, before it refuses the tunnel with
+// errPostureUnavailable.
+var postureUncachedWait = 10 * time.Second
+
+// postureFreshFor is how long a gathered posture is used as is: a
+// reconnect right after a connect (an org switch, Always-On) doesn't
+// gather it again.
+const postureFreshFor = 30 * time.Second
+
+var (
+	postureRefreshLock sync.Mutex
+	// postureRefreshDone is closed when the running refresh finishes; nil
+	// while none runs.
+	postureRefreshDone chan struct{}
+	// postureRefreshedAt is when the last refresh finished.
+	postureRefreshedAt time.Time
+)
+
+// startPostureRefresh starts gathering the device posture into the cache,
+// or joins the refresh already running, so concurrent callers (every
+// StartTunnel, GetDevicePosture, the 3-hourly refresh) share one. The
+// returned channel is closed when it is done.
+func startPostureRefresh() <-chan struct{} {
+	postureRefreshLock.Lock()
+	defer postureRefreshLock.Unlock()
+	if postureRefreshDone != nil {
+		return postureRefreshDone
+	}
+	done := make(chan struct{})
+	postureRefreshDone = done
+	go func() {
+		defer func() {
+			postureRefreshLock.Lock()
+			postureRefreshDone = nil
+			postureRefreshedAt = time.Now()
+			postureRefreshLock.Unlock()
+			close(done)
+		}()
+		refreshPostureMemory()
+	}()
+	return done
+}
+
+// refreshPostureMemory gathers the device posture. Replaced in tests.
+var refreshPostureMemory = fingerprint.RefreshPostureMemory
+
+// cachedDevicePosture returns the last gathered posture. Replaced in tests.
+var cachedDevicePosture = fingerprint.CachedDevicePosture
+
+// refreshPosture refreshes the posture cache and waits for it.
+func refreshPosture() { <-startPostureRefresh() }
+
+// postureFresh reports whether the last refresh finished within
+// postureFreshFor.
+func postureFresh() bool {
+	postureRefreshLock.Lock()
+	defer postureRefreshLock.Unlock()
+	return !postureRefreshedAt.IsZero() && time.Since(postureRefreshedAt) < postureFreshFor
+}
+
+// refreshStalePosture starts gathering the device posture in the
+// background unless the last one is fresh, so a connect soon after (a UI
+// just attached) finds a current one.
+func refreshStalePosture() {
+	if !postureFresh() {
+		startPostureRefresh()
+	}
+}
+
+// currentDevicePosture gathers the device posture again and returns the
+// cached snapshot: the new one, or, when gathering takes longer than
+// cachedWait, the last one (the refresh goes on and updates the cache).
+// With nothing cached yet it waits up to uncachedWait for the refresh, as
+// there is nothing else to send, and reports false after that. A posture
+// gathered in the last postureFreshFor is used as is.
+func currentDevicePosture(cachedWait, uncachedWait time.Duration) (fingerprint.DevicePostureSnapshot, bool) {
+	if postureFresh() {
+		if snapshot, ok := cachedDevicePosture(); ok {
+			return snapshot, true
+		}
+	}
+	done := startPostureRefresh()
+	wait := uncachedWait
+	if _, ok := cachedDevicePosture(); ok {
+		wait = cachedWait
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		if snapshot, ok := cachedDevicePosture(); ok {
+			logger.Info("IPC server: gathering the device posture took over %s; using the last one", wait)
+			return snapshot, true
+		}
+		logger.Warn("IPC server: no device posture gathered after %s", wait)
+		return fingerprint.DevicePostureSnapshot{}, false
+	}
+	return cachedDevicePosture()
+}
+
+// startPostureRefresher gathers the device posture now and every 3 hours.
+// The manager calls it when it starts (adoptRunningTunnel on Windows,
+// startKeepAlive on Linux), so the first StartTunnel finds a posture cached
+// instead of waiting for one (over a minute on Windows); IPCServerListen
+// calls it too, for a manager started some other way.
+func startPostureRefresher() {
+	postureRefresherOnce.Do(func() {
+		go func() {
+			refreshPosture()
+			ticker := time.NewTicker(3 * time.Hour)
+			defer ticker.Stop()
+			for range ticker.C {
+				refreshPosture()
+			}
+		}()
+	})
 }
 
 func (s *ManagerService) StopTunnel() error {
@@ -739,7 +1042,7 @@ func (s *ManagerService) GetDevicePosture() (fingerprint.DevicePostureSnapshot, 
 	snapshot, ok := fingerprint.CachedDevicePosture()
 	if !ok {
 		logger.Debug("IPC server: GetDevicePosture() cache miss, refreshing")
-		fingerprint.RefreshPostureMemory()
+		refreshPosture()
 		snapshot, ok = fingerprint.CachedDevicePosture()
 	}
 	if !ok {
@@ -920,16 +1223,10 @@ func (s *ManagerService) ServeConn(reader io.Reader, writer io.Writer) {
 // is the UI's Windows session ID, or its UID on Linux. The returned channel
 // is closed once the UI disconnects.
 func IPCServerListen(reader, writer, events *os.File, elevatedToken userToken, clientUserKey string, session uint32) <-chan struct{} {
-	postureRefresherOnce.Do(func() {
-		go func() {
-			fingerprint.RefreshPostureMemory()
-			ticker := time.NewTicker(3 * time.Hour)
-			defer ticker.Stop()
-			for range ticker.C {
-				fingerprint.RefreshPostureMemory()
-			}
-		}()
-	})
+	startPostureRefresher()
+	// A UI that attaches is likely to connect soon: have a current posture
+	// ready so StartTunnel needn't wait for one.
+	refreshStalePosture()
 
 	service := &ManagerService{
 		events:        events,

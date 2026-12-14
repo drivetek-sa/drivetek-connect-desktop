@@ -105,7 +105,7 @@ func TestCloseDuringStart(t *testing.T) {
 			default:
 			}
 			o.lifecycleMu.Lock()
-			running := o.tunnelRunning
+			running := o.tunnelRunning.Load()
 			o.lifecycleMu.Unlock()
 			if running {
 				if err := o.StopTunnel(); err != nil {
@@ -119,7 +119,7 @@ func TestCloseDuringStart(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 		}
-		if o.tunnelRunning {
+		if o.tunnelRunning.Load() {
 			t.Fatal("tunnel still running")
 		}
 	}

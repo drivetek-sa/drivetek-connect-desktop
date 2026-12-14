@@ -3,15 +3,13 @@ package dns
 import (
 	"bufio"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"slices"
 	"strings"
 )
 
 const (
-	fnvOffset64 = 14695981039346656037
-	fnvPrime64  = 1099511628211
-
 	// maxBlocklistLine bounds a single line when loading, so a malformed
 	// payload can't make the scanner buffer grow without limit.
 	maxBlocklistLine = 4096
@@ -32,12 +30,18 @@ var ErrTooManyEntries = fmt.Errorf("blocklist has more than %d entries", MaxBloc
 // it, or any parent domain of it, is in the set, so "example.com" also blocks
 // "www.example.com".
 //
-// Entries are stored as sorted 64-bit FNV-1a hashes of the lowercase name
-// rather than as strings. That costs 8 bytes per domain (about 4 MB for 500k
+// Entries are stored as sorted 64-bit hashes of the lowercase name rather
+// than as strings. That costs 8 bytes per domain (about 4 MB for 500k
 // domains), which matters in memory-constrained hosts such as the iOS network
 // extension, and lookups need no allocation. A hash collision would block one
-// unrelated name; with a 64-bit hash and a list this size that is not a
+// unrelated name; with a 64-bit keyed hash and a list this size that is not a
 // practical concern.
+//
+// Drivetek: the hash is keyed (hashSeed). Upstream used unkeyed FNV-1a, so
+// whoever writes a list could craft an entry that collides with a domain of
+// its choosing: blocking it while the list shows something else, sending it
+// to the block page (with a certificate from the local CA), or lifting its
+// block through the allow list.
 type Blocklist struct {
 	hashes []uint64
 }
@@ -138,16 +142,27 @@ func hashEntry(entry string) (uint64, bool) {
 	return hashLower(entry), true
 }
 
-// hashLower returns the FNV-1a 64-bit hash of s with ASCII letters lowercased.
+// hashSeed keys hashLower with a random value per process (Drivetek), so
+// collisions can't be computed ahead. Blocklists are rebuilt from their
+// domain names in each process and never stored as hashes, so a new seed
+// per run changes nothing else.
+var hashSeed = maphash.MakeSeed()
+
+// hashLower returns the keyed 64-bit hash (hash/maphash, seeded with
+// hashSeed) of s with ASCII letters lowercased.
 func hashLower(s string) uint64 {
-	h := uint64(fnvOffset64)
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
+	var h maphash.Hash
+	h.SetSeed(hashSeed)
+	var buf [64]byte
+	for len(s) > 0 {
+		n := copy(buf[:], s)
+		for i := range n {
+			if c := buf[i]; c >= 'A' && c <= 'Z' {
+				buf[i] = c + 'a' - 'A'
+			}
 		}
-		h ^= uint64(c)
-		h *= fnvPrime64
+		h.Write(buf[:n])
+		s = s[n:]
 	}
-	return h
+	return h.Sum64()
 }

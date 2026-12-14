@@ -32,26 +32,25 @@ func (o *Olm) handleConnect(msg websocket.WSMessage) {
 	logger.Debug("Received message: %s", msg.Data)
 
 	// Check if tunnel is still running
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring connect message")
 		return
 	}
 
 	var wgData WgData
 
-	if o.registered {
+	if o.registered.Load() {
 		logger.Info("Already connected. Ignoring new connection request.")
 		return
 	}
 
+	o.registerMu.Lock()
 	if o.stopRegister != nil {
 		o.stopRegister()
 		o.stopRegister = nil
 	}
-
-	if o.updateRegister != nil {
-		o.updateRegister = nil
-	}
+	o.updateRegister = nil
+	o.registerMu.Unlock()
 
 	if o.stopPingRequest != nil {
 		o.stopPingRequest()
@@ -68,6 +67,11 @@ func (o *Olm) handleConnect(msg websocket.WSMessage) {
 	err := json.Unmarshal(msg.Data, &wgData)
 	if err != nil {
 		logger.Info("Error unmarshaling target data: %v", err)
+		return
+	}
+	// Drivetek: see maxSiteEntriesPerMessage.
+	if err := checkSiteEntries("olm/wg/connect", siteEntries(wgData.Sites)); err != nil {
+		o.rejectFullSet("olm/wg/connect", err)
 		return
 	}
 
@@ -338,7 +342,7 @@ func (o *Olm) handleConnect(msg websocket.WSMessage) {
 	o.apiServer.SetRegistered(true)
 	o.apiServer.SetRestarting(false)
 
-	o.registered = true
+	o.registered.Store(true)
 
 	if len(o.tunnelConfig.GatewaySiteIds) > 0 {
 		o.applyPendingGatewayConfig(o.tunnelConfig.GatewaySiteResourceId, o.tunnelConfig.GatewaySiteIds)
@@ -359,7 +363,7 @@ func (o *Olm) handleOlmError(msg websocket.WSMessage) {
 	logger.Debug("Received olm error message: %s", msg.Data)
 
 	// Check if tunnel is still running
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring olm error message")
 		return
 	}
@@ -391,7 +395,7 @@ func (o *Olm) handleTerminate(ws *websocket.Client, msg websocket.WSMessage) {
 
 	// Check if tunnel is still running
 	// Drivetek: and still this one (see closeFor).
-	if !o.tunnelRunning || !o.isCurrentClient(ws) {
+	if !o.tunnelRunning.Load() || !o.isCurrentClient(ws) {
 		logger.Debug("Tunnel stopped, ignoring terminate message")
 		return
 	}
@@ -444,7 +448,7 @@ func (o *Olm) handleTerminate(ws *websocket.Client, msg websocket.WSMessage) {
 func (o *Olm) handleRestart(ws *websocket.Client, msg websocket.WSMessage) {
 	logger.Info("Received restart message")
 
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring restart message")
 		return
 	}
@@ -474,7 +478,7 @@ func (o *Olm) handleRestart(ws *websocket.Client, msg websocket.WSMessage) {
 	// in between. Upstream's unchecked StartTunnel undid them.
 	go func() {
 		o.lifecycleMu.Lock()
-		if !o.tunnelRunning || o.websocket != ws {
+		if !o.tunnelRunning.Load() || o.websocket != ws {
 			o.lifecycleMu.Unlock()
 			logger.Info("Tunnel stopped or replaced before the restart; not restarting it")
 			return

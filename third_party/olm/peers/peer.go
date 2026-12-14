@@ -2,6 +2,8 @@ package peers
 
 import (
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 
 	"github.com/fosrl/newt/logger"
@@ -14,36 +16,30 @@ import (
 // If siteConfig.ActiveLocalEndpoint is set, it takes priority over both the relay and the
 // public endpoint since it's a directly-reachable address on the site host's local network.
 func ConfigurePeer(dev *device.Device, siteConfig SiteConfig, privateKey wgtypes.Key, relay bool, persistentKeepalive int, publicDNS []string) error {
+	return configurePeerResolved(dev, siteConfig, privateKey, relay, persistentKeepalive, publicDNS, "")
+}
+
+// configurePeerResolved is ConfigurePeer with the site's public or relay
+// endpoint already resolved (Drivetek, see ResolveSiteEndpoint); an empty
+// resolved resolves it here.
+func configurePeerResolved(dev *device.Device, siteConfig SiteConfig, privateKey wgtypes.Key, relay bool, persistentKeepalive int, publicDNS []string, resolved string) error {
 	var siteHost string
 	if siteConfig.ActiveLocalEndpoint != "" {
 		// Local endpoints are already literal ip:port pairs on the local network, no DNS resolution needed.
 		siteHost = siteConfig.ActiveLocalEndpoint
+	} else if resolved != "" {
+		siteHost = resolved
 	} else {
-		var endpoint string
-		if relay && siteConfig.RelayEndpoint != "" {
-			endpoint = formatEndpoint(siteConfig.RelayEndpoint)
-		} else {
-			endpoint = formatEndpoint(siteConfig.Endpoint)
-		}
 		var err error
-		siteHost, err = util.ResolveDomainUpstream(endpoint, publicDNS)
+		siteHost, err = ResolveSiteEndpoint(siteConfig, relay, publicDNS)
 		if err != nil {
-			return fmt.Errorf("failed to resolve endpoint for site %d: %v", siteConfig.SiteId, err)
+			return err
 		}
 	}
-
-	// Split off the CIDR of the server IP which is just a string and add /32 for the allowed IP
-	allowedIp := strings.Split(siteConfig.ServerIP, "/")
-	if len(allowedIp) > 1 {
-		allowedIp[1] = "32"
-	} else {
-		allowedIp = append(allowedIp, "32")
-	}
-	allowedIpStr := strings.Join(allowedIp, "/")
 
 	// Collect all allowed IPs in a slice
 	var allowedIPs []string
-	allowedIPs = append(allowedIPs, allowedIpStr)
+	allowedIPs = append(allowedIPs, serverAllowedIP(siteConfig.ServerIP))
 
 	// Use AllowedIps if available, otherwise fall back to RemoteSubnets for backwards compatibility
 	subnetsToAdd := siteConfig.AllowedIps
@@ -101,6 +97,79 @@ func ConfigurePeer(dev *device.Device, siteConfig SiteConfig, privateKey wgtypes
 	}
 
 	return nil
+}
+
+// ResolveSiteEndpoint resolves the endpoint ConfigurePeer points a site at
+// when it has no active local endpoint: its relay while relayed, otherwise
+// its public endpoint, as a checked ip:port (Drivetek). AddPeer and
+// UpdatePeer call it before claiming anything or removing the old peer, so
+// a DNS failure or bad endpoint refuses the site with nothing to undo.
+func ResolveSiteEndpoint(siteConfig SiteConfig, relay bool, publicDNS []string) (string, error) {
+	var endpoint string
+	if relay && siteConfig.RelayEndpoint != "" {
+		endpoint = relayEndpoint(siteConfig)
+	} else {
+		endpoint = formatEndpoint(siteConfig.Endpoint)
+	}
+	siteHost, err := util.ResolveDomainUpstream(endpoint, publicDNS)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve endpoint for site %d: %v", siteConfig.SiteId, err)
+	}
+	if err := CheckUAPIValue(siteHost); err != nil {
+		return "", fmt.Errorf("site %d endpoint: %w", siteConfig.SiteId, err)
+	}
+	if err := CheckEndpoint(siteHost); err != nil {
+		return "", fmt.Errorf("site %d endpoint: %w", siteConfig.SiteId, err)
+	}
+	return siteHost, nil
+}
+
+// relayEndpoint is the relay host:port of a relayed site. Drivetek: with the
+// port RelayPeer recorded (RelayPort); upstream rebuilt it with
+// formatEndpoint, which appends the WireGuard port 51820, so a relayed site
+// that was reconfigured (an update, a promotion) lost its relay.
+func relayEndpoint(siteConfig SiteConfig) string {
+	if siteConfig.RelayPort == 0 {
+		return formatEndpoint(siteConfig.RelayEndpoint)
+	}
+	return net.JoinHostPort(relayHost(siteConfig.RelayEndpoint), strconv.Itoa(int(siteConfig.RelayPort)))
+}
+
+// carryRelay keeps the relay RelayPeer pointed old at in an update of the
+// same site (Drivetek): RelayPort isn't on the wire, so an update has none
+// and a relayed site fell back to formatEndpoint's port. The port is kept
+// while the update names the same relay host or none (then the old relay
+// host is kept too); a different host starts without one.
+func carryRelay(update *SiteConfig, old SiteConfig) {
+	if update.RelayPort != 0 || old.RelayPort == 0 {
+		return
+	}
+	if update.RelayEndpoint == "" {
+		update.RelayEndpoint = old.RelayEndpoint
+	}
+	if relayHost(update.RelayEndpoint) == relayHost(old.RelayEndpoint) {
+		update.RelayPort = old.RelayPort
+	}
+}
+
+// relayHost is a relay endpoint's host, without a port or brackets.
+func relayHost(endpoint string) string {
+	if h, _, err := net.SplitHostPort(endpoint); err == nil {
+		endpoint = h
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(endpoint, "["), "]")
+}
+
+// serverAllowedIP is the site's server IP as a /32 allowed IP.
+func serverAllowedIP(serverIP string) string {
+	// Split off the CIDR of the server IP which is just a string and add /32 for the allowed IP
+	allowedIp := strings.Split(serverIP, "/")
+	if len(allowedIp) > 1 {
+		allowedIp[1] = "32"
+	} else {
+		allowedIp = append(allowedIp, "32")
+	}
+	return strings.Join(allowedIp, "/")
 }
 
 // RemovePeer removes a peer from the WireGuard device

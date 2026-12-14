@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -21,8 +22,19 @@ func UserDataDir() string {
 // GetProgramDataDir returns the base ProgramData directory for the application
 // The installer should create this directory and place application files here
 func GetProgramDataDir() string {
-	return filepath.Join(os.Getenv("PROGRAMDATA"), AppID)
+	return filepath.Join(programDataDir(), AppID)
 }
+
+// programDataDir is the ProgramData folder as Windows knows it
+// (FOLDERID_ProgramData), not PROGRAMDATA from the environment, which a
+// user's registry (HKCU\Environment) can set for their own processes. The
+// environment is used only if the known folder can't be read.
+var programDataDir = sync.OnceValue(func() string {
+	if dir, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, windows.KF_FLAG_DEFAULT); err == nil && dir != "" {
+		return dir
+	}
+	return os.Getenv("PROGRAMDATA")
+})
 
 // GetLogDir returns the directory path for log files
 func GetLogDir() string {

@@ -57,6 +57,10 @@ type Manager struct {
 	gatewayResolver func(orgID string) (siteResourceID int, siteIDs []int)
 	// serverSettingsFetcher fetches the settings the org's server manages.
 	serverSettingsFetcher func(orgID string) *config.ClientSettings
+	// The account and session the running tunnel was started (or adopted)
+	// with, so an olm error that the session expired expires only that
+	// session, not one the user has switched to since.
+	sessionUserID, sessionBaseURL, sessionToken string
 	// Status polling fields
 	pollCtx       context.Context
 	pollCancel    context.CancelFunc
@@ -413,6 +417,7 @@ func (tm *Manager) Connect() error {
 		)
 	}
 
+	tm.recordSession()
 	logger.Info("Connecting tunnel with config: Name=%s, Endpoint=%s", config.Name, config.Endpoint)
 	if tm.ipcClient == nil {
 		tm.stopAfterConnectFailure()
@@ -437,6 +442,17 @@ func (tm *Manager) Connect() error {
 	tm.StartStatusPolling()
 
 	return nil
+}
+
+// recordSession notes the current account and session as the tunnel's.
+func (tm *Manager) recordSession() {
+	if tm.authManager == nil {
+		return
+	}
+	userID, baseURL, token := tm.authManager.CurrentSession()
+	tm.mu.Lock()
+	tm.sessionUserID, tm.sessionBaseURL, tm.sessionToken = userID, baseURL, token
+	tm.mu.Unlock()
 }
 
 // AdoptRunningTunnel picks up a tunnel that is already running when the UI
@@ -467,6 +483,7 @@ func (tm *Manager) AdoptRunningTunnel(orgID string) bool {
 		state = StateRegistered
 	}
 	logger.Info("Adopting tunnel that is already running (state %s)", state)
+	tm.recordSession()
 	SetState(state)
 	tm.setLocalState(state)
 	tm.StartStatusPolling()
@@ -618,11 +635,6 @@ type OLMExitNodeStatus struct {
 	Endpoint  string        `json:"endpoint,omitempty"`
 }
 
-// SwitchOrgRequest represents the request body for switching organizations
-type SwitchOrgRequest struct {
-	OrgID string `json:"org_id"`
-}
-
 // SelectGatewayRequest represents the request body for selecting an exit node
 type SelectGatewayRequest struct {
 	SiteResourceID int   `json:"siteResourceId"`
@@ -683,58 +695,50 @@ func (tm *Manager) GetOLMStatus() (*OLMStatusResponse, error) {
 	return &statusResp, nil
 }
 
-// SwitchOLMOrg switches the organization in OLM via the named pipe API
-func (tm *Manager) SwitchOLMOrg(orgID string) error {
-	tm.mu.RLock()
-	currentState := tm.currentState
-	tm.mu.RUnlock()
+// orgSwitchStopTimeout bounds how long ReconnectForOrgSwitch waits for the
+// manager to report the old organization's tunnel stopped.
+var orgSwitchStopTimeout = 35 * time.Second
 
-	// Only allow switching org if tunnel is running
-	if currentState != StateRunning {
-		logger.Info("Tunnel is not running, cannot switch organization")
-		return fmt.Errorf("tunnel is not running")
+// ReconnectForOrgSwitch moves an active tunnel (connected or still
+// connecting) to the organization now selected: it stops the tunnel and
+// connects again, so the manager starts it with that organization's
+// settings (with locked settings, the ones the manager fetches itself for
+// it). Asking olm to switch organizations in place would keep the old
+// organization's settings, and olm refuses it in restricted mode. Like an
+// account switch, the stop is neither a user's nor an error, so Always-On
+// is left as it is and doesn't reconnect on its own. A stopped tunnel stays
+// stopped; one that is stopping is left to stop.
+func (tm *Manager) ReconnectForOrgSwitch() error {
+	switch tm.State() {
+	case StateStopped, StateStopping:
+		return nil
 	}
-
-	if orgID == "" {
-		return fmt.Errorf("orgID cannot be empty")
+	logger.Info("Reconnecting the tunnel for the newly selected organization")
+	if err := tm.StopForAccountSwitch(); err != nil {
+		return formatConnectionError(
+			"Organization Switch Failed",
+			fmt.Sprintf("Failed to stop the tunnel for the previous organization: %v", err),
+			err,
+		)
 	}
-
-	logger.Info("Switching tunnel organization to: %s", orgID)
-
-	client, err := createOLMHTTPClient()
-	if err != nil {
-		return fmt.Errorf("failed to create OLM HTTP client: %w", err)
+	if !tm.waitForStopped(orgSwitchStopTimeout) {
+		logger.Warn("The manager did not report the tunnel stopped within %s; connecting anyway", orgSwitchStopTimeout)
+		tm.setLocalState(StateStopped)
 	}
+	return tm.Connect()
+}
 
-	// Create request body
-	reqBody := SwitchOrgRequest{
-		OrgID: orgID,
+// waitForStopped waits until the manager's state notifications show the
+// tunnel stopped, up to timeout, and reports whether they did.
+func (tm *Manager) waitForStopped(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for tm.State() != StateStopped {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	jsonData, err := json.Marshal(reqBody)
-	if err != nil {
-		return fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	// Make POST request to /switch-org endpoint
-	req, err := http.NewRequest("POST", "http://localhost/switch-org", bytes.NewBuffer(jsonData))
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to connect to OLM: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("OLM API returned status %d: %s", resp.StatusCode, string(body))
-	}
-
-	logger.Info("Successfully switched OLM organization to: %s", orgID)
-	return nil
+	return true
 }
 
 // postOLM sends a POST to an OLM API endpoint over the named pipe and returns
@@ -877,7 +881,10 @@ func (tm *Manager) StartStatusPolling() {
 					if currentState != StateRunning {
 						logger.Error("OLM status indicates error during registration: code=%s, message=%s", status.Error.Code, status.Error.Message)
 						if _, isSessionExpired := sessionExpiredErrorCodes[status.Error.Code]; isSessionExpired {
-							tm.authManager.MarkSessionExpired()
+							tm.mu.RLock()
+							userID, baseURL, token := tm.sessionUserID, tm.sessionBaseURL, tm.sessionToken
+							tm.mu.RUnlock()
+							tm.authManager.MarkSessionExpiredForAccount(userID, baseURL, token)
 						}
 						// Stop the tunnel immediately
 						if err := tm.disconnect(StopReasonError); err != nil {

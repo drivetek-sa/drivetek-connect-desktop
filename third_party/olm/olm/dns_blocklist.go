@@ -34,7 +34,7 @@ import (
 // is blocked. They and their subdomains are never blocked. Absent when there
 // are none.
 func (o *Olm) handleDNSBlocklist(msg websocket.WSMessage) {
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel is no longer running, ignoring DNS blocklist")
 		return
 	}

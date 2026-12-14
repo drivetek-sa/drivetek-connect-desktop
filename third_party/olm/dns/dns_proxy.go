@@ -107,6 +107,10 @@ type DNSProxy struct {
 	// forward_guard_linux.go), so Stop removes it.
 	forwardGuard bool
 
+	// inflight bounds the UDP queries and TCP connections served at once
+	// (Drivetek, see maxInflight).
+	inflight chan struct{}
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -144,8 +148,9 @@ func NewDNSProxy(middleDevice *device.MiddleDevice, mtu int, utilitySubnet strin
 		tunnelDNS:         tunnelDns,
 		recordStore:       NewDNSRecordStore(),
 		tunnelActivePorts: make(map[uint16]bool),
-		matchDomains:      matchDomains,
+		matchDomains:      ValidMatchDomains(matchDomains), // Drivetek: see CheckPattern
 		localDNS:          localDNS,
+		inflight:          make(chan struct{}, maxInflight),
 		ctx:               ctx,
 		cancel:            cancel,
 	}
@@ -500,13 +505,39 @@ func (p *DNSProxy) runDNSListener() {
 			continue
 		}
 
+		// Drivetek: drop the query when maxInflight are already being
+		// answered; the client retries. Upstream started a goroutine per
+		// query without limit, each able to wait seconds on an upstream.
+		if !p.acquireInflight() {
+			continue
+		}
 		query := make([]byte, n)
 		copy(query, buf[:n])
 
 		// Handle query in background
-		go p.handleDNSQuery(udpConn, query, remoteAddr)
+		go func() {
+			defer p.releaseInflight()
+			p.handleDNSQuery(udpConn, query, remoteAddr)
+		}()
 	}
 }
+
+// maxInflight is how many UDP queries and TCP connections the proxy serves
+// at once (Drivetek). Past it, UDP queries are dropped and TCP connections
+// closed. Only this host reaches the proxy (see fromThisHost), and 256 is
+// far above what a desktop's resolver keeps outstanding.
+const maxInflight = 256
+
+func (p *DNSProxy) acquireInflight() bool {
+	select {
+	case p.inflight <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *DNSProxy) releaseInflight() { <-p.inflight }
 
 // tcpIdleTimeout is how long a DNS over TCP connection may stay open
 // without a query, and how long writing an answer may take.
@@ -534,8 +565,16 @@ func (p *DNSProxy) runTCPDNSListener() {
 			}
 			return
 		}
+		// Drivetek: see maxInflight.
+		if !p.acquireInflight() {
+			conn.Close()
+			continue
+		}
 		p.wg.Add(1)
-		go p.serveDNSOverTCP(conn)
+		go func() {
+			defer p.releaseInflight()
+			p.serveDNSOverTCP(conn)
+		}()
 	}
 }
 
@@ -1018,6 +1057,7 @@ func (p *DNSProxy) forwardToLocalDNS(query *dns.Msg) *dns.Msg {
 // Queries not matching any pattern are sent to localDNS instead. Pass an
 // empty slice to match every query (i.e. disable filtering).
 func (p *DNSProxy) SetMatchDomains(patterns []string) {
+	patterns = ValidMatchDomains(patterns) // Drivetek: see CheckPattern
 	p.matchMu.Lock()
 	defer p.matchMu.Unlock()
 	p.matchDomains = patterns

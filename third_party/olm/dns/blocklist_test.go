@@ -3,6 +3,7 @@ package dns
 import (
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"net"
 	"strings"
@@ -188,5 +189,25 @@ func TestBlockedResponse(t *testing.T) {
 	}
 	if len(resp.Answer) != 0 {
 		t.Error("blocked response must have no answers")
+	}
+}
+
+// Drivetek: hashLower is keyed (hashSeed), ignores ASCII case across its
+// 64-byte chunks, and a lookup still allocates nothing.
+func TestHashLowerKeyed(t *testing.T) {
+	long := strings.Repeat("Sub.", 40) + "Example.COM"
+	if hashLower(long) != hashLower(strings.ToLower(long)) {
+		t.Error("hashLower is not case-insensitive past the first chunk")
+	}
+	saved := hashSeed
+	defer func() { hashSeed = saved }()
+	h1 := hashLower("example.com")
+	hashSeed = maphash.MakeSeed()
+	if hashLower("example.com") == h1 {
+		t.Error("hash does not depend on the seed")
+	}
+	bl := NewBlocklist([]string{"ads.example.com"})
+	if n := testing.AllocsPerRun(100, func() { bl.Blocked("a.b.ads.example.com") }); n != 0 {
+		t.Errorf("Blocked allocates %v times", n)
 	}
 }

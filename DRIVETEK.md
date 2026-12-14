@@ -79,15 +79,25 @@ for every name the forks share.
     another Windows session counts as the owner. A tunnel whose owner has
     signed out is free for anyone, so it can't lock the next user out. On
     Linux that means no logind session of class `user` that is active or
-    online: `/run/user/<uid>` and the user's own state don't count, since
+    online and either graphical (X11 or Wayland, local or remote such as
+    xrdp) or local and on a seat (an SSH session, also to localhost,
+    doesn't count): `/run/user/<uid>` and the user's own state don't count, since
     they stay while the user lingers (`loginctl enable-linger`, which any
     user may turn on) or a closed session's processes live on
     (`KillUserProcesses=no`); if logind can't be asked, the owner counts as
     signed in. On Windows it means no session of their SID. On Windows the
     manager stops a user's tunnel when they sign out of their last session,
     also one started before the manager restarted (judged by the owner in
-    the tunnel's config file, not a guessed session). The device posture comes only from the
-    manager, never the client. `StopAllTunnels` (the app calls it on quit)
+    the tunnel's config file, not a guessed session). Right before it starts
+    a tunnel, under the ownership lock, the manager checks the caller is
+    still signed in to that session, so a connect on its way while its user
+    signs out can't leave a tunnel up with their credentials. The device
+    posture comes only from the manager, never the client, and is gathered
+    again for each connect (up to 1.5 s, else the last one), so a firewall
+    turned off since the last 3-hourly refresh shows; a running tunnel keeps
+    the posture it started with. On Linux only an input chain that drops
+    traffic counts as a firewall, never the tunnel's own `olm_*` or
+    NetworkManager's `nm-shared-*` tables. `StopAllTunnels` (the app calls it on quit)
     stops only the caller's own tunnel, and the IPC `Quit` method, which
     stopped and on Windows uninstalled the manager, is refused for everyone.
   - The tunnel name (always `olm`) and interface name (always `Drivetek`)
@@ -97,16 +107,23 @@ for every name the forks share.
     ignores the tunnel settings a client sends (DNS override, tunnel DNS,
     upstream DNS, match domains, MTU, prefer local routes, exit node takes
     precedence) and uses the machine config's, with what the server manages
-    on top, which the manager asks the server for itself. Before, a program
-    could send its own settings over IPC past the lock. The MTU is always
-    kept within 576–9000.
+    on top, which the manager asks the server for itself, and the exit node
+    the server locks instead of the client's. Before, a program could send
+    its own settings over IPC past the lock. If the server's settings can't
+    be fetched (no session token, an error, 15 s without an answer), or the
+    account's server address isn't a plain `https://host[:port]`, the tunnel
+    isn't started, so a client can't make the fetch fail on purpose. The
+    app switches organizations by stopping and starting the tunnel, so the
+    new organization's settings apply; olm's in-place switch is refused. The
+    MTU is always kept within 576–9000.
   - Updates: a standard user can only install an update that is already
     staged, taken in one locked step (no download), and only while no other
     user has the app open or a tunnel connected, since the update
     disconnects everyone. If the updater refuses (an update already running,
     a build that can't update itself) the staged update is kept for later.
     "Automatic downloads turned on" from a standard user counts only if
-    their own config (with the machine config) has downloads on. An
+    their own config (with the machine config) has downloads on, and only one
+    check it starts runs at a time. An
     administrator's update gets its own copy of the elevated token, so it
     survives the UI exiting mid-update.
   - Linux daemon socket: the caller's UID is checked at accept, before it
@@ -114,8 +131,12 @@ for every name the forks share.
     subordinate UIDs, 100000 and up) is refused, so it can't multiply the
     per-UID allowance; the request byte must arrive within 1 s. A UID that
     needs a passwd lookup gets one of the 4 lookup slots at accept or is
-    turned away, so slow NSS lookups can't hold the global slots; a full UID
-    cache drops "no such user" answers, never known users. Saved Always-On
+    turned away, so slow NSS lookups can't hold the global slots; a known
+    user whose cached answer expired waits for a slot instead, so only UIDs
+    never seen compete. A full UID cache drops its oldest "no such user"
+    answer, never known users while there are any. A UID in a subordinate
+    (`/etc/subuid`), systemd dynamic or container range needs a logind user
+    as well, since nss-systemd gives those passwd entries. Saved Always-On
     values of such UIDs are removed when the daemon starts.
   - The device serial number cache (`fingerprint_cache.json`) is written
     0600. On Linux a tunnel's config file is removed before the next tunnel
@@ -152,7 +173,16 @@ for every name the forks share.
     another server signs in with that user ID.
   - "Copy SSH Command" is offered only when the resource's name is plain
     (letters, digits, `.`, `_`, `-`, not starting with `-`), since the command
-    is pasted into a shell and the server chooses the name.
+    is pasted into a shell and the server chooses the name. "Copy Address"
+    likewise only for a host or URL of ASCII letters, digits and
+    `. - _ : / [ ] @ % ? = # ~ +`, not starting with `-`, even when the row
+    shows the same text.
+  - Accounts: `accounts.json` is written atomically, so a crash can't lose
+    every account, and one that can't be read is kept as
+    `accounts.json.broken-<time>` rather than overwritten. An answer about
+    one account (its organizations, its user) that arrives after a switch to
+    another is dropped, and a failed organization list keeps the stored
+    organization.
   - Release signing secrets belong to the `release` environment (below), and
     upstream's `linux.yml`, which could sign with the update key on any
     `linux-*` tag, is gone.
@@ -161,7 +191,8 @@ for every name the forks share.
       at 4 MiB. New self-hosted servers must be https (http only on
       loopback). A saved http account keeps working, with a logged warning,
       until its session expires; signing in again needs its https address,
-      and its device credentials carry over.
+      and its device credentials carry over. When such a server redirects to
+      https, the error says to add the account again with its https address.
     - The tunnel caps server messages (32 MiB, also after gunzip), never
       resends its credentials on a redirect, and peers can't reach the local
       DNS proxy.
@@ -315,7 +346,9 @@ package, so the app, the `pgdrop` command and the phone shortcuts interoperate.
 - **Receive:** while connected and Drop is on, the app checks this device's
   inbox every 3 s (or holds a `/.wait/` request where the server has one;
   a server that answers it at once twice in a row is asked no more often
-  than every 3 s). A file is collected once the server's upload list
+  than every 3 s). Rounds start at least 3 s apart unless the last one
+  received files or a `/.wait/` reported new ones, so "collect now" requests
+  and tunnel state changes can't drive a tight loop. A file is collected once the server's upload list
   (`/.status/busy`) shows it complete (without a fresh list: after 30 s
   unchanged, both by the server's clock), downloaded to a hidden temporary
   file, checked against the server's SHA-256, synced to disk, saved under a
@@ -343,7 +376,7 @@ package, so the app, the `pgdrop` command and the phone shortcuts interoperate.
   none for the next 10 minutes; files put on hold meanwhile are counted
   into the next one. Other collect errors are logged once, new ones at
   most once a minute; one held back meanwhile is logged when the minute
-  is over. Names in errors and logs are the saved name (below,
+  is over if it still happens, and dropped after a clean round. Names in errors and logs are the saved name (below,
   at most 200 bytes), and an error's cause is cut at 300 bytes. Such files
   stay on the server. Where the folder can't take hard links, the save
   renames without replacing (`renameat2(RENAME_NOREPLACE)` on Linux,
@@ -351,8 +384,11 @@ package, so the app, the `pgdrop` command and the phone shortcuts interoperate.
   without `MOVEFILE_REPLACE_EXISTING` on Windows). Names lose control
   characters (C0, DEL, C1), every invisible format character (Unicode Cf:
   bidi overrides, zero-width, BOM, soft hyphen, tag characters) except
-  ZWJ, ZWNJ, LRM, RLM and ALM, and the blank Hangul fillers; runs of
-  whitespace become one space; and Windows device names (`CON`, `COM1`, `COM¹`,
+  ZWJ, ZWNJ, LRM, RLM and ALM and the tags of the England, Scotland and
+  Wales flags, the invisible combining marks (U+034F, U+17B4/5,
+  U+180B–180F), and the blank Hangul fillers; the Braille blank U+2800
+  counts as a space; runs of whitespace become one space; leading dots and
+  spaces go; and Windows device names (`CON`, `COM1`, `COM¹`,
   `CONIN$`...) get a `_` prefix; a name cut to 200 bytes loses a trailing
   dot or space and is checked for device names again. Inbox names from the
   server are used only if `drop.InboxName` leaves them unchanged (at most
@@ -424,13 +460,25 @@ at <https://t1nk333r.github.io/drivetek-connect-desktop/>:
 - `linux-client/version.json`, `get-linux.sh`: for
   `curl -fsSL https://t1nk333r.github.io/drivetek-connect-desktop/get-linux.sh | sh`.
 
-The channel never moves backwards: publish-channel compares the tag with the
-live `version.json` (fetched past the Pages CDN cache) and with the newest
+The channel never moves backwards: the tag is compared with the live
+`version.json` (fetched past the Pages CDN cache) and with the newest
 published, non-prerelease `dtc-*` release, so a stale CDN copy can't let an
 older tag through. A missing `version.json` passes only when no newer
-release exists. A manual run (Actions → Drivetek release →
+release exists. The `preflight` job makes this check before anything is
+built, `release` again just before it publishes, and `publish-channel` once
+more before it deploys (`scripts/release-preflight.sh`). A tag older than the
+newest release is published without becoming "Latest" and leaves the
+channel alone. A manual run (Actions → Drivetek release →
 Run workflow) with "publish to the update channel" off makes a prerelease for
 testing without updating anyone.
+
+A run never touches a release that is already published: `preflight` (and
+`release`, just before publishing) fails when the tag's release exists and is
+neither a draft nor a prerelease, for test runs too, since rebuilding would
+replace the assets installed copies download by the hashes in the live
+manifests. To redeploy the channel, re-run only the failed `publish-channel`
+job of the run that published it. To rebuild a published tag, delete its
+GitHub release first.
 
 Windows installs the MSI in the app; deb, rpm and Arch installs update in the
 app for administrators; tar.gz installs show the release link.
@@ -505,6 +553,33 @@ app for administrators; tar.gz installs show the release link.
   downloads never share a machine with the certificate or its password.
   setup-go runs without the Actions cache, so a cache saved by a
   default-branch run can't reach a release build.
+
+  Any job can upload or replace an artifact of its run, so none is trusted
+  by name. Each job that uploads one records the SHA-256 of every file in it
+  as a job output (`scripts/artifact-sums.sh`); the next job downloads it by
+  exact name and checks names and hashes against that output before using it
+  (`scripts/verify-artifact.sh`), at every handoff: exe → `windows-sign-exe`
+  → `windows-msi` → `windows-sign-msi` → `release` ← `linux-package`, and
+  `release` → `publish-channel`. So a job that runs third-party code (the
+  builds, WiX and what it downloads, nfpm) can spoil only what that job
+  itself makes, and the build fails rather than ships a file no job made.
+
+  Before signing, `windows-sign-msi` reads the MSI read-only through the
+  Windows Installer API (`scripts/verify-msi.ps1`, which never installs it)
+  and fails unless: its tables are only those `drivetek-connect.wxs` builds;
+  its custom actions, files, components, directories, service, service
+  controls, shortcuts, folder removals and registry values match the `.wxs`
+  at the tag exactly; its one embedded cabinet holds the exe
+  `windows-sign-exe` signed (by SHA-256), `wintun.dll` and WiX's custom
+  action DLL with the hashes pinned in the workflow, and the icons byte for
+  byte as in the repository; and the WebView2 bootstrapper is
+  `MicrosoftEdgeUpdateSetup.exe` signed by Microsoft. A compromised WiX job
+  can still make the build fail, but can't get anything else signed.
+  Changing the `.wxs` needs no change to the script unless it uses something
+  the script doesn't know yet, which it then names. When you bump
+  `WIX_VERSION` or `WINTUN_VERSION`, update `WIX_UTIL_CA_X64_SHA256` and
+  `WINTUN_DLL_SHA256` in `windows-sign-msi` (its failure prints the new
+  hash; check it against the release you meant to take).
 
 ## Building by hand
 

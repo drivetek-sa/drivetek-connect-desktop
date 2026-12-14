@@ -25,34 +25,35 @@ func dialOLM(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkOLMPipeServer(conn); err != nil {
+	if err := CheckPipeServedBySystem(conn, "OLM pipe"); err != nil {
 		conn.Close()
 		return nil, err
 	}
 	return conn, nil
 }
 
-// checkOLMPipeServer returns an error unless the process serving conn runs
-// as SYSTEM.
-func checkOLMPipeServer(conn net.Conn) error {
+// CheckPipeServedBySystem returns an error unless the process serving conn,
+// a named pipe client connection, runs as SYSTEM. name is the pipe's name
+// for errors. The manager's pipe clients use it too.
+func CheckPipeServedBySystem(conn net.Conn, name string) error {
 	fd, ok := conn.(interface{ Fd() uintptr })
 	if !ok {
-		return errors.New("OLM pipe: can't check who serves it")
+		return fmt.Errorf("%s: can't check who serves it", name)
 	}
 	h := windows.Handle(fd.Fd())
 	var pid uint32
 	if err := windows.GetNamedPipeServerProcessId(h, &pid); err != nil {
-		return fmt.Errorf("OLM pipe: finding the server process: %w", err)
+		return fmt.Errorf("%s: finding the server process: %w", name, err)
 	}
 	user, err := processUser(pid)
 	if err == nil {
 		if !user.IsWellKnown(windows.WinLocalSystemSid) {
-			return fmt.Errorf("OLM pipe is served by process %d, which doesn't run as SYSTEM", pid)
+			return fmt.Errorf("%s is served by process %d, which doesn't run as SYSTEM", name, pid)
 		}
 		return nil
 	}
 	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-		return fmt.Errorf("OLM pipe: checking server process %d: %w", pid, err)
+		return fmt.Errorf("%s: checking server process %d: %w", name, pid, err)
 	}
 	// A standard user may not read a SYSTEM process's token (nor another
 	// user's). Then the pipe's owner decides: whoever creates a pipe owns
@@ -60,16 +61,16 @@ func checkOLMPipeServer(conn net.Conn) error {
 	// or Administrators the owner.
 	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
 	if err != nil {
-		return fmt.Errorf("OLM pipe: reading its owner: %w", err)
+		return fmt.Errorf("%s: reading its owner: %w", name, err)
 	}
 	owner, _, err := sd.Owner()
 	if err != nil || owner == nil {
-		return errors.New("OLM pipe has no owner")
+		return fmt.Errorf("%s has no owner", name)
 	}
 	if owner.IsWellKnown(windows.WinLocalSystemSid) || owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
 		return nil
 	}
-	return fmt.Errorf("OLM pipe is owned by %s, not SYSTEM", owner.String())
+	return fmt.Errorf("%s is owned by %s, not SYSTEM", name, owner.String())
 }
 
 // processUser returns the user process pid runs as.

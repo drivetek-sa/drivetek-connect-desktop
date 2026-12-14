@@ -12,7 +12,7 @@ import (
 
 // cliSecretsPipePath is the CLI's pipe to the manager, under
 // ProtectedPrefix\Administrators like the UI's (see uiLaunchPipePath). The
-// CLI fork dials the same name.
+// CLI fork dials the same name, with managerPipeClientAccess.
 const cliSecretsPipePath = `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\manager-cli-secrets`
 
 var (
@@ -27,14 +27,14 @@ func runCLISecretsPipeListener(listener net.Listener) {
 		if err != nil {
 			return
 		}
-		go handleCLISecretsConn(conn)
+		go handleCLISecretsConn(conn, pipeAcceptTime())
 	}
 }
 
-func handleCLISecretsConn(conn net.Conn) {
+func handleCLISecretsConn(conn net.Conn, acceptedAt windows.Filetime) {
 	defer conn.Close()
 
-	windowsSID, err := pipeClientWindowsSID(conn)
+	windowsSID, err := pipeClientWindowsSID(conn, acceptedAt)
 	if err != nil {
 		logger.Error("CLI secrets pipe: resolve caller SID failed: %v", err)
 		writeCLISecretsResponse(conn, cliSecretsStatusError, []byte("failed to resolve caller identity"))
@@ -62,7 +62,21 @@ func pipeClientSessionID(conn net.Conn) (uint32, error) {
 	return session, nil
 }
 
-func pipeClientWindowsSID(conn net.Conn) (string, error) {
+// pipeAcceptTime returns the time for pipeClientWindowsSID's process ID
+// reuse check. Take it right after Accept returns, before starting the
+// goroutine that serves the connection: the client was connected by then.
+// The precise clock, so a client that started moments ago isn't mistaken for
+// a newer process (the coarse one lags by up to a tick).
+func pipeAcceptTime() windows.Filetime {
+	var t windows.Filetime
+	windows.GetSystemTimePreciseAsFileTime(&t)
+	return t
+}
+
+// pipeClientWindowsSID returns the SID of the user the process on the other
+// end of conn runs as. connectedBy is pipeAcceptTime, taken when conn was
+// accepted.
+func pipeClientWindowsSID(conn net.Conn, connectedBy windows.Filetime) (string, error) {
 	handleProvider, ok := conn.(interface{ Fd() uintptr })
 	if !ok {
 		return "", syscall.EINVAL
@@ -70,14 +84,9 @@ func pipeClientWindowsSID(conn net.Conn) (string, error) {
 	// The client is identified by process ID. If it exited and its ID went
 	// to a new process before OpenProcess below, that process's user would be
 	// answered on this connection. A process that took over the ID was
-	// created after the client connected, so anything created after now is
-	// refused. (Impersonating the client would be simpler, but the CLI dials
-	// at the anonymous impersonation level.)
-	// The precise clock, so a client that started moments ago isn't
-	// mistaken for a newer process (the coarse one lags by up to a tick).
-	var connectedBy windows.Filetime
-	windows.GetSystemTimePreciseAsFileTime(&connectedBy)
-
+	// created after the client connected, so anything created after
+	// connectedBy is refused. (Impersonating the client would be simpler, but
+	// clients dial at the anonymous impersonation level.)
 	pipeHandle := windows.Handle(handleProvider.Fd())
 	var pid uint32
 	r0, _, err := procGetNamedPipeClientProcessId.Call(uintptr(pipeHandle), uintptr(unsafe.Pointer(&pid)))

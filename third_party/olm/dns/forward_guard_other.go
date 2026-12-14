@@ -8,3 +8,7 @@ import "net/netip"
 func installForwardGuard(netip.Addr) bool { return false }
 
 func removeForwardGuard() {}
+
+// RemoveForwardGuard does nothing off Linux (Drivetek; see
+// forward_guard_linux.go).
+func RemoveForwardGuard() error { return nil }

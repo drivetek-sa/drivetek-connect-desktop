@@ -49,7 +49,8 @@ func TestConnectExitNodeKeepsOldOnBadNew(t *testing.T) {
 	dev := device.NewDevice(tuntest.NewChannelTUN().TUN(), conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "test: "))
 	defer dev.Close()
 	old := &ExitNodeConfig{Connect: true, PublicKey: testExitNodeKey, Endpoint: "192.0.2.1:21820", ServerIP: "100.89.0.1", TunnelIP: "100.89.0.7/32"}
-	o := &Olm{tunnelRunning: true, dev: dev, exitNode: old}
+	o := &Olm{dev: dev, exitNode: old}
+	o.tunnelRunning.Store(true)
 
 	// The same exit node, respelled: nothing to do.
 	if err := o.connectExitNode(ExitNodeConfig{Connect: true, PublicKey: testExitNodeKey, Endpoint: "192.0.2.1", ServerIP: "100.89.0.1/32", TunnelIP: "100.89.0.7"}); err != nil {
@@ -97,7 +98,8 @@ func TestCheckExitNodeAddrs(t *testing.T) {
 }
 
 func TestConnectExitNodeRefusesBadKey(t *testing.T) {
-	o := &Olm{tunnelRunning: true}
+	o := &Olm{}
+	o.tunnelRunning.Store(true)
 	err := o.connectExitNode(ExitNodeConfig{PublicKey: "bad", Endpoint: "x:1", ServerIP: "100.89.0.1", TunnelIP: "100.89.0.7"})
 	if err == nil || !strings.Contains(err.Error(), "invalid WireGuard public key") {
 		t.Errorf("connectExitNode with a bad key: %v", err)

@@ -397,35 +397,36 @@ func pollOutcome(message string, seenPending bool) devicePollOutcome {
 
 // Select an organization if there isn't one already. This happens
 // only for account login and when switching accounts.
-// Returns the selected organization's ID.
+// Returns the selected organization's ID ("" when the user has none).
 // This does NOT get persisted to the account store; callers
 // persist it to the account store themselves.
-// If account is provided, it will use that account's stored org ID.
-// Otherwise, it will use the active account's stored org ID.
-func (am *AuthManager) ensureOrgIsSelected(account *config.Account) string {
-	am.mu.RLock()
-	userID := am.currentUser.UserId
-	am.mu.RUnlock()
-
-	if account == nil {
-		// Fall back to the active account.
-		account, _ = am.accountManager.ActiveAccount()
-	}
-
+// account is the account userID whose session is baseURL with sessionToken;
+// its stored org is selected when it is still listed. The answer is applied
+// only while that is still the current session (isCurrentLocked): one that
+// arrives after a switch to another account would replace that account's
+// organizations. ok is false when it wasn't applied or the organizations
+// couldn't be listed: then the caller keeps the stored org rather than
+// saving "" over it.
+func (am *AuthManager) ensureOrgIsSelected(account *config.Account, userID, baseURL, sessionToken string) (orgID string, ok bool) {
 	orgs, org, err := selectOrg(am.apiClient, userID, account)
 	am.mu.Lock()
 	defer am.mu.Unlock()
+	if !am.isCurrentLocked(userID, baseURL, sessionToken) {
+		logger.Debug("Auth: the account changed while its organizations were listed; ignoring the answer")
+		return "", false
+	}
 	if err != nil {
-		// Non-fatal error, continue without org
+		// Non-fatal error, continue with the stored org shown.
 		am.organizations = []api.Org{}
-		return ""
+		am.restoreCachedOrganizationLocked(account)
+		return "", false
 	}
 	am.organizations = orgs
-	if org == nil {
-		return ""
-	}
 	am.currentOrg = org
-	return org.Id
+	if org == nil {
+		return "", true
+	}
+	return org.Id, true
 }
 
 // selectOrg lists userID's organizations with client and picks account's
@@ -629,6 +630,18 @@ func (am *AuthManager) MarkSessionExpiredForAccount(userID, baseURL, sessionToke
 	am.markSessionExpiredLocked()
 }
 
+// CurrentSession returns the active account's user ID and the server and
+// session token the API client uses, read together. A caller that acts on
+// the answer to a request later passes them to MarkSessionExpiredForAccount
+// or UpdateCurrentUserFor, which do nothing once they are no longer
+// current.
+func (am *AuthManager) CurrentSession() (userID, baseURL, sessionToken string) {
+	am.mu.RLock()
+	defer am.mu.RUnlock()
+	baseURL, sessionToken = am.apiClient.Endpoint()
+	return am.accountManager.GetActiveUserID(), baseURL, sessionToken
+}
+
 // isCurrentLocked reports whether userID is the active account and the API
 // client still uses baseURL with sessionToken. Caller must hold am.mu.
 func (am *AuthManager) isCurrentLocked(userID, baseURL, sessionToken string) bool {
@@ -667,7 +680,10 @@ func (am *AuthManager) restoreCachedOrganizationLocked(account *config.Account) 
 	am.organizations = append(am.organizations, *am.currentOrg)
 }
 
-// RefreshOrganizations refreshes the list of organizations
+// RefreshOrganizations refreshes the list of organizations. The answer is
+// applied only if the account and session it was asked for are still the
+// current ones: after a switch it would replace the new account's
+// organizations, and clear its selected org.
 func (am *AuthManager) RefreshOrganizations() error {
 	am.mu.RLock()
 	authenticated := am.isAuthenticated
@@ -675,6 +691,7 @@ func (am *AuthManager) RefreshOrganizations() error {
 	if am.currentUser != nil {
 		userId = am.currentUser.UserId
 	}
+	baseURL, sessionToken := am.apiClient.Endpoint()
 	am.mu.RUnlock()
 
 	// Only refresh if authenticated and user ID is available
@@ -689,6 +706,11 @@ func (am *AuthManager) RefreshOrganizations() error {
 	}
 
 	am.mu.Lock()
+	if !am.isCurrentLocked(userId, baseURL, sessionToken) {
+		am.mu.Unlock()
+		logger.Debug("Auth: the account changed while its organizations were refreshed; ignoring the answer")
+		return nil
+	}
 	newOrgs := orgsResponse.Orgs
 	currentOrgId := ""
 	if am.currentOrg != nil {
@@ -1167,11 +1189,16 @@ func (am *AuthManager) SwitchAccount(userID string) error {
 	}
 	_ = am.accountManager.UpdateAccountUserInfo(userID, username, name)
 
-	am.UpdateCurrentUser(user)
+	// The rest applies only while this is still the account switched to.
+	if !am.UpdateCurrentUserFor(userID, baseURL, sessionToken, user) {
+		logger.Debug("Auth: the account changed again during the switch; leaving it")
+		return nil
+	}
 
-	// Select organization
-	selectedOrgID := am.ensureOrgIsSelected(&accountToSwitchTo)
-	_ = am.accountManager.SetUserOrganization(userID, selectedOrgID)
+	// Select organization. Without an answer the stored one stays.
+	if selectedOrgID, ok := am.ensureOrgIsSelected(&accountToSwitchTo, userID, baseURL, sessionToken); ok {
+		_ = am.accountManager.SetUserOrganization(userID, selectedOrgID)
+	}
 
 	// Fetch server info
 	_ = am.fetchServerInfo()
@@ -1427,6 +1454,20 @@ func (am *AuthManager) UpdateCurrentUser(user *api.User) {
 	am.mu.Lock()
 	defer am.mu.Unlock()
 	am.currentUser = user
+}
+
+// UpdateCurrentUserFor sets the current user to user, the answer to a
+// request made for account userID with baseURL and sessionToken (see
+// CurrentSession), only if that is still the current session, checked
+// under the same lock. It reports whether it did.
+func (am *AuthManager) UpdateCurrentUserFor(userID, baseURL, sessionToken string, user *api.User) bool {
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if !am.isCurrentLocked(userID, baseURL, sessionToken) {
+		return false
+	}
+	am.currentUser = user
+	return true
 }
 
 // APIClient returns a reference to the API client

@@ -52,8 +52,10 @@ type Olm struct {
 	privateKey wgtypes.Key
 	logFile    *os.File
 
-	registered    bool
-	tunnelRunning bool
+	// Drivetek: atomic, since message handlers read them on the websocket
+	// goroutines while a stop writes them under lifecycleMu.
+	registered    atomic.Bool
+	tunnelRunning atomic.Bool
 	// lifecycleMu serializes StartTunnel's setup, StopTunnel and SwitchOrg
 	// (Drivetek; see StartTunnel). Never held while the tunnel runs.
 	lifecycleMu sync.Mutex
@@ -194,6 +196,10 @@ type Olm struct {
 	postures    map[string]any
 	metaMu      sync.Mutex
 
+	// Drivetek: registerMu guards stopRegister and updateRegister, which
+	// the exit node ping's registration (its own goroutine, through
+	// RunHandler) sets while handleConnect (the read goroutine) clears them.
+	registerMu     sync.Mutex
 	stopRegister   func()
 	updateRegister func(newData any)
 
@@ -366,6 +372,9 @@ func Init(ctx context.Context, config OlmConfig) (*Olm, error) {
 		apiServer = api.NewAPISocket(config.SocketPath)
 		if config.RestrictAPI {
 			apiServer.SetRestricted(config.APISocketOwner)
+			if config.RestrictAPIOwnerLifecycle {
+				apiServer.AllowOwnerLifecycle()
+			}
 		}
 	} else {
 		// this is so is not null but it cant be started without either the socket path or http addr
@@ -624,7 +633,7 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 		logger.Info("Tunnel stopped after the org switch; not starting it")
 		return
 	}
-	if o.tunnelRunning {
+	if o.tunnelRunning.Load() {
 		logger.Info("Tunnel already running")
 		return
 	}
@@ -636,8 +645,8 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 	logged.InitialFingerprint, logged.InitialPostures = nil, nil
 	logger.Debug("Starting tunnel with config: %+v", logged)
 
-	o.tunnelRunning = true // Also set it here in case it is called externally
-	o.closed = false       // Drivetek: this tunnel's resources need a Close
+	o.tunnelRunning.Store(true) // Also set it here in case it is called externally
+	o.closed = false            // Drivetek: this tunnel's resources need a Close
 	o.tunnelConfig = config
 	o.startConfig = config
 	network.PreferLocalRoutes = config.PreferLocalRoutes
@@ -794,7 +803,9 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 	// Handlers for managing connection status
 	o.websocket.RegisterHandler("olm/wg/connect", o.handleConnect)
 	o.websocket.RegisterHandler("olm/error", o.handleOlmError)
-	o.websocket.RegisterHandler("olm/terminate", func(msg websocket.WSMessage) { o.handleTerminate(ws, msg) })
+	// Drivetek: on its own goroutine, since it takes lifecycleMu, which a
+	// stop holds while it waits for this client's handlers (WaitHandlers).
+	o.websocket.RegisterHandler("olm/terminate", func(msg websocket.WSMessage) { go o.handleTerminate(ws, msg) })
 	o.websocket.RegisterHandler("olm/restart", func(msg websocket.WSMessage) { o.handleRestart(ws, msg) })
 
 	// Handlers for managing peers
@@ -843,7 +854,7 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 			o.stopPingRequest = nil
 		}
 
-		if !o.tunnelRunning {
+		if !o.tunnelRunning.Load() {
 			logger.Debug("Tunnel is no longer running, skipping exit node ping")
 			return
 		}
@@ -868,24 +879,42 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 			return
 		}
 
-		pingResults := exitnode.PingExitNodes(exitNodeData.ExitNodes, "", false)
+		// Drivetek: pinged with limits (pingExitNodes in exitnode_ping.go)
+		// on its own goroutine, not newt's PingExitNodes on the read
+		// goroutine. The registration it sends runs as a handler of ws
+		// (RunHandler), so a stop waits for it or it doesn't run.
+		exitNodes := exitNodeData.ExitNodes
+		go func() {
+			pingResults := pingExitNodes(exitNodes, config.Endpoint)
+			ws.RunHandler(func() {
+				o.registerMu.Lock()
+				defer o.registerMu.Unlock()
+				if !o.tunnelRunning.Load() || o.registered.Load() {
+					logger.Debug("Tunnel stopped or already registered, not sending the registration")
+					return
+				}
+				if o.stopRegister != nil {
+					o.stopRegister()
+				}
 
-		publicKey := o.privateKey.PublicKey()
-		logger.Debug("Sending registration message to server with public key: %s, relay: %v, pingResults: %+v", publicKey, !config.Holepunch, pingResults)
-		o.stopRegister, o.updateRegister = o.websocket.SendMessageInterval("olm/wg/register", map[string]any{
-			"publicKey":    publicKey.String(),
-			"relay":        !config.Holepunch,
-			"olmVersion":   o.olmConfig.OlmVersion,
-			"olmAgent":     o.olmConfig.Agent,
-			"agentVersion": o.olmConfig.Version,
-			"orgId":        config.OrgID,
-			"userToken":    userToken,
-			"fingerprint":  o.fingerprint,
-			"postures":     o.postures,
-			"pingResults":  pingResults,
-			"disableJit":   config.DisableJIT,
-			"chainId":      generateChainId(), // use a random chainId for registration updates - it won't be used for cancellation since registration is a one-time message but for tracking the session
-		}, 2*time.Second, 20) // after 18 tries on the server side we send the error so dont change this without changing that
+				publicKey := o.privateKey.PublicKey()
+				logger.Debug("Sending registration message to server with public key: %s, relay: %v, pingResults: %+v", publicKey, !config.Holepunch, pingResults)
+				o.stopRegister, o.updateRegister = ws.SendMessageInterval("olm/wg/register", map[string]any{
+					"publicKey":    publicKey.String(),
+					"relay":        !config.Holepunch,
+					"olmVersion":   o.olmConfig.OlmVersion,
+					"olmAgent":     o.olmConfig.Agent,
+					"agentVersion": o.olmConfig.Version,
+					"orgId":        config.OrgID,
+					"userToken":    userToken,
+					"fingerprint":  o.fingerprint,
+					"postures":     o.postures,
+					"pingResults":  pingResults,
+					"disableJit":   config.DisableJIT,
+					"chainId":      generateChainId(), // use a random chainId for registration updates - it won't be used for cancellation since registration is a one-time message but for tracking the session
+				}, 2*time.Second, 20) // after 18 tries on the server side we send the error so dont change this without changing that
+			})
+		}()
 	})
 
 	o.websocket.OnConnect(func() error {
@@ -893,7 +922,7 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 
 		o.apiServer.SetConnectionStatus(true)
 
-		if o.registered {
+		if o.registered.Load() {
 			o.websocket.StartPingMonitor()
 
 			logger.Debug("Already registered, skipping registration")
@@ -901,7 +930,7 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 		}
 
 		// Check if tunnel is still running before starting registration
-		if !o.tunnelRunning {
+		if !o.tunnelRunning.Load() {
 			logger.Debug("Tunnel is no longer running, skipping registration")
 			return nil
 		}
@@ -910,12 +939,15 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 		time.Sleep(500 * time.Millisecond)
 
 		// Check again after sleep in case tunnel was stopped
-		if !o.tunnelRunning {
+		if !o.tunnelRunning.Load() {
 			logger.Debug("Tunnel stopped during delay, skipping registration")
 			return nil
 		}
 
-		if o.stopRegister == nil && o.stopPingRequest == nil {
+		o.registerMu.Lock()
+		registering := o.stopRegister != nil
+		o.registerMu.Unlock()
+		if !registering && o.stopPingRequest == nil {
 			publicKey := o.privateKey.PublicKey()
 
 			pingChainId := generateChainId()
@@ -961,7 +993,7 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 
 	o.websocket.OnTokenUpdate(func(token string, exitNodes []websocket.ExitNode) {
 		// Check if tunnel is still running and hole punch manager exists
-		if !o.tunnelRunning || o.holePunchManager == nil {
+		if !o.tunnelRunning.Load() || o.holePunchManager == nil {
 			logger.Debug("Tunnel stopped or hole punch manager nil, ignoring token update")
 			return
 		}
@@ -1026,42 +1058,14 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 	})
 
 	o.websocket.OnAuthError(func(statusCode int, message string) {
-		// Check if tunnel is still running
-		// Drivetek: and still this one (see closeFor).
-		if !o.tunnelRunning || !o.isCurrentClient(ws) {
-			logger.Debug("Tunnel stopped, ignoring auth error")
-			return
-		}
-
-		logger.Error("Authentication error (status %d): %s. Terminating tunnel.", statusCode, message)
-		o.apiServer.SetTerminated(true)
-		o.apiServer.SetConnectionStatus(false)
-		o.apiServer.SetRegistered(false)
-		o.apiServer.ClearOlmError()
-		o.apiServer.ClearPeerStatuses()
-		o.apiServer.SetGatewayStatus(false, 0, nil)
-		network.ClearNetworkSettings()
-
-		// Drivetek: under lifecycleMu, and only while ws is still this
-		// tunnel's client (a stop and a new start may have come first).
-		if !o.closeFor(ws) {
-			return
-		}
-
-		if o.olmConfig.OnAuthError != nil {
-			go o.olmConfig.OnAuthError(statusCode, message)
-		}
-
-		if o.olmConfig.OnTerminated != nil {
-			go o.olmConfig.OnTerminated()
-		}
+		go o.handleAuthError(ws, statusCode, message) // Drivetek: see handleAuthError
 	})
 
 	// Drivetek: a connect or sync the websocket limits dropped would
 	// otherwise leave the client never registering (or on stale sites) with
 	// only a log line; put the reason in the status so the app shows it.
 	o.websocket.OnMessageRejected(func(messageType, reason string) {
-		if !o.tunnelRunning || !o.isCurrentClient(ws) {
+		if !o.tunnelRunning.Load() || !o.isCurrentClient(ws) {
 			return
 		}
 		code, message := rejectedMessageError(messageType, reason)
@@ -1092,14 +1096,50 @@ func (o *Olm) startTunnel(config TunnelConfig, gen uint64, checkGen bool) {
 	logger.Info("Tunnel process context cancelled, cleaning up")
 }
 
+// handleAuthError handles an authentication error from ws's connection
+// attempts. Drivetek: on its own goroutine, since it takes lifecycleMu
+// (see closeFor), and changes the status and closes only while ws is still
+// the running tunnel's client.
+func (o *Olm) handleAuthError(ws *websocket.Client, statusCode int, message string) {
+	// Check if tunnel is still running
+	// Drivetek: and still this one (see closeFor).
+	if !o.tunnelRunning.Load() || !o.isCurrentClient(ws) {
+		logger.Debug("Tunnel stopped, ignoring auth error")
+		return
+	}
+
+	logger.Error("Authentication error (status %d): %s. Terminating tunnel.", statusCode, message)
+	o.apiServer.SetTerminated(true)
+	o.apiServer.SetConnectionStatus(false)
+	o.apiServer.SetRegistered(false)
+	o.apiServer.ClearOlmError()
+	o.apiServer.ClearPeerStatuses()
+	o.apiServer.SetGatewayStatus(false, 0, nil)
+	network.ClearNetworkSettings()
+
+	// Drivetek: under lifecycleMu, and only while ws is still this
+	// tunnel's client (a stop and a new start may have come first).
+	if !o.closeFor(ws) {
+		return
+	}
+
+	if o.olmConfig.OnAuthError != nil {
+		go o.olmConfig.OnAuthError(statusCode, message)
+	}
+
+	if o.olmConfig.OnTerminated != nil {
+		go o.olmConfig.OnTerminated()
+	}
+}
+
 // Close tears down the tunnel's resources.
 //
 // Drivetek: under lifecycleMu, like StopTunnel and StartTunnel's setup, and
 // only once per tunnel. Upstream's callers (the /exit API, olm/terminate,
 // an auth error) ran it unlocked, so it could interleave with a start and
 // set o.websocket to nil under it, and two at once raced over every field.
-// It never waits for the websocket's goroutines, so a message handler may
-// call it.
+// It waits for the websocket's running message handler (see closeLocked),
+// so a message handler must not call it on its own goroutine.
 func (o *Olm) Close() {
 	o.lifecycleMu.Lock()
 	defer o.lifecycleMu.Unlock()
@@ -1151,12 +1191,31 @@ func (o *Olm) closeLocked() {
 	}
 	o.closed = true
 
+	// Drivetek: close the websocket first and wait for the handler running
+	// on it, if any (WaitHandlers), before tearing down what handlers use.
+	// Upstream tore down while a handler (a connect right after a restart,
+	// say) was still building the tunnel: a nil-pointer panic in the
+	// privileged process, or a device, routes or DNS settings created after
+	// the teardown that nothing removed. Handlers that take lifecycleMu run
+	// on their own goroutine (olm/terminate), so this can't wait for itself.
+	if o.websocket != nil {
+		// send a disconnect message to the cloud to show disconnected
+		o.websocket.SendMessage("olm/disconnecting", map[string]any{})
+		// Close the websocket connection after sending disconnect
+		_ = o.websocket.Close()
+		o.websocket.WaitHandlers()
+		o.websocket = nil
+	}
+
 	// Stop registration first to prevent it from trying to use closed websocket
+	o.registerMu.Lock()
 	if o.stopRegister != nil {
 		logger.Debug("Stopping registration interval")
 		o.stopRegister()
 		o.stopRegister = nil
 	}
+	o.updateRegister = nil
+	o.registerMu.Unlock()
 
 	if o.stopPingRequest != nil {
 		logger.Debug("Stopping exit node ping request interval")
@@ -1182,14 +1241,6 @@ func (o *Olm) closeLocked() {
 	o.peerAddBatch.Close()
 	o.peerAddBatch = nil
 	o.peerSendMu.Unlock()
-
-	// send a disconnect message to the cloud to show disconnected
-	if o.websocket != nil {
-		o.websocket.SendMessage("olm/disconnecting", map[string]any{})
-		// Close the websocket connection after sending disconnect
-		_ = o.websocket.Close()
-		o.websocket = nil
-	}
 
 	// Restore original DNS configuration (skipped when the host platform
 	// manages DNS natively - see NativeDNSManaged - since olm never installed
@@ -1333,14 +1384,14 @@ func (o *Olm) stopTunnelLocked() error {
 	// Drivetek: cancels a start SwitchOrg queued, even when nothing runs yet.
 	o.stopGen++
 
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel not running, nothing to stop")
 		return nil
 	}
 
 	// Reset the running state BEFORE cleanup to prevent callbacks from accessing nil pointers
-	o.registered = false
-	o.tunnelRunning = false
+	o.registered.Store(false)
+	o.tunnelRunning.Store(false)
 
 	// Cancel the tunnel context if it exists
 	if o.tunnelCancel != nil {

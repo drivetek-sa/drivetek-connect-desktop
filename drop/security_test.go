@@ -223,3 +223,30 @@ func TestInboxesKeepOnlyValidNames(t *testing.T) {
 		t.Fatalf("%d inboxes, %v; want %d", len(got), err, MaxInboxes)
 	}
 }
+
+func TestSafeFileNameBlankAndIgnorableCharacters(t *testing.T) {
+	england := "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F"
+	scotland := "\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F"
+	wales := "\U0001F3F4\U000E0067\U000E0062\U000E0077\U000E006C\U000E0073\U000E007F"
+	for in, want := range map[string]string{
+		"report.pdf" + strings.Repeat("⠀", 40) + ".exe": "report.pdf .exe",
+		"a⠀b":                       "a b",
+		"cgj͏x":                     "cgj_x",
+		"khmer឴឵":                   "khmer__",
+		"mongolian᠋᠌᠍᠏":             "mongolian____",
+		england + ".png":            england + ".png",
+		"flags " + scotland + wales: "flags " + scotland + wales,
+		// Other tag sequences, or tags without the flag, still go.
+		"\U0001F3F4\U000E0078\U000E0078\U000E007F.png": "\U0001F3F4___.png",
+		"x\U000E0067\U000E0062\U000E007F":              "x___",
+		// An unfinished flag.
+		"\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067": "\U0001F3F4_____",
+		". notes.txt":   "notes.txt",
+		" . .notes.txt": "notes.txt",
+		"⠀notes":        "notes",
+	} {
+		if got := SafeFileName(in); got != want {
+			t.Errorf("SafeFileName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

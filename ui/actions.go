@@ -244,12 +244,15 @@ func selectOrganization(orgID string) {
 			break
 		}
 		publish()
-		if tunnelManager != nil && tunnelManager.IsConnected() {
-			if err := tunnelManager.SwitchOLMOrg(org.Id); err != nil {
-				logger.Error("Failed to switch tunnel organization: %v", err)
-				showError(nil, "Tunnel Organization Switch Failed", fmt.Sprintf("Failed to switch tunnel organization: %v", err))
-				refreshExitNodes()
-				break
+		// An active tunnel is stopped and started again for the new org, so
+		// the manager applies that org's settings (see
+		// tunnel.Manager.ReconnectForOrgSwitch). Always-On stays as it was;
+		// if the new connect fails, the keepalive retries as for any failed
+		// connect.
+		if tunnelManager != nil {
+			if err := tunnelManager.ReconnectForOrgSwitch(); err != nil {
+				logger.Error("Failed to reconnect the tunnel for the new organization: %v", err)
+				notifyConnectionError(err, "Connection Failed")
 			}
 		}
 		syncExitNodeAfterOrgSwitch(org.Id)

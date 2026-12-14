@@ -29,7 +29,7 @@ const exitNodeAliasSiteId = 0
 // WireGuard peer entry only accepts traffic sourced from that address. Nothing here
 // is persisted; it's purely in-memory WireGuard/routing state, same as site peers.
 func (o *Olm) connectExitNode(cfg ExitNodeConfig) error {
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		return fmt.Errorf("tunnel not running")
 	}
 	if cfg.PublicKey == "" || cfg.Endpoint == "" || cfg.ServerIP == "" || cfg.TunnelIP == "" {
@@ -432,7 +432,7 @@ func (o *Olm) removeExitNodePeerLocked() error {
 // client that reconnects with a stale exit node assignment (or none at all)
 // converges without needing to fully re-register.
 func (o *Olm) syncExitNodeConnection(cfg *ExitNodeConfig) {
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring exit node sync")
 		return
 	}
@@ -495,7 +495,7 @@ func stringSliceDiff(a, b []string) []string {
 func (o *Olm) handleExitNodeConnect(msg websocket.WSMessage) {
 	logger.Debug("Received exit node connect message: %s", msg.Data)
 
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring exit node connect message")
 		return
 	}
@@ -505,7 +505,7 @@ func (o *Olm) handleExitNodeConnect(msg websocket.WSMessage) {
 	// enforcement in connectExitNode) - o.registered is only set true after
 	// that happens in handleConnect. This guards against a stray/early
 	// message reaching connectExitNode before then.
-	if !o.registered {
+	if !o.registered.Load() {
 		logger.Debug("Not yet registered, ignoring exit node connect message")
 		return
 	}
@@ -535,7 +535,7 @@ func (o *Olm) handleExitNodeConnect(msg websocket.WSMessage) {
 func (o *Olm) handleExitNodeDisconnect(msg websocket.WSMessage) {
 	logger.Debug("Received exit node disconnect message: %s", msg.Data)
 
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring exit node disconnect message")
 		return
 	}
@@ -552,7 +552,7 @@ func (o *Olm) handleExitNodeDisconnect(msg websocket.WSMessage) {
 func (o *Olm) handleExitNodeUpdateData(msg websocket.WSMessage) {
 	logger.Debug("Received exit node update data message: %s", msg.Data)
 
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring exit node update data message")
 		return
 	}

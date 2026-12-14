@@ -118,11 +118,21 @@ Side channels outside the gob IPC:
 
 1. UI `tunnel.Manager.Connect()` (`tunnel/manager.go`) builds a `tunnel.Config`
    from the active account, OLM credentials (via secrets IPC), the merged
-   settings for the org, and exit node choice.
-2. It calls IPC `StartTunnel(config)`. The manager attaches the cached device
-   posture (`fingerprint.CachedDevicePosture`, with username swapped for the
-   connecting user on Linux via `postureForClient`) and calls
-   `tunnel.StartTunnel` → `InstallTunnel(configJSON)`.
+   settings for the org, and exit node choice. Switching organizations
+   while the tunnel is up stops it and connects again
+   (`ReconnectForOrgSwitch`), so the manager applies the new org's settings;
+   Always-On is left as it is.
+2. It calls IPC `StartTunnel(config)`. The manager gathers the device
+   posture again, while it fetches the server's settings (below)
+   (`currentDevicePosture`: up to 1.5 s, else the cached one; with none
+   cached yet up to 10 s, else the connect is refused with "try again in a
+   minute"; one refresh at a time, shared by concurrent callers; the
+   refresher starts with the service and a refresh runs when a UI attaches,
+   so a connect rarely waits the minute Windows can take), takes `tunnelOwnershipLock`, checks the caller is still signed in
+   to its session (`callerSignedIn`), attaches the posture (username swapped
+   for the connecting user on Linux via `postureForClient`) and calls
+   `tunnel.StartTunnel` → `InstallTunnel(configJSON)`. A running tunnel keeps
+   the posture it started with: olm has no internal path to take a new one.
 3. Windows: creates/starts service `DrivetekConnectTunnel$olm` running
    `/tunnelservice <cfg>`. Linux: writes `/run/drivetek-connect-client/tunnels/<name>.json`
    (0600) and starts `drivetek-connect-client --tunnel <path>` with `Pdeathsig=SIGTERM`.
@@ -137,9 +147,13 @@ Side channels outside the gob IPC:
    as the owner). It also drops any posture the client sent, and while the
    machine config sets `userSettingsDisabled` it replaces the client's tunnel
    settings with the machine's plus what the server manages, fetched by the
-   manager itself (`enforceMachineTunnelSettings`); the MTU is always clamped
-   to 576–9000. The UI polls status over that socket
-   (`StartStatusPolling`, `GetOLMStatus`), switches org, selects gateway.
+   manager itself (`enforceMachineTunnelSettings`), including the exit node
+   the server locks. It refuses the tunnel then when the account's address
+   isn't a plain `https://host[:port]` (`validateLockedEndpoint`; only a
+   sanitized copy is logged) or the server's settings can't be fetched
+   within 15 s; the MTU is always clamped to 576–9000. The UI polls status
+   over that socket (`StartStatusPolling`, `GetOLMStatus`) and selects the
+   gateway.
 5. Stop: IPC `StopTunnel` → `UninstallTunnel` (Linux: SIGTERM, 30s, then
    kill; olm restores DNS and routes on SIGTERM).
 
@@ -196,9 +210,15 @@ node), and the machine's `userSettingsDisabled` and
 machine-only (ignored in, and removed from, the user file). Saving writes only
 the user's own layer, never machine values, and only fields that changed
 (`ConfigManager.Update` applies a change under the lock); the file is written
-atomically (temp file, fsync, rename), through a symlink to its target. A user
+atomically (temp file, fsync, rename), through a symlink to its target (a
+relative link resolves against the real folder the link is in). A user
 file that can't be read is left alone and, on the next save, kept as
-`<name>.broken-<time>`. A server-pushed MTU outside 576–9000, or a DNS server
+`<name>.broken-<time>`; `accounts.json` gets the same atomic write and
+broken-file handling. The privileged readers (the Windows service and the
+Linux daemon, below) refuse a symlinked user config that the UI follows,
+so for them a linked file's per-user settings (automatic update downloads,
+opening at sign-in) fall back to the machine config; the UI logs a warning
+when its config is a link. A server-pushed MTU outside 576–9000, or a DNS server
 that isn't an IP address, is ignored.
 The Windows service reads a user's file while impersonating them, from their
 profile folder, never a UNC or device path (`config.CheckLocalDrivePath`).

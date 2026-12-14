@@ -272,3 +272,24 @@ func TestResponseSizeCap(t *testing.T) {
 		t.Fatalf("oversized response: err = %v, want ErrorTypeInvalidResponse", err)
 	}
 }
+
+// A plain-http account whose server moved to https is told to add the
+// account again with https://.
+func TestHTTPSUpgradeRedirect(t *testing.T) {
+	for _, c := range []struct {
+		base, location, want string
+		ok                   bool
+	}{
+		{"http://connect.example.com", "https://connect.example.com/api/v1/user", "https://connect.example.com", true},
+		{"http://connect.example.com:8080", "https://connect.example.com:8443/x", "https://connect.example.com:8443", true},
+		{"http://connect.example.com", "https://evil.example.com/", "", false},
+		{"https://connect.example.com", "https://connect.example.com/x", "", false},
+		{"http://connect.example.com", "/login", "", false},
+		{"http://connect.example.com", "", "", false},
+	} {
+		got, ok := httpsUpgradeRedirect(c.base, c.location)
+		if got != c.want || ok != c.ok {
+			t.Errorf("httpsUpgradeRedirect(%q, %q) = %q, %v; want %q, %v", c.base, c.location, got, ok, c.want, c.ok)
+		}
+	}
+}

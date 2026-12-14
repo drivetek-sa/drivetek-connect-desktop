@@ -83,8 +83,9 @@ type OlmConfig struct {
 	HTTPAddr   string
 	SocketPath string
 	// Drivetek: RestrictAPI limits the API socket to root/SYSTEM,
-	// administrators and APISocketOwner (a decimal UID on Linux, a SID on
-	// Windows), and refuses /connect and /metadata. See api.SetRestricted.
+	// administrators and APISocketOwner (a decimal UID on Linux and macOS,
+	// a SID on Windows), and refuses /connect and /metadata. See
+	// api.SetRestricted.
 	RestrictAPI    bool
 	APISocketOwner string
 	Version        string // version of the agent (the app embedding olm)
@@ -92,6 +93,10 @@ type OlmConfig struct {
 	// OlmVersion is the version of the github.com/fosrl/olm module itself.
 	// Optional: when empty it is read from the binary's build info.
 	OlmVersion string
+
+	// Drivetek: RestrictAPIOwnerLifecycle keeps /exit and /switch-org on a
+	// restricted API (default off). See api.AllowOwnerLifecycle.
+	RestrictAPIOwnerLifecycle bool
 
 	WakeUpDebounce time.Duration
 

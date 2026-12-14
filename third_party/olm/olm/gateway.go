@@ -32,7 +32,7 @@ type GatewayDisableData struct {
 // Every site ID must already be a tracked peer, or the call is rejected
 // outright by the peer manager.
 func (o *Olm) SelectGateway(siteResourceId int, siteIds []int) error {
-	if !o.registered {
+	if !o.registered.Load() {
 		return fmt.Errorf("cannot select gateway: not registered/connected")
 	}
 	return o.applySelectGateway(siteResourceId, siteIds)
@@ -41,7 +41,7 @@ func (o *Olm) SelectGateway(siteResourceId int, siteIds []int) error {
 // DisableGateway fully clears gateway state. Requires the tunnel to already
 // be registered/connected; rejects otherwise.
 func (o *Olm) DisableGateway() error {
-	if !o.registered {
+	if !o.registered.Load() {
 		return fmt.Errorf("cannot disable gateway: not registered/connected")
 	}
 	pm := o.getPeerManager()
@@ -89,7 +89,7 @@ func (o *Olm) refreshGatewayStatus(pm *peers.PeerManager) {
 func (o *Olm) handleGatewaySitesUpdate(msg websocket.WSMessage) {
 	logger.Debug("Received gateway sites update message: %s", msg.Data)
 
-	if !o.tunnelRunning || !o.registered {
+	if !o.tunnelRunning.Load() || !o.registered.Load() {
 		logger.Debug("Tunnel not running/registered, ignoring gateway sites update message")
 		return
 	}
@@ -122,7 +122,7 @@ func (o *Olm) handleGatewaySitesUpdate(msg websocket.WSMessage) {
 func (o *Olm) handleGatewayDisable(msg websocket.WSMessage) {
 	logger.Debug("Received gateway disable message: %s", msg.Data)
 
-	if !o.tunnelRunning || !o.registered {
+	if !o.tunnelRunning.Load() || !o.registered.Load() {
 		logger.Debug("Tunnel not running/registered, ignoring gateway disable message")
 		return
 	}

@@ -16,13 +16,13 @@ func (o *Olm) handleWgPeerAdd(msg websocket.WSMessage) {
 	logger.Debug("Received add-peer message: %s", msg.Data)
 
 	// Check if tunnel is still running
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring add-peer message")
 		return
 	}
 
 	// Check if connection setup is complete
-	if !o.registered {
+	if !o.registered.Load() {
 		logger.Warn("Not connected, ignoring add-peer message")
 		return
 	}
@@ -51,6 +51,14 @@ func (o *Olm) handleWgPeerAdd(msg websocket.WSMessage) {
 			return
 		}
 		addMsg.Peers = []peerAddData{single}
+	}
+	// Drivetek: see maxSiteEntriesPerMessage.
+	entries := 0
+	for _, p := range addMsg.Peers {
+		entries += len(p.RemoteSubnets) + len(p.Aliases)
+	}
+	if checkSiteEntries(msg.Type, entries) != nil {
+		return
 	}
 
 	o.peerSendMu.Lock()
@@ -97,13 +105,13 @@ func (o *Olm) handleWgPeerRemove(msg websocket.WSMessage) {
 	logger.Debug("Received remove-peer message: %s", msg.Data)
 
 	// Check if tunnel is still running
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring remove-peer message")
 		return
 	}
 
 	// Check if connection setup is complete
-	if !o.registered {
+	if !o.registered.Load() {
 		logger.Warn("Not connected, ignoring remove-peer message")
 		return
 	}
@@ -142,13 +150,13 @@ func (o *Olm) handleWgPeerUpdate(msg websocket.WSMessage) {
 	logger.Debug("Received update-peer message: %s", msg.Data)
 
 	// Check if tunnel is still running
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring update-peer message")
 		return
 	}
 
 	// Check if connection setup is complete
-	if !o.registered {
+	if !o.registered.Load() {
 		logger.Warn("Not connected, ignoring update-peer message")
 		return
 	}
@@ -164,6 +172,10 @@ func (o *Olm) handleWgPeerUpdate(msg websocket.WSMessage) {
 	var updateData peers.SiteConfig
 	if err := json.Unmarshal(jsonData, &updateData); err != nil {
 		logger.Error("Error unmarshaling update data: %v", err)
+		return
+	}
+	// Drivetek: see maxSiteEntriesPerMessage.
+	if checkSiteEntries(msg.Type, len(updateData.RemoteSubnets)+len(updateData.Aliases)) != nil {
 		return
 	}
 
@@ -351,7 +363,11 @@ func (o *Olm) handleWgPeerUnrelay(msg websocket.WSMessage) {
 
 		primaryRelay, err := resolve(endpoint)
 		if err != nil {
-			logger.Warn("Failed to resolve primary relay endpoint for site %d: %v", siteId, err)
+			// Drivetek: skip the site. Upstream went on with
+			// UnRelayPeer(siteId, ""), which recorded an empty endpoint
+			// and left the peer on its relay while marked direct.
+			logger.Warn("Failed to resolve primary relay endpoint for site %d, leaving it relayed: %v", siteId, err)
+			continue
 		}
 
 		// Update HTTP server to mark this peer as using relay
@@ -438,7 +454,7 @@ func (o *Olm) handleWgPeerHolepunchAddSite(msg websocket.WSMessage) {
 	logger.Debug("Received peer-handshake message: %s", msg.Data)
 
 	// Check if tunnel is still running
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring peer-handshake message")
 		return
 	}

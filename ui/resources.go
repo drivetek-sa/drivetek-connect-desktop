@@ -7,8 +7,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/fosrl/newt/logger"
 	"github.com/t1nk333r/drivetek-connect-desktop/api"
@@ -138,6 +136,9 @@ func listResources(query string, page int) ResourcesPage {
 		page = 1
 	}
 
+	// The session the requests are made with, so a refused one expires only
+	// that session, not one the user has switched to since.
+	sessionUser, sessionBase, sessionToken := authManager.CurrentSession()
 	var collected []api.LauncherResource
 	more := false
 	var failure error
@@ -167,7 +168,7 @@ func listResources(query string, page int) ResourcesPage {
 			// Logging in again is the fix, so ask for that rather than showing an
 			// error. The section hides while the account is locked.
 			logger.Info("Resources: session no longer accepted; asking to log in again")
-			authManager.MarkSessionExpired()
+			authManager.MarkSessionExpiredForAccount(sessionUser, sessionBase, sessionToken)
 			publish()
 			return ResourcesPage{Scope: "", Items: []ResourceRow{}}
 		case errors.As(failure, &apiErr) && apiErr.Status == 404:
@@ -379,37 +380,31 @@ const maxCopyAddressLen = 2048
 
 // resourceCopyAddress is the address "Copy Address" puts on the clipboard, or
 // "" when there's none to offer. The server chooses it and the user pastes it,
-// often into a terminal, so it is offered only when it is one line of
-// printable text: no control characters (a newline would run a pasted
-// command), no invisible format characters such as bidi overrides that make
-// it read differently, and at most maxCopyAddressLen bytes. It must also
-// either look like a host or URL (copyAddressChar only: no whitespace and no
-// shell syntax such as $, `, ;, | or quotes) or be exactly the address the
-// row shows, so what is copied is what the user saw.
+// often into a terminal, so it is offered only when it is at most
+// maxCopyAddressLen bytes that look like a host or URL (copyAddressChar
+// only): no whitespace or control characters (a newline would run a pasted
+// command), no invisible format characters, no shell syntax such as $, `,
+// ;, |, & or quotes, and no leading "-" that a command would read as an
+// option. Even an address the row shows as is must pass: the server chooses
+// what the row shows too.
 func resourceCopyAddress(r api.LauncherResource) string {
 	v := r.AccessCopyValue
-	if v == "" || len(v) > maxCopyAddressLen || !utf8.ValidString(v) {
+	if v == "" || len(v) > maxCopyAddressLen || strings.HasPrefix(v, "-") {
 		return ""
 	}
-	hostLike := true
 	for _, c := range v {
-		if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) || c == '\u2028' || c == '\u2029' {
+		if !copyAddressChar(c) {
 			return ""
 		}
-		hostLike = hostLike && copyAddressChar(c)
-	}
-	if !hostLike && v != resourceAddress(r) {
-		return ""
 	}
 	return v
 }
 
 // copyAddressChar reports whether c may appear in a host or URL offered for
-// "Copy Address" when the row shows something else: ASCII letters and digits
-// and . - _ : / [ ] @ % ? = & # ~ +.
+// "Copy Address": ASCII letters and digits and . - _ : / [ ] @ % ? = # ~ +.
 func copyAddressChar(c rune) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
-		strings.ContainsRune(".-_:/[]@%?=&#~+", c)
+		strings.ContainsRune(".-_:/[]@%?=#~+", c)
 }
 
 // sshCommandName starts a copied SSH command: the Drivetek Connect CLI's ssh

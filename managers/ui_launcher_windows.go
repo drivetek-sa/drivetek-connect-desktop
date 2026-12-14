@@ -1,13 +1,16 @@
 package managers
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
+	"net"
 	"os"
 	"time"
 
 	"github.com/Microsoft/go-winio"
 	"github.com/fosrl/newt/logger"
+	"github.com/t1nk333r/drivetek-connect-desktop/tunnel"
 	"golang.org/x/sys/windows"
 )
 
@@ -19,10 +22,39 @@ const (
 	uiActionPipePath = `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\manager-ui-action`
 
 	// managerPipeSDDL is the manager pipes' DACL: SYSTEM and Administrators
-	// full control, Everyone read and write, so no one else may change the
-	// pipe's permissions or owner.
-	managerPipeSDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;WD)"
+	// full control; Everyone 0x12019b, which is FILE_GENERIC_READ plus
+	// FILE_WRITE_DATA, FILE_WRITE_EA and FILE_WRITE_ATTRIBUTES. Not GW: for a
+	// pipe that includes FILE_APPEND_DATA, which is the right to create
+	// another instance of it, so a user could add an instance of their own
+	// and answer the next client. Nor WRITE_DAC or WRITE_OWNER.
+	managerPipeSDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;WD)"
+
+	// managerPipeClientAccess is the access clients dial the manager pipes
+	// with: GENERIC_READ|FILE_WRITE_DATA (0x80000002), inside what
+	// managerPipeSDDL gives Everyone. The default GENERIC_READ|GENERIC_WRITE
+	// asks for FILE_APPEND_DATA, which that DACL no longer grants. The CLI
+	// fork dials manager-cli-secrets with the same mask.
+	managerPipeClientAccess = windows.GENERIC_READ | windows.FILE_WRITE_DATA
+
+	managerPipeDialTimeout = 2 * time.Second
 )
+
+// dialManagerPipe connects to one of the manager's pipes with
+// managerPipeClientAccess and makes sure the manager service (SYSTEM)
+// serves it.
+func dialManagerPipe(path string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), managerPipeDialTimeout)
+	defer cancel()
+	conn, err := winio.DialPipeAccess(ctx, path, managerPipeClientAccess)
+	if err != nil {
+		return nil, err
+	}
+	if err := tunnel.CheckPipeServedBySystem(conn, path); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
 
 // currentSessionID returns the Windows session of this process, or 0 if unknown.
 func currentSessionID() uint32 {
@@ -46,7 +78,7 @@ func RequestUIAction(action UIAction) bool {
 	if sessionID == 0 {
 		return false
 	}
-	conn, err := winio.DialPipe(uiActionPipePath, nil)
+	conn, err := dialManagerPipe(uiActionPipePath)
 	if err != nil {
 		logger.Error("Failed to connect to manager service UI action pipe: %v", err)
 		return false
@@ -77,7 +109,7 @@ func RequestUILaunch() bool {
 
 	// Connect to named pipe
 	logger.Debug("UI launch: connecting to named pipe %s", uiLaunchPipePath)
-	conn, err := winio.DialPipe(uiLaunchPipePath, nil)
+	conn, err := dialManagerPipe(uiLaunchPipePath)
 	if err != nil {
 		logger.Error("Failed to connect to manager service named pipe: %v", err)
 		return false

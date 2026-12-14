@@ -60,10 +60,13 @@ func TestBadAllowedIPsAreNotClaimed(t *testing.T) {
 	if err == nil {
 		t.Error("addAllowedIp accepted a bad prefix")
 	}
-	if err := pm.AddPeer(SiteConfig{SiteId: 2, RemoteSubnets: []string{"10.1.0.0/16", "bad"}}); err == nil {
+	// Drivetek: refused for a site with a key; blank entries are skipped
+	// (see cleanSiteAllowedIPs).
+	key := testPublicKey(t)
+	if err := pm.AddPeer(SiteConfig{SiteId: 2, PublicKey: key, RemoteSubnets: []string{"10.1.0.0/16", " ", "bad"}}); err == nil {
 		t.Error("AddPeer accepted a bad subnet")
 	}
-	if err := pm.UpdatePeer(SiteConfig{SiteId: 1, Aliases: []Alias{{Alias: "b", AliasAddress: ""}}}); err == nil {
+	if err := pm.UpdatePeer(SiteConfig{SiteId: 1, PublicKey: key, Aliases: []Alias{{Alias: "a", AliasAddress: ""}, {Alias: "b", AliasAddress: "not-an-ip"}}}); err == nil {
 		t.Error("UpdatePeer accepted a bad alias address")
 	}
 	if len(pm.allowedIPOwners) != 0 || len(pm.allowedIPClaims) != 0 {

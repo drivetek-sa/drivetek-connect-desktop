@@ -147,7 +147,13 @@ func autoDownloadUpdatesEnabled() {
 	if manual, _ := updater.ManualUpdate(); manual != "" || !config.AutoUpdateChecksEnabled() {
 		return
 	}
+	// One check at a time (autoDownloadCheckRunning): any user may call this
+	// over IPC as often as they like.
+	if !autoDownloadCheckRunning.CompareAndSwap(false, true) {
+		return
+	}
 	go func() {
+		defer autoDownloadCheckRunning.Store(false)
 		update, err := updater.CheckForUpdate()
 		if err != nil || update == nil {
 			return
@@ -203,6 +209,13 @@ func installStagedUpdate(session uint32, launch bool, onFailure func(sessions []
 	if !installing && (!hasStaged || !autoDownloadUpdatesForSession(session)) {
 		return false
 	}
+	// The install restarts the manager and stops every tunnel. A user's
+	// launch or quit may set it off only when that disconnects nobody else:
+	// no other user's UI, and no running tunnel of another signed-in user.
+	if !installing && session != 0 && otherUsersActiveForSession(session) {
+		logger.Info("Not installing the downloaded update for session %d now: another user is using %s", session, config.AppName)
+		return false
+	}
 
 	launchSession := session
 	if !launch {
@@ -254,6 +267,14 @@ func installStagedUpdate(session uint32, launch bool, onFailure func(sessions []
 		}
 	}()
 	return true
+}
+
+// otherUsersActiveForSession reports whether a user other than session's
+// (a Windows session's signed-in user, a UID on Linux) has a UI attached or
+// a running tunnel of theirs while signed in, as a standard user's Update
+// checks. When session's user can't be found, that counts as yes.
+func otherUsersActiveForSession(session uint32) bool {
+	return (&ManagerService{session: session, clientUserKey: userKeyForSession(session)}).otherUsersActive()
 }
 
 func queueUIRelaunchAfterUpdate(session uint32) {

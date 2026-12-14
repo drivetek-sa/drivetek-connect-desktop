@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -18,6 +19,12 @@ type AccountManager struct {
 	mu sync.RWMutex
 
 	path string
+	// loadErr is why accounts.json couldn't be used when it was loaded
+	// (unreadable or unparsable), nil when it loaded or didn't exist. While
+	// it is set the file is not overwritten: the next save first keeps it
+	// as accounts.json.broken-<time> (moveAsideBrokenConfig), so the
+	// accounts in it aren't lost.
+	loadErr error
 
 	ActiveUserID string             `json:"activeUserId"`
 	Accounts     map[string]Account `json:"accounts"`
@@ -62,17 +69,26 @@ func NewAccountManager() *AccountManager {
 	}
 
 	data, err := os.ReadFile(accountsPath)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		mgr.Save()
-
-		logger.Error("failed to read accounts file: %v", err)
+		return mgr
+	}
+	if err != nil {
+		mgr.loadErr = err
+		logger.Error("Accounts: can't read %s; it is kept as %s.broken-<time> at the next save: %v", accountsPath, AccountsFileName, err)
 		return mgr
 	}
 
-	if err := json.Unmarshal(data, mgr); err != nil {
-		logger.Error("failed to parse accounts file: %v", err)
+	var loaded struct {
+		ActiveUserID string             `json:"activeUserId"`
+		Accounts     map[string]Account `json:"accounts"`
+	}
+	if err := json.Unmarshal(data, &loaded); err != nil {
+		mgr.loadErr = err
+		logger.Error("Accounts: can't parse %s; it is kept as %s.broken-<time> at the next save: %v", accountsPath, AccountsFileName, err)
 		return mgr
 	}
+	mgr.ActiveUserID, mgr.Accounts = loaded.ActiveUserID, loaded.Accounts
 
 	if mgr.Accounts == nil {
 		mgr.Accounts = make(map[string]Account)
@@ -82,22 +98,30 @@ func NewAccountManager() *AccountManager {
 }
 
 func (m *AccountManager) Save() error {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.saveLocked()
 }
 
+// saveLocked writes accounts.json atomically (writeFileAtomic), so a crash
+// leaves the old file or the new one, never a cut-off one that would lose
+// every account. A file that couldn't be loaded is kept aside first. Caller
+// must hold the write lock.
 func (m *AccountManager) saveLocked() error {
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	if err := os.WriteFile(m.path, data, 0o600); err != nil {
-		return err
+	if m.loadErr != nil {
+		if err := moveAsideBrokenConfig(m.path); err != nil {
+			logger.Error("Accounts: not saving: %s couldn't be loaded and can't be kept aside: %v", m.path, err)
+			return err
+		}
+		m.loadErr = nil
 	}
 
-	return nil
+	return writeFileAtomic(m.path, data, 0o600)
 }
 
 func (m *AccountManager) AddAccount(account Account) error {

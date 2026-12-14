@@ -35,7 +35,16 @@
                           Start="auto"
                           ErrorControl="normal"
                           Arguments="/managerservice"
-                          Vital="yes" />
+                          Vital="yes">
+            <!-- SYSTEM and Administrators only, from the moment the service
+                 exists (MsiLockPermissionsEx): Windows' default lets every
+                 user open it, and a handle held open keeps a deleted service
+                 around, which a repair or upgrade must reinstall. Same DACL
+                 as serviceSDDL in managers/install_windows.go, which the
+                 manager also applies itself when it starts. -->
+            <PermissionEx Id="DrivetekConnectManagerPermissions"
+                          Sddl="D:P(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)" />
+          </ServiceInstall>
           <ServiceControl Id="DrivetekConnectManagerControl"
                           Name="DrivetekConnectManager"
                           Start="install"
@@ -157,7 +166,11 @@
     <!-- Remove runtime-registered DrivetekConnectManager before MSI-owned ServiceInstall (upgrade from legacy MSI).
          sc.exe runs by its full System32 path, never through cmd.exe or an
          environment variable ([%ComSpec] and the like), which the installing
-         user's registry can set. -->
+         user's registry can set.
+         Only on a fresh install (a major upgrade counts: the new product isn't
+         Installed yet), never on a repair: a standard user can start a repair
+         (msiexec /fa), and with a handle to the service open the delete would
+         leave it marked for deletion and the MSI couldn't reinstall it. -->
     <SetProperty Id="CleanupOrphanedManagerServiceStop"
                  Value="&quot;[System64Folder]sc.exe&quot; stop DrivetekConnectManager"
                  Sequence="execute"
@@ -198,10 +211,10 @@
               Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="CleanupOrphanedManagerServiceStop"
               Before="CleanupOrphanedManagerServiceDelete"
-              Condition="NOT REMOVE~=&quot;ALL&quot;" />
+              Condition="NOT Installed AND NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="CleanupOrphanedManagerServiceDelete"
               Before="InstallServices"
-              Condition="NOT REMOVE~=&quot;ALL&quot;" />
+              Condition="NOT Installed AND NOT REMOVE~=&quot;ALL&quot;" />
       <!-- Before StartServices, so the runtime is there when the service launches the UI. -->
       <Custom Action="InstallWebView2"
               Before="StartServices"

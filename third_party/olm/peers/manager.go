@@ -71,8 +71,19 @@ type PeerManager struct {
 	// allowedIPClaims tracks all peers that claim each allowed IP
 	// key is the CIDR string, value is a set of siteIds that want this IP
 	allowedIPClaims map[string]map[int]bool
-	APIServer       *api.API
-	publicDNS       []string
+	// Drivetek: indexes kept with allowedIPClaims and allowedIPOwners
+	// (claimAllowedIP, releaseAllowedIP, setOwnerLocked), so removing a
+	// site and listing what it owns cost its own entries instead of a scan
+	// of every site's. siteClaims is siteId -> CIDRs it claims, siteOwned
+	// siteId -> CIDRs it owns. subnetRefs counts the tracked sites with each
+	// remote subnet, so a route is added once (newt's route list scans for
+	// duplicates on every add) and removed when its last site goes. All
+	// created on first use.
+	siteClaims map[int]map[string]bool
+	siteOwned  map[int]map[string]bool
+	subnetRefs map[string]int
+	APIServer  *api.API
+	publicDNS  []string
 	// disableRoutesAndAliasesOnExitNode is static config (see
 	// PeerManagerConfig) for whether resource routes/aliases should ever be
 	// suppressed while an "exit node" (see the doc comment on
@@ -823,7 +834,11 @@ func (pm *PeerManager) addDNSRecord(alias string, address net.IP, siteId int) {
 	if pm.dnsProxy == nil || pm.resourceRoutesSuppressed {
 		return
 	}
-	pm.dnsProxy.AddDNSRecord(alias, address, siteId)
+	// Drivetek: log a refused alias (dns.CheckPattern) instead of dropping
+	// it silently.
+	if err := pm.dnsProxy.AddDNSRecord(alias, address, siteId); err != nil {
+		logger.Error("Not adding DNS record for alias %q: %v", alias, err)
+	}
 }
 
 func (pm *PeerManager) removeDNSRecord(alias string, address net.IP) {
@@ -997,13 +1012,25 @@ func (pm *PeerManager) AddPeer(siteConfig SiteConfig) error {
 		}
 	}
 	// Drivetek: and its allowed IPs, before any is claimed (see
-	// checkSiteAllowedIPs).
-	if err := checkSiteAllowedIPs(siteConfig); err != nil {
+	// cleanSiteAllowedIPs).
+	if err := cleanSiteAllowedIPs(&siteConfig); err != nil {
 		return fmt.Errorf("refusing site %d: %w", siteConfig.SiteId, err)
+	}
+	// Drivetek: and its server IP and endpoint, before any alias record or
+	// claim (see precheckSite).
+	var resolved string
+	var resolvedRelay bool
+	if siteConfig.PublicKey != "" {
+		var err error
+		if resolved, resolvedRelay, err = pm.precheckSite(siteConfig); err != nil {
+			return fmt.Errorf("refusing site %d: %w", siteConfig.SiteId, err)
+		}
 	}
 
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
+
+	oldPeer, existed := pm.peers[siteConfig.SiteId]
 
 	for _, alias := range siteConfig.Aliases {
 		address := net.ParseIP(alias.AliasAddress)
@@ -1033,6 +1060,14 @@ func (pm *PeerManager) AddPeer(siteConfig SiteConfig) error {
 	// pushed to WireGuard if resource routes/aliases aren't currently
 	// suppressed.
 	ownedIPs := make([]string, 0, len(allowedIPs))
+	// Drivetek: what this AddPeer claims, to release if ConfigurePeer fails
+	// (a site not yet tracked can already hold a gateway claim).
+	var newClaims []string
+	for _, ip := range append(allowedIPs, gatewayCIDR) {
+		if !pm.siteClaims[siteConfig.SiteId][ip] {
+			newClaims = append(newClaims, ip)
+		}
+	}
 	for _, ip := range allowedIPs {
 		pm.claimAllowedIP(siteConfig.SiteId, ip)
 		if pm.allowedIPOwners[ip] == siteConfig.SiteId && pm.shouldPushAllowedIPLocked(ip) {
@@ -1055,15 +1090,37 @@ func (pm *PeerManager) AddPeer(siteConfig SiteConfig) error {
 	wgConfig := siteConfig
 	wgConfig.AllowedIps = ownedIPs
 
-	if err := ConfigurePeer(pm.device, wgConfig, pm.privateKey, pm.peerMonitor.IsPeerRelayed(siteConfig.SiteId), pm.PersistentKeepalive, pm.publicDNS); err != nil {
+	relay := pm.peerMonitor.IsPeerRelayed(siteConfig.SiteId)
+	if relay != resolvedRelay {
+		resolved = "" // Drivetek: relayed or unrelayed since; resolve again
+	}
+	if err := configurePeerResolved(pm.device, wgConfig, pm.privateKey, relay, pm.PersistentKeepalive, pm.publicDNS, resolved); err != nil {
+		// Drivetek: a new site leaves no claim or alias record behind.
+		if !existed {
+			for _, ip := range newClaims {
+				pm.releaseAllowedIP(siteConfig.SiteId, ip)
+			}
+			for _, alias := range siteConfig.Aliases {
+				if address := net.ParseIP(alias.AliasAddress); address != nil {
+					pm.removeDNSRecordForSite(alias.Alias, address, siteConfig.SiteId)
+				}
+			}
+		}
 		return err
 	}
 
 	if err := pm.addServerRoute(siteConfig.ServerIP); err != nil {
 		logger.Error("Failed to add route for server IP: %v", err)
 	}
-	if err := pm.addRoutes(siteConfig.RemoteSubnets); err != nil {
+	// Drivetek: only subnets no other tracked site has a route for yet
+	// (subnetRefs); a re-added site's old subnets are released after.
+	if err := pm.addRoutes(pm.refSubnetsLocked(siteConfig.RemoteSubnets)); err != nil {
 		logger.Error("Failed to add routes for remote subnets: %v", err)
+	}
+	if existed {
+		if err := pm.removeRoutes(pm.unrefSubnetsLocked(oldPeer.RemoteSubnets)); err != nil {
+			logger.Error("Failed to remove routes for remote subnets: %v", err)
+		}
 	}
 
 	monitorAddress := strings.Split(siteConfig.ServerIP, "/")[0]
@@ -1138,27 +1195,9 @@ func (pm *PeerManager) RemovePeer(siteId int) error {
 	}
 
 	// Only remove routes for subnets that aren't used by other peers
-	for _, subnet := range peer.RemoteSubnets {
-		subnetStillInUse := false
-		for otherSiteId, otherPeer := range pm.peers {
-			if otherSiteId == siteId {
-				continue // Skip the peer being removed
-			}
-			for _, otherSubnet := range otherPeer.RemoteSubnets {
-				if otherSubnet == subnet {
-					subnetStillInUse = true
-					break
-				}
-			}
-			if subnetStillInUse {
-				break
-			}
-		}
-		if !subnetStillInUse {
-			if err := pm.removeRoutes([]string{subnet}); err != nil {
-				logger.Error("Failed to remove route for remote subnet %s: %v", subnet, err)
-			}
-		}
+	// Drivetek: by reference count (subnetRefs), not a scan of every peer.
+	if err := pm.removeRoutes(pm.unrefSubnetsLocked(peer.RemoteSubnets)); err != nil {
+		logger.Error("Failed to remove routes for remote subnets: %v", err)
 	}
 
 	// For aliases
@@ -1182,11 +1221,10 @@ func (pm *PeerManager) RemovePeer(siteId int) error {
 	}
 	var promotions []promotion
 
-	var claimedCIDRs []string
-	for cidr, claimants := range pm.allowedIPClaims {
-		if claimants[siteId] {
-			claimedCIDRs = append(claimedCIDRs, cidr)
-		}
+	// Drivetek: this site's claims from siteClaims, not a scan of all.
+	claimedCIDRs := make([]string, 0, len(pm.siteClaims[siteId]))
+	for cidr := range pm.siteClaims[siteId] {
+		claimedCIDRs = append(claimedCIDRs, cidr)
 	}
 	for _, ip := range claimedCIDRs {
 		newOwner, promoted := pm.releaseAllowedIP(siteId, ip)
@@ -1249,8 +1287,24 @@ func (pm *PeerManager) UpdatePeer(siteConfig SiteConfig) error {
 		}
 	}
 	// Drivetek: see AddPeer.
-	if err := checkSiteAllowedIPs(siteConfig); err != nil {
+	if err := cleanSiteAllowedIPs(&siteConfig); err != nil {
 		return fmt.Errorf("refusing update for site %d: %w", siteConfig.SiteId, err)
+	}
+	// Drivetek: before the old peer or any alias record or claim is
+	// removed (see precheckSite). A site on its local endpoint keeps it
+	// (below), so there is nothing to resolve.
+	var resolved string
+	var resolvedRelay bool
+	if siteConfig.PublicKey != "" {
+		check := siteConfig
+		if old, ok := pm.GetPeer(siteConfig.SiteId); ok {
+			check.ActiveLocalEndpoint = old.ActiveLocalEndpoint
+			carryRelay(&check, old)
+		}
+		var err error
+		if resolved, resolvedRelay, err = pm.precheckSite(check); err != nil {
+			return fmt.Errorf("refusing update for site %d: %w", siteConfig.SiteId, err)
+		}
 	}
 
 	pm.mu.Lock()
@@ -1264,6 +1318,7 @@ func (pm *PeerManager) UpdatePeer(siteConfig SiteConfig) error {
 	// Preserve the currently active local endpoint (if any) across updates so an in-progress
 	// local connection isn't disrupted by an unrelated site update.
 	siteConfig.ActiveLocalEndpoint = oldPeer.ActiveLocalEndpoint
+	carryRelay(&siteConfig, oldPeer)
 
 	// Snapshot the old active endpoint now, before anything changes, for the
 	// gateway bypass-route churn at the end of this function.
@@ -1347,7 +1402,11 @@ func (pm *PeerManager) UpdatePeer(siteConfig SiteConfig) error {
 	wgConfig := siteConfig
 	wgConfig.AllowedIps = ownedIPs
 
-	if err := ConfigurePeer(pm.device, wgConfig, pm.privateKey, pm.peerMonitor.IsPeerRelayed(siteConfig.SiteId), pm.PersistentKeepalive, pm.publicDNS); err != nil {
+	relay := pm.peerMonitor.IsPeerRelayed(siteConfig.SiteId)
+	if relay != resolvedRelay {
+		resolved = "" // Drivetek: relayed or unrelayed since; resolve again
+	}
+	if err := configurePeerResolved(pm.device, wgConfig, pm.privateKey, relay, pm.PersistentKeepalive, pm.publicDNS, resolved); err != nil {
 		return err
 	}
 
@@ -1388,35 +1447,16 @@ func (pm *PeerManager) UpdatePeer(siteConfig SiteConfig) error {
 		}
 	}
 
-	// Remove routes for removed subnets (only if no other peer needs them)
-	for _, subnet := range removedSubnets {
-		subnetStillInUse := false
-		for otherSiteId, otherPeer := range pm.peers {
-			if otherSiteId == siteConfig.SiteId {
-				continue // Skip the current peer (already updated)
-			}
-			for _, otherSubnet := range otherPeer.RemoteSubnets {
-				if otherSubnet == subnet {
-					subnetStillInUse = true
-					break
-				}
-			}
-			if subnetStillInUse {
-				break
-			}
-		}
-		if !subnetStillInUse {
-			if err := pm.removeRoutes([]string{subnet}); err != nil {
-				logger.Error("Failed to remove route for subnet %s: %v", subnet, err)
-			}
-		}
-	}
-
-	// Add routes for added subnets
-	if len(addedSubnets) > 0 {
-		if err := pm.addRoutes(addedSubnets); err != nil {
+	// Drivetek: by reference count (subnetRefs), adding before removing,
+	// instead of a scan of every peer per removed subnet. Only a subnet no
+	// other tracked site has gets a route added or removed.
+	if routes := pm.refSubnetsLocked(addedSubnets); len(routes) > 0 {
+		if err := pm.addRoutes(routes); err != nil {
 			logger.Error("Failed to add routes: %v", err)
 		}
+	}
+	if err := pm.removeRoutes(pm.unrefSubnetsLocked(removedSubnets)); err != nil {
+		logger.Error("Failed to remove routes: %v", err)
 	}
 
 	pm.peerMonitor.UpdateHolepunchEndpoint(siteConfig.SiteId, siteConfig.Endpoint)
@@ -1449,10 +1489,55 @@ func (pm *PeerManager) claimAllowedIP(siteId int, cidr string) {
 		pm.allowedIPClaims[cidr] = make(map[int]bool)
 	}
 	pm.allowedIPClaims[cidr][siteId] = true
+	// Drivetek: and the per-site index (see siteClaims).
+	if pm.siteClaims == nil {
+		pm.siteClaims = make(map[int]map[string]bool)
+	}
+	if pm.siteClaims[siteId] == nil {
+		pm.siteClaims[siteId] = make(map[string]bool)
+	}
+	pm.siteClaims[siteId][cidr] = true
 
 	// If no owner yet, this peer becomes the owner
 	if _, hasOwner := pm.allowedIPOwners[cidr]; !hasOwner {
-		pm.allowedIPOwners[cidr] = siteId
+		pm.setOwnerLocked(cidr, siteId)
+	}
+}
+
+// setOwnerLocked makes siteId the owner of cidr in allowedIPOwners and
+// siteOwned (Drivetek: every owner change goes through it or
+// deleteOwnerLocked, to keep siteOwned in step).
+func (pm *PeerManager) setOwnerLocked(cidr string, siteId int) {
+	if old, ok := pm.allowedIPOwners[cidr]; ok {
+		if old == siteId {
+			return
+		}
+		pm.unindexOwnerLocked(cidr, old)
+	}
+	pm.allowedIPOwners[cidr] = siteId
+	if pm.siteOwned == nil {
+		pm.siteOwned = make(map[int]map[string]bool)
+	}
+	if pm.siteOwned[siteId] == nil {
+		pm.siteOwned[siteId] = make(map[string]bool)
+	}
+	pm.siteOwned[siteId][cidr] = true
+}
+
+// deleteOwnerLocked removes cidr's owner (Drivetek, see setOwnerLocked).
+func (pm *PeerManager) deleteOwnerLocked(cidr string) {
+	if old, ok := pm.allowedIPOwners[cidr]; ok {
+		pm.unindexOwnerLocked(cidr, old)
+		delete(pm.allowedIPOwners, cidr)
+	}
+}
+
+func (pm *PeerManager) unindexOwnerLocked(cidr string, siteId int) {
+	if owned := pm.siteOwned[siteId]; owned != nil {
+		delete(owned, cidr)
+		if len(owned) == 0 {
+			delete(pm.siteOwned, siteId)
+		}
 	}
 }
 
@@ -1469,6 +1554,13 @@ func (pm *PeerManager) releaseAllowedIP(siteId int, cidr string) (newOwner int, 
 			delete(pm.lastOwnerChange, cidr)
 		}
 	}
+	// Drivetek: and from the per-site index (see siteClaims).
+	if claimed := pm.siteClaims[siteId]; claimed != nil {
+		delete(claimed, cidr)
+		if len(claimed) == 0 {
+			delete(pm.siteClaims, siteId)
+		}
+	}
 
 	// Check if this peer was the owner
 	owner, isOwned := pm.allowedIPOwners[cidr]
@@ -1477,12 +1569,12 @@ func (pm *PeerManager) releaseAllowedIP(siteId int, cidr string) (newOwner int, 
 	}
 
 	// This peer was the owner, need to find a new owner
-	delete(pm.allowedIPOwners, cidr)
+	pm.deleteOwnerLocked(cidr)
 
 	// Find another claimant to promote
 	if claims, exists := pm.allowedIPClaims[cidr]; exists && len(claims) > 0 {
 		for claimantId := range claims {
-			pm.allowedIPOwners[cidr] = claimantId
+			pm.setOwnerLocked(cidr, claimantId)
 			return claimantId, true
 		}
 	}
@@ -1496,10 +1588,8 @@ func (pm *PeerManager) releaseAllowedIP(siteId int, cidr string) (newOwner int, 
 // suppressed. Must be called with lock held.
 func (pm *PeerManager) getOwnedAllowedIPs(siteId int) []string {
 	var owned []string
-	for cidr, owner := range pm.allowedIPOwners {
-		if owner != siteId {
-			continue
-		}
+	// Drivetek: this site's entries only (siteOwned), not every owner's.
+	for cidr := range pm.siteOwned[siteId] {
 		if !pm.shouldPushAllowedIPLocked(cidr) {
 			continue
 		}
@@ -1508,22 +1598,114 @@ func (pm *PeerManager) getOwnedAllowedIPs(siteId int) []string {
 	return owned
 }
 
-// checkSiteAllowedIPs refuses a site whose remote subnets or alias
+// cleanSiteAllowedIPs refuses a site whose remote subnets or alias
 // addresses don't make valid allowed IPs (Drivetek). ConfigurePeer refused
 // such a site anyway, but only after AddPeer and UpdatePeer had claimed and
 // recorded every allowed IP, which then stayed claimed with no peer using it.
-func checkSiteAllowedIPs(siteConfig SiteConfig) error {
-	for _, subnet := range siteConfig.RemoteSubnets {
-		if err := CheckAllowedIP(subnet); err != nil {
-			return err
+//
+// Entries are trimmed first, and blank ones and repeated subnets dropped, as
+// ConfigurePeer does, so one blank or space-padded entry no longer refuses
+// the whole site. A site without a public key (JIT, alias-only) never
+// becomes a WireGuard peer, so its bad entries are logged and dropped
+// instead.
+func cleanSiteAllowedIPs(siteConfig *SiteConfig) error {
+	keyless := siteConfig.PublicKey == ""
+	if siteConfig.RemoteSubnets != nil {
+		subnets := make([]string, 0, len(siteConfig.RemoteSubnets))
+		seen := make(map[string]bool, len(siteConfig.RemoteSubnets))
+		for _, subnet := range siteConfig.RemoteSubnets {
+			subnet = strings.TrimSpace(subnet)
+			if subnet == "" || seen[subnet] {
+				continue
+			}
+			if err := CheckAllowedIP(subnet); err != nil {
+				if !keyless {
+					return err
+				}
+				logger.Warn("Site %d: skipping remote subnet: %v", siteConfig.SiteId, err)
+				continue
+			}
+			seen[subnet] = true
+			subnets = append(subnets, subnet)
 		}
+		siteConfig.RemoteSubnets = subnets
 	}
-	for _, alias := range siteConfig.Aliases {
-		if err := CheckAllowedIP(alias.AliasAddress + "/32"); err != nil {
-			return err
+	if siteConfig.Aliases != nil {
+		aliases := make([]Alias, 0, len(siteConfig.Aliases))
+		for _, alias := range siteConfig.Aliases {
+			alias.AliasAddress = strings.TrimSpace(alias.AliasAddress)
+			if alias.AliasAddress == "" {
+				continue
+			}
+			if err := CheckAllowedIP(alias.AliasAddress + "/32"); err != nil {
+				if !keyless {
+					return err
+				}
+				logger.Warn("Site %d: skipping alias %q: %v", siteConfig.SiteId, alias.Alias, err)
+				continue
+			}
+			aliases = append(aliases, alias)
 		}
+		siteConfig.Aliases = aliases
 	}
 	return nil
+}
+
+// precheckSite resolves and checks a site's server IP and endpoint before
+// AddPeer or UpdatePeer change anything (Drivetek): ConfigurePeer refused a
+// bad one only after the alias records and claims were added and, for an
+// update, the old WireGuard peer removed. It returns the resolved endpoint
+// (empty for a site on its local endpoint) and the relay state it was
+// resolved for.
+func (pm *PeerManager) precheckSite(siteConfig SiteConfig) (string, bool, error) {
+	if err := CheckAllowedIP(serverAllowedIP(siteConfig.ServerIP)); err != nil {
+		return "", false, fmt.Errorf("server IP: %w", err)
+	}
+	if siteConfig.ActiveLocalEndpoint != "" {
+		return "", false, nil
+	}
+	pm.mu.RLock()
+	publicDNS := pm.publicDNS
+	pm.mu.RUnlock()
+	relay := pm.peerMonitor != nil && pm.peerMonitor.IsPeerRelayed(siteConfig.SiteId)
+	resolved, err := ResolveSiteEndpoint(siteConfig, relay, publicDNS)
+	return resolved, relay, err
+}
+
+// refSubnetsLocked counts one more tracked site for each subnet and
+// returns those no tracked site had before, the routes to add (Drivetek,
+// see subnetRefs). The subnets must be one site's, without repeats.
+func (pm *PeerManager) refSubnetsLocked(subnets []string) []string {
+	if pm.subnetRefs == nil {
+		pm.subnetRefs = make(map[string]int)
+	}
+	var added []string
+	for _, subnet := range subnets {
+		pm.subnetRefs[subnet]++
+		if pm.subnetRefs[subnet] == 1 {
+			added = append(added, subnet)
+		}
+	}
+	return added
+}
+
+// unrefSubnetsLocked is refSubnetsLocked's inverse: it returns the subnets
+// no tracked site has any more, the routes to remove.
+func (pm *PeerManager) unrefSubnetsLocked(subnets []string) []string {
+	var removed []string
+	for _, subnet := range subnets {
+		n, ok := pm.subnetRefs[subnet]
+		if !ok {
+			continue
+		}
+		if n <= 1 {
+			delete(pm.subnetRefs, subnet)
+			removed = append(removed, subnet)
+			continue
+		}
+		pm.subnetRefs[subnet] = n - 1
+	}
+	return removed
 }
 
 // addAllowedIp adds an IP (subnet) to the allowed IPs list of a peer
@@ -1658,6 +1840,8 @@ func (pm *PeerManager) AddRemoteSubnet(siteId int, cidr string) error {
 
 	peer.RemoteSubnets = append(peer.RemoteSubnets, cidr)
 	pm.peers[siteId] = peer // Save before calling addAllowedIp which reads from pm.peers
+	// Drivetek: counted with the site's subnets (subnetRefs).
+	newRoute := len(pm.refSubnetsLocked([]string{cidr})) > 0
 
 	// Add to allowed IPs
 	if err := pm.addAllowedIp(siteId, cidr); err != nil {
@@ -1665,8 +1849,11 @@ func (pm *PeerManager) AddRemoteSubnet(siteId int, cidr string) error {
 	}
 
 	// Add route
-	if err := pm.addRoutes([]string{cidr}); err != nil {
-		return err
+	// Drivetek: unless another site's route is already there.
+	if newRoute {
+		if err := pm.addRoutes([]string{cidr}); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -1700,34 +1887,19 @@ func (pm *PeerManager) RemoveRemoteSubnet(siteId int, ip string) error {
 
 	peer.RemoteSubnets = newSubnets
 	pm.peers[siteId] = peer // Save before calling removeAllowedIp which reads from pm.peers
+	// Drivetek: uncounted with the site's subnets (subnetRefs), so the
+	// count stays right even if removeAllowedIp fails.
+	routes := pm.unrefSubnetsLocked([]string{ip})
 
 	// Remove from allowed IPs (this also handles promotion of other peers)
 	if err := pm.removeAllowedIp(siteId, ip); err != nil {
 		return err
 	}
 
-	// Check if any other peer still has this subnet before removing the route
-	subnetStillInUse := false
-	for otherSiteId, otherPeer := range pm.peers {
-		if otherSiteId == siteId {
-			continue // Skip the current peer (already updated above)
-		}
-		for _, subnet := range otherPeer.RemoteSubnets {
-			if subnet == ip {
-				subnetStillInUse = true
-				break
-			}
-		}
-		if subnetStillInUse {
-			break
-		}
-	}
-
 	// Only remove route if no other peer needs it
-	if !subnetStillInUse {
-		if err := pm.removeRoutes([]string{ip}); err != nil {
-			return err
-		}
+	// Drivetek: by reference count (subnetRefs), not a scan of every peer.
+	if err := pm.removeRoutes(routes); err != nil {
+		return err
 	}
 
 	return nil
@@ -2318,14 +2490,14 @@ func (pm *PeerManager) getWireGuardAllowedIPs(siteId int) []string {
 // Must be called with pm.mu held.
 func (pm *PeerManager) transferOwnership(cidr string, fromSiteId int, toSiteId int) error {
 	// Update owner map first
-	pm.allowedIPOwners[cidr] = toSiteId
+	pm.setOwnerLocked(cidr, toSiteId) // Drivetek: keeps siteOwned in step
 
 	// Remove cidr from old owner's WireGuard allowed IPs
 	if fromPeer, exists := pm.peers[fromSiteId]; exists {
 		remaining := pm.getWireGuardAllowedIPs(fromSiteId) // cidr is no longer in owners, so it won't appear here
 		if err := RemoveAllowedIP(pm.device, fromPeer.PublicKey, remaining); err != nil {
 			// Revert
-			pm.allowedIPOwners[cidr] = fromSiteId
+			pm.setOwnerLocked(cidr, fromSiteId)
 			return fmt.Errorf("remove IP %s from site %d: %v", cidr, fromSiteId, err)
 		}
 	}
@@ -2368,7 +2540,7 @@ func (pm *PeerManager) optimizeRoutes() {
 			// regardless of suppression; the WireGuard push is skipped for a
 			// resource CIDR held back by suppression (see
 			// shouldPushAllowedIPLocked), same rationale as transferOwnership.
-			pm.allowedIPOwners[cidr] = bestOwner
+			pm.setOwnerLocked(cidr, bestOwner) // Drivetek: keeps siteOwned in step
 			pm.lastOwnerChange[cidr] = time.Now()
 			if toPeer, exists := pm.peers[bestOwner]; exists && pm.shouldPushAllowedIPLocked(cidr) {
 				if err := AddAllowedIP(pm.device, toPeer.PublicKey, cidr); err != nil {

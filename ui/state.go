@@ -377,7 +377,13 @@ func handleMenuOpen() {
 			return
 		}
 
-		authManager.UpdateCurrentUser(user)
+		// moved() above and the update aren't one step: this checks again,
+		// under the auth lock, that the session is still the one asked for.
+		if !authManager.UpdateCurrentUserFor(activeAccount.UserID, base, token, user) {
+			logger.Debug("Menu: the account changed while its user was fetched; ignoring the answer")
+			publish()
+			return
+		}
 
 		var username, name string
 		if user.Username != nil {

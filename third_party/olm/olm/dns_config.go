@@ -6,6 +6,7 @@ import (
 
 	"github.com/fosrl/newt/logger"
 	"github.com/fosrl/newt/network"
+	"github.com/fosrl/olm/dns"
 	dnsOverride "github.com/fosrl/olm/dns/override"
 	"github.com/fosrl/olm/websocket"
 )
@@ -29,11 +30,16 @@ func (o *Olm) applyDNSConfigUpdate(cfg DNSConfigUpdate) {
 		o.updateDNSBypassEndpoints(cfg.UpstreamDNS)
 	}
 
-	if len(cfg.MatchDomains) > 0 {
-		o.tunnelConfig.MatchDomains = cfg.MatchDomains
+	// Drivetek: drop patterns past dns.CheckPattern's limits (logged). If
+	// none is left, keep the current list: an empty one would match every
+	// name.
+	if matchDomains := dns.ValidMatchDomains(cfg.MatchDomains); len(matchDomains) > 0 {
+		o.tunnelConfig.MatchDomains = matchDomains
 		if o.dnsProxy != nil {
-			o.dnsProxy.SetMatchDomains(cfg.MatchDomains)
+			o.dnsProxy.SetMatchDomains(matchDomains)
 		}
+	} else if len(cfg.MatchDomains) > 0 {
+		logger.Error("Ignoring the server's match domains: none is valid")
 	}
 
 	if cfg.TunnelDNS != nil {
@@ -101,7 +107,7 @@ func (o *Olm) applyDNSOverride(enable bool) error {
 func (o *Olm) handleDNSConfigUpdate(msg websocket.WSMessage) {
 	logger.Debug("Received DNS config update message: %s", msg.Data)
 
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring DNS config update message")
 		return
 	}

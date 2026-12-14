@@ -12,10 +12,12 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -117,6 +119,11 @@ func SecureSystemDirs() (notes []string, err error) {
 	if err := setDACL(root, dataDirSDDL); err != nil {
 		return notes, fmt.Errorf("restrict %s: %w", root, err)
 	}
+	// A machine config an administrator saved from their own account is
+	// owned by that account, not Administrators, and would be set aside below
+	// with the rest: copy it into a file of ours first.
+	n = adoptAdminConfigFiles(root)
+	addNote(n)
 	// Users could create anything at the top level until now, the Tunnels,
 	// logs and updates folders included.
 	n, stuck, err := setAsideUntrustedIn(root)
@@ -231,8 +238,9 @@ func secureUpdatesDir(updates string, addNote func(string)) error {
 // what it holds, itself before using it.
 //
 // Before, olm kept the CA in %ProgramData%\olm\blockpage, a tree where users
-// could create entries; that folder is left alone (olm's uninstall cleanup
-// still takes its CA out of the trusted roots, which it finds by subject).
+// could create entries; that folder is left alone here. The manager takes
+// its CA out of the trusted roots once (removeOldBlockPageCA in managers),
+// as does olm's uninstall cleanup, which finds it by subject.
 func secureBlockPageDir(dir string, addNote func(string)) error {
 	n, err := ensureTrustedDir(dir)
 	addNote(n)
@@ -276,6 +284,149 @@ func secureRootFiles(root string, isStuck func(string) bool) (string, error) {
 		}
 	}
 	return strings.Join(notes, "; "), errors.Join(errs...)
+}
+
+// maxAdoptedConfigSize bounds what adoptAdminConfigFile copies; a config
+// is a few kilobytes.
+const maxAdoptedConfigSize = 4 << 20
+
+// adoptAdminConfigFiles runs adoptAdminConfigFile on the machine config and
+// an earlier version's, directly in root, and returns notes on what it did.
+func adoptAdminConfigFiles(root string) string {
+	var notes []string
+	for _, name := range []string{ConfigFileName, legacyConfigFileName} {
+		if n := adoptAdminConfigFile(filepath.Join(root, name)); n != "" {
+			notes = append(notes, n)
+		}
+	}
+	return strings.Join(notes, "; ")
+}
+
+// adoptAdminConfigFile keeps the machine config at path when the account
+// that owns it is an administrator's (an administrator edited it as
+// themselves, as earlier versions allowed): it copies the contents into a
+// new file owned by SYSTEM with rootFileSDDL, sets the original aside and
+// puts the copy in its place. Anything else (not there, already trusted, a
+// folder, a link, an owner who is no administrator, a file it can't read)
+// is left alone, so setAsideUntrustedIn sets it aside as before. Only
+// SYSTEM and administrators can create files in root by now, so nobody can
+// take the name between the steps.
+func adoptAdminConfigFile(path string) (note string) {
+	h, err := openNoFollow(path, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES|windows.FILE_READ_DATA)
+	if err != nil {
+		return ""
+	}
+	f := os.NewFile(uintptr(h), path)
+	defer f.Close()
+	st, err := handleState(h)
+	if err != nil || st.reparse || st.dir || st.links != 1 || st.ownerTrusted {
+		return ""
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return ""
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil || !accountIsAdministrator(owner) {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxAdoptedConfigSize+1))
+	if err != nil || len(data) > maxAdoptedConfigSize {
+		return ""
+	}
+	f.Close()
+
+	tmp := fmt.Sprintf("%s.adopt-%d", path, time.Now().UnixNano())
+	if err := writeSystemFile(tmp, data, rootFileSDDL); err != nil {
+		os.Remove(tmp)
+		return fmt.Sprintf("%s is owned by %s, an administrator's account; copying it failed (%v), so it is set aside", path, owner.String(), err)
+	}
+	aside, err := setAside(path, "is owned by "+owner.String()+", an administrator's account, not SYSTEM or Administrators")
+	if err != nil {
+		// setAsideUntrustedIn tries again and reports it.
+		os.Remove(tmp)
+		return ""
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Sprintf("%s; putting the copy %s in its place failed: %v", aside, tmp, err)
+	}
+	return aside + "; its contents were copied into a new file of SYSTEM's in its place"
+}
+
+// writeSystemFile creates path, which must not exist, with the owner SYSTEM
+// and the DACL sddl, and writes data to it.
+func writeSystemFile(path string, data []byte, sddl string) error {
+	sd, err := windows.SecurityDescriptorFromString("O:SY" + sddl)
+	if err != nil {
+		return err
+	}
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	sa := &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
+	h, err := windows.CreateFile(p, windows.GENERIC_WRITE, 0, sa, windows.CREATE_NEW,
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(h), path)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+var (
+	modNetapi32               = windows.NewLazySystemDLL("netapi32.dll")
+	procNetUserGetLocalGroups = modNetapi32.NewProc("NetUserGetLocalGroups")
+)
+
+// accountIsAdministrator reports whether sid is a user account in the local
+// Administrators group, directly or through another group. When that can't
+// be found out (say, a domain account while the domain can't be reached),
+// it reports false.
+func accountIsAdministrator(sid *windows.SID) bool {
+	account, domain, use, err := sid.LookupAccount("")
+	if err != nil || use != windows.SidTypeUser {
+		return false
+	}
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return false
+	}
+	adminsName, _, _, err := admins.LookupAccount("")
+	if err != nil {
+		return false
+	}
+	name, err := windows.UTF16PtrFromString(domain + `\` + account)
+	if err != nil {
+		return false
+	}
+	const (
+		lgIncludeIndirect  = 1
+		maxPreferredLength = 0xFFFFFFFF
+	)
+	var buf *byte
+	var read, total uint32
+	r, _, _ := procNetUserGetLocalGroups.Call(0, uintptr(unsafe.Pointer(name)), 0, lgIncludeIndirect,
+		uintptr(unsafe.Pointer(&buf)), maxPreferredLength, uintptr(unsafe.Pointer(&read)), uintptr(unsafe.Pointer(&total)))
+	if r != 0 || buf == nil {
+		return false
+	}
+	defer windows.NetApiBufferFree(buf)
+	// An array of LOCALGROUP_USERS_INFO_0, each just a group name.
+	for _, group := range unsafe.Slice((**uint16)(unsafe.Pointer(buf)), read) {
+		if strings.EqualFold(windows.UTF16PtrToString(group), adminsName) {
+			return true
+		}
+	}
+	return false
 }
 
 // setAsideUntrustedIn sets aside each untrusted entry directly in dir,

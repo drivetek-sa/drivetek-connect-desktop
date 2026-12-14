@@ -149,6 +149,12 @@ func (cm *ConfigManager) load() *Config {
 
 	userCfg, err := cm.loadUserConfig()
 	cm.userLoadErr = err
+	if fi, lerr := os.Lstat(cm.configPath); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+		// The app follows the link, but the privileged service (Windows) or
+		// daemon (Linux) reads a user's file only when it is a regular file,
+		// so a user can't point it at a file they shouldn't read.
+		logger.Warn("Config: %s is a symbolic link. The app uses it, but the background service ignores a linked file, so the settings it reads from it (automatic update downloads, opening at sign-in) fall back to the computer's", cm.configPath)
+	}
 	if err != nil {
 		logger.Error("Config: ignoring %s until it is fixed or the next save, which first keeps it as %s.broken-<time>: %v",
 			cm.configPath, filepath.Base(cm.configPath), err)
@@ -1093,7 +1099,14 @@ func resolveConfigLink(path string) (string, error) {
 			return "", err
 		}
 		if !filepath.IsAbs(next) {
-			next = filepath.Join(filepath.Dir(cur), next)
+			// Relative to the folder the link is really in: a textual Join
+			// would resolve "../x" against a linked folder's name rather
+			// than its target, which is not what the system does.
+			dir, err := filepath.EvalSymlinks(filepath.Dir(cur))
+			if err != nil {
+				return "", err
+			}
+			next = filepath.Join(dir, next)
 		}
 		cur = next
 	}
@@ -1105,11 +1118,16 @@ func resolveConfigLink(path string) (string, error) {
 // the same folder, synced, then renamed over it, so a crash leaves the old
 // file or the new one, never a cut-off one.
 func writeConfigFileAtomic(path string, data []byte) error {
+	return writeFileAtomic(path, data, 0o644)
+}
+
+// writeFileAtomic is writeConfigFileAtomic for any of the app's files; a new
+// file gets mode, an existing one keeps its permissions.
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	target, err := configWriteTarget(path)
 	if err != nil {
 		return err
 	}
-	mode := os.FileMode(0o644)
 	if fi, err := os.Stat(target); err == nil {
 		mode = fi.Mode().Perm()
 	}
@@ -1195,7 +1213,7 @@ func moveAsideBrokenConfig(path string) error {
 	} else if err := os.Rename(target, aside); err != nil {
 		return err
 	}
-	logger.Error("Config: %s couldn't be loaded, so it was kept as %s and settings start over", target, aside)
+	logger.Error("Config: %s couldn't be loaded, so it was kept as %s and a new one is saved", target, aside)
 	return nil
 }
 

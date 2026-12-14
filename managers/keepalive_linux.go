@@ -364,8 +364,11 @@ func newKeepAlive() *keepAlive {
 	return &keepAlive{users: make(map[uint32]*keepAliveTracker), wake: make(chan struct{}, 1)}
 }
 
-// startKeepAlive runs the keepalive until the daemon stops.
+// startKeepAlive runs the keepalive until the daemon stops. The daemon calls
+// it once when it starts, which also starts gathering the device posture
+// (startPostureRefresher), so the first connect doesn't wait for it.
 func startKeepAlive() {
+	startPostureRefresher()
 	go func() {
 		pruneKeepAliveRecords()
 		ticker := time.NewTicker(keepAliveTick)

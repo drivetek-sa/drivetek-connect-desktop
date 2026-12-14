@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -424,22 +425,44 @@ var windowsReserved = map[string]bool{
 }
 
 // SafeFileName makes a name received from the server safe to create in a
-// folder on any system: no path separators, no leading dots, nothing Windows
-// refuses, and short enough to leave room for " (N)". Control and invisible
-// format characters (bidi overrides such as U+202E, zero-width characters,
-// U+FEFF) become '_', so a name can't pass off "evil\u202Etxt.exe" as a text
-// file or hide characters in a log line.
+// folder on any system: no path separators, no leading dots or spaces,
+// nothing Windows refuses, and short enough to leave room for " (N)".
+// Control and invisible characters (bidi overrides such as U+202E,
+// zero-width characters, U+FEFF, invisible combining marks) become '_', so
+// a name can't pass off "evil\u202Etxt.exe" as a text file or hide
+// characters in a log line, and blank-looking characters count as spaces.
+// The England, Scotland and Wales flags, the only emoji written with tag
+// characters, are kept.
 func SafeFileName(name string) string {
-	name = strings.Map(func(r rune) rune {
-		switch {
-		case r < 0x20, r >= 0x7F && r <= 0x9F, strings.ContainsRune(`/\:*?"<>|`, r),
-			unicode.In(r, unicode.Zl, unicode.Zp), spoofingFormatChar(r):
-			return '_'
+	var b strings.Builder
+	b.Grow(len(name))
+	for i := 0; i < len(name); {
+		if n := subdivisionFlagLen(name[i:]); n > 0 {
+			b.WriteString(name[i : i+n])
+			i += n
+			continue
 		}
-		return r
-	}, name)
+		r, size := utf8.DecodeRuneInString(name[i:])
+		i += size
+		switch {
+		case r == utf8.RuneError && size == 1:
+			b.WriteRune('_')
+		case r < 0x20, r >= 0x7F && r <= 0x9F, strings.ContainsRune(`/\:*?"<>|`, r),
+			unicode.In(r, unicode.Zl, unicode.Zp), spoofingFormatChar(r), invisibleMark(r):
+			b.WriteRune('_')
+		case r == 0x2800:
+			// The Braille blank looks like a space; padding with it could
+			// push an extension out of sight like spaces.
+			b.WriteRune(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	name = b.String()
 	name = collapseSpaces(name)
-	name = strings.TrimLeft(strings.TrimSpace(name), ".")
+	// Dots and spaces both, in any order: ". notes.txt" would otherwise
+	// keep a leading space.
+	name = strings.TrimLeftFunc(strings.TrimSpace(name), func(r rune) bool { return r == '.' || unicode.IsSpace(r) })
 	// Trimmed again after the cut, which can leave a trailing dot or space
 	// (Windows drops those, so the file would get another name than shown).
 	name = strings.TrimRight(truncateName(strings.TrimRight(name, ". "), 200), ". ")
@@ -473,6 +496,45 @@ func spoofingFormatChar(r rune) bool {
 		return true
 	}
 	return r >= 0xE0000 && r <= 0xE007F || unicode.Is(unicode.Cf, r)
+}
+
+// invisibleMark reports whether r is a combining mark that Unicode makes
+// default-ignorable, so it shows as nothing: the combining grapheme joiner
+// U+034F, the Khmer inherent vowels U+17B4 and U+17B5 and the Mongolian
+// free variation selectors U+180B-U+180F.
+func invisibleMark(r rune) bool {
+	return r == 0x034F || r == 0x17B4 || r == 0x17B5 || r >= 0x180B && r <= 0x180F
+}
+
+// subdivisionFlags are the tag letters of the flag emoji written with tag
+// characters: England, Scotland and Wales.
+var subdivisionFlags = map[string]bool{"gbeng": true, "gbsct": true, "gbwls": true}
+
+// subdivisionFlagLen returns the length in bytes of the England, Scotland
+// or Wales flag at the start of s (U+1F3F4, the tag letters, then the
+// cancel tag U+E007F), or 0 when s doesn't start with one.
+func subdivisionFlagLen(s string) int {
+	r, size := utf8.DecodeRuneInString(s)
+	if r != 0x1F3F4 {
+		return 0
+	}
+	var letters strings.Builder
+	for i := size; i < len(s) && letters.Len() <= 5; {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		i += n
+		switch {
+		case r == 0xE007F:
+			if subdivisionFlags[letters.String()] {
+				return i
+			}
+			return 0
+		case r >= 0xE0061 && r <= 0xE007A: // tag a-z
+			letters.WriteRune(r - 0xE0000)
+		default:
+			return 0
+		}
+	}
+	return 0
 }
 
 // collapseSpaces replaces each run of two or more whitespace characters in s

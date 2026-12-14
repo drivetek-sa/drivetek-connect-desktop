@@ -1,6 +1,8 @@
 package managers
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -131,15 +133,33 @@ const trustedInstallerSID = "S-1-5-80-956008885-3418522649-1831038044-1853292631
 const userWriteRights = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | fileDeleteChild |
 	windows.DELETE | windows.WRITE_DAC | windows.WRITE_OWNER | windows.GENERIC_WRITE | windows.GENERIC_ALL
 
-// checkAdminOnlyPath returns an error unless exe and every folder above it,
-// up to and including the Program Files folder pf, is owned by SYSTEM,
-// Administrators or TrustedInstaller and gives Users, Authenticated Users,
-// Everyone and INTERACTIVE no right to change it (userWriteRights). Being
-// under Program Files isn't enough on its own: an administrator can create a
-// folder there that users may write to.
+// ACE types (winnt.h) with an access mask that allows, not denies.
+const (
+	accessAllowedCompoundACEType       = 0x4
+	accessAllowedObjectACEType         = 0x5
+	accessAllowedCallbackACEType       = 0x9
+	accessAllowedCallbackObjectACEType = 0xB
+)
+
+// checkAdminOnlyPath returns an error unless exe, every other entry in its
+// folder (wintun.dll, which the tunnel service loads as SYSTEM, included),
+// and every folder above it up to and including the Program Files folder
+// pf, is owned by SYSTEM, Administrators or TrustedInstaller and lets no one
+// else change it (checkAdminOnlyEntry). Being under Program Files isn't
+// enough on its own: an administrator can create a folder there that users
+// may write to.
 func checkAdminOnlyPath(exe, pf string) error {
 	root := normalizeDir(pf)
 	paths := []string{exe}
+	entries, err := os.ReadDir(filepath.Dir(exe))
+	if err != nil {
+		return fmt.Errorf("%s cannot be listed: %w", filepath.Dir(exe), err)
+	}
+	for _, e := range entries {
+		if p := filepath.Join(filepath.Dir(exe), e.Name()); !strings.EqualFold(p, exe) {
+			paths = append(paths, p)
+		}
+	}
 	for dir := filepath.Dir(exe); ; {
 		paths = append(paths, dir)
 		if normalizeDir(dir) == root {
@@ -203,20 +223,32 @@ func checkAdminOnlyEntry(path string) error {
 		if err := windows.GetAce(dacl, i, &ace); err != nil {
 			return fmt.Errorf("%s: reading its permissions: %w", path, err)
 		}
-		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
+		// An inherit-only entry is only passed on to what is created inside.
+		if ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 || ace.Mask&userWriteRights == 0 {
 			continue
 		}
-		if ace.Mask&userWriteRights == 0 {
-			continue
-		}
-		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-		for _, wk := range []windows.WELL_KNOWN_SID_TYPE{windows.WinBuiltinUsersSid, windows.WinAuthenticatedUserSid, windows.WinWorldSid, windows.WinInteractiveSid} {
-			if sid.IsWellKnown(wk) {
+		switch ace.Header.AceType {
+		case windows.ACCESS_ALLOWED_ACE_TYPE, accessAllowedCallbackACEType:
+			// Same layout: the SID follows the mask.
+			sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+			if !adminOnlyWriter(sid) {
 				return fmt.Errorf("%s lets %s change it", path, sid.String())
 			}
+		case accessAllowedCompoundACEType, accessAllowedObjectACEType, accessAllowedCallbackObjectACEType:
+			// Not expected on a file; whom it allows isn't read here.
+			return fmt.Errorf("%s has an unusual permission entry (type %d) that allows changing it", path, ace.Header.AceType)
 		}
+		// Deny entries take nothing away from this check.
 	}
 	return nil
+}
+
+// adminOnlyWriter reports whether sid may hold the right to change the
+// program's files: SYSTEM, Administrators, TrustedInstaller, or OWNER
+// RIGHTS (the owner, already checked to be one of those).
+func adminOnlyWriter(sid *windows.SID) bool {
+	return sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) ||
+		sid.IsWellKnown(windows.WinCreatorOwnerRightsSid) || sid.String() == trustedInstallerSID
 }
 
 // executableFinalPath returns where this executable really is: os.Executable
@@ -315,8 +347,33 @@ func InstallManager() error {
 	if err != nil {
 		return err
 	}
+	// The service also does this itself when it starts (RestrictManagerService).
+	if err := restrictService(service); err != nil {
+		logger.Warn("Manager service: restricting its permissions failed: %v", err)
+	}
 	service.Start()
 	return service.Close()
+}
+
+// RestrictManagerService gives the manager service serviceSDDL. The manager
+// calls it when it starts, so a service the MSI installed (with Windows'
+// default permissions, which let every user open it to read its status) is
+// restricted too: a handle anyone holds open keeps a deleted service, and so
+// its name, around, which a repair or upgrade must be able to reinstall.
+// Nothing outside the service opens it as a standard user: the UI and CLI
+// reach the manager through its pipes, and only an elevated process uses
+// the service control manager (main_windows.go).
+func RestrictManagerService() error {
+	m, err := serviceManager()
+	if err != nil {
+		return err
+	}
+	service, err := m.OpenService(config.AppID + "Manager")
+	if err != nil {
+		return err
+	}
+	defer service.Close()
+	return restrictService(service)
 }
 
 func UninstallManager() error {
@@ -360,42 +417,35 @@ func InstallTunnel(configJSON string) error {
 		name = tunnel.DefaultTunnelName
 	}
 
-	// Create service name (Windows service names have restrictions)
-	serviceName := config.AppID + "Tunnel$" + sanitizeServiceName(name)
-	if len(serviceName) > 80 {
-		serviceName = serviceName[:80]
-	}
+	base := tunnelServiceBaseName(name)
 
-	// Check if service already exists
-	service, err := m.OpenService(serviceName)
-	if err == nil {
-		// A service from before tunnel services were restricted, or one
-		// someone else created under this name, gets the restricted
-		// permissions first, so no new handle can be opened on it.
-		if err := restrictTunnelService(service); err != nil {
-			logger.Warn("Tunnel service %s: restricting its permissions failed: %v", serviceName, err)
-		}
-		status, err := service.Query()
-		if err != nil && err != windows.ERROR_SERVICE_MARKED_FOR_DELETE {
-			service.Close()
+	// Remove every service this tunnel has: the one under its own name, and
+	// any under a fresh name (see below).
+	names, err := tunnelServiceNames(m, name)
+	if err != nil {
+		return err
+	}
+	baseStuck := false
+	for _, serviceName := range names {
+		wasMarked, err := removeTunnelService(m, serviceName)
+		if err != nil {
 			return err
 		}
-		if status.State != svc.Stopped && err != windows.ERROR_SERVICE_MARKED_FOR_DELETE {
-			if stopErr := stopTunnelService(service, serviceName); stopErr != nil {
-				service.Close()
-				return stopErr
-			}
+		if serviceName != base {
+			continue
 		}
-		err = service.Delete()
-		service.Close()
-		if err != nil && err != windows.ERROR_SERVICE_MARKED_FOR_DELETE {
-			return err
+		if wasMarked {
+			// Someone still holds a handle from an earlier removal, and
+			// may for as long as they like.
+			baseStuck = true
+			continue
 		}
 		// Wait for the service to be fully deleted, which waits for every
 		// handle open on it to be closed. Bounded: this runs while every
 		// user's tunnel requests wait.
 		if err := waitForServiceDeleted(m, serviceName, serviceDeleteWaitTimeout); err != nil {
-			return err
+			logger.Warn("%v", err)
+			baseStuck = true
 		}
 	}
 
@@ -422,15 +472,43 @@ func InstallTunnel(configJSON string) error {
 		SidType:      windows.SERVICE_SID_TYPE_UNRESTRICTED,
 	}
 
-	// Create service with /tunnelservice argument and config path
-	service, err = m.CreateService(serviceName, path, svcConfig, "/tunnelservice", configPath)
-	if err != nil {
-		return err
+	// Create service with /tunnelservice argument and config path. When the
+	// old service under the tunnel's own name can't go away because someone
+	// holds it open, the new one gets a fresh name instead, so that user
+	// can't keep tunnels from starting (tunnelServiceNames finds it).
+	var service *mgr.Service
+	serviceName := base
+	if !baseStuck {
+		service, err = m.CreateService(serviceName, path, svcConfig, "/tunnelservice", configPath)
+		if err != nil && !serviceNameTaken(err) {
+			return err
+		}
+	}
+	for attempt := 0; service == nil && attempt < 5; attempt++ {
+		serviceName, err = freshTunnelServiceName(base)
+		if err != nil {
+			return err
+		}
+		freshConfig := svcConfig
+		// Display names must be unique too, the old service's included.
+		freshConfig.DisplayName = svcConfig.DisplayName + " (" + serviceName[len(base)+1:] + ")"
+		service, err = m.CreateService(serviceName, path, freshConfig, "/tunnelservice", configPath)
+		if err != nil && !serviceNameTaken(err) {
+			return err
+		}
+	}
+	if service == nil {
+		return fmt.Errorf("creating tunnel service %s: %w", base, err)
+	}
+	if serviceName != base {
+		logger.Warn("Tunnel service %s is still held open by another process; created the tunnel as %s", base, serviceName)
 	}
 	// Restrict it before anyone else can open it: by default any user may
 	// open a service to read its status, and a handle held open keeps a
 	// service marked for deletion, and so its name in use, until it closes.
-	if err := restrictTunnelService(service); err != nil {
+	// CreateService takes no security descriptor, so this is the shortest
+	// window there is.
+	if err := restrictService(service); err != nil {
 		service.Delete()
 		service.Close()
 		return fmt.Errorf("restricting tunnel service %s: %w", serviceName, err)
@@ -441,17 +519,149 @@ func InstallTunnel(configJSON string) error {
 	return err
 }
 
+// tunnelServiceBaseName is the service name of the tunnel called name:
+// DrivetekConnectTunnel$<name>, at most 80 characters.
+func tunnelServiceBaseName(name string) string {
+	serviceName := config.AppID + "Tunnel$" + sanitizeServiceName(name)
+	if len(serviceName) > 80 {
+		serviceName = serviceName[:80]
+	}
+	return serviceName
+}
+
+// freshTunnelServiceSeparator joins a tunnel's service name and the random
+// part of a fresh one. sanitizeServiceName never leaves it in a name.
+const freshTunnelServiceSeparator = "~"
+
+// freshTunnelServiceName returns base followed by a random suffix.
+func freshTunnelServiceName(base string) (string, error) {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return base + freshTunnelServiceSeparator + hex.EncodeToString(b[:]), nil
+}
+
+// serviceNameTaken reports whether CreateService failed because the name
+// (or display name) is in use, by a service that may be marked for deletion.
+func serviceNameTaken(err error) bool {
+	return errors.Is(err, windows.ERROR_SERVICE_EXISTS) || errors.Is(err, windows.ERROR_DUPLICATE_SERVICE_NAME) ||
+		errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE)
+}
+
+// tunnelServiceNames returns the names of the services of the tunnel called
+// name that exist: tunnelServiceBaseName's first, then any fresh ones.
+func tunnelServiceNames(m *mgr.Mgr, name string) ([]string, error) {
+	all, err := m.ListServices()
+	if err != nil {
+		return nil, err
+	}
+	return matchTunnelServiceNames(all, tunnelServiceBaseName(name)), nil
+}
+
+// matchTunnelServiceNames returns the names in all that are base or a fresh
+// name made from it (freshTunnelServiceName), base first. Service names
+// are case-insensitive.
+func matchTunnelServiceNames(all []string, base string) []string {
+	var names, fresh []string
+	for _, serviceName := range all {
+		if strings.EqualFold(serviceName, base) {
+			names = append(names, serviceName)
+			continue
+		}
+		if len(serviceName) <= len(base)+len(freshTunnelServiceSeparator) || !strings.EqualFold(serviceName[:len(base)], base) {
+			continue
+		}
+		suffix, ok := strings.CutPrefix(serviceName[len(base):], freshTunnelServiceSeparator)
+		if _, err := hex.DecodeString(suffix); ok && err == nil && suffix != "" {
+			fresh = append(fresh, serviceName)
+		}
+	}
+	return append(names, fresh...)
+}
+
+// serviceMarkedForDelete reports whether service has been deleted but is
+// held open. Changing nothing in its config fails then.
+func serviceMarkedForDelete(service *mgr.Service) bool {
+	err := windows.ChangeServiceConfig(service.Handle, windows.SERVICE_NO_CHANGE, windows.SERVICE_NO_CHANGE,
+		windows.SERVICE_NO_CHANGE, nil, nil, nil, nil, nil, nil, nil)
+	return errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE)
+}
+
+// openTunnelService opens the service of the tunnel called name that isn't
+// marked for deletion: the one under its own name or a fresh one.
+func openTunnelService(m *mgr.Mgr, name string) (*mgr.Service, string, error) {
+	base := tunnelServiceBaseName(name)
+	service, err := m.OpenService(base)
+	if err == nil {
+		if !serviceMarkedForDelete(service) {
+			return service, base, nil
+		}
+		service.Close()
+	}
+	names, listErr := tunnelServiceNames(m, name)
+	if listErr != nil {
+		return nil, "", listErr
+	}
+	for _, serviceName := range names {
+		if strings.EqualFold(serviceName, base) {
+			continue
+		}
+		s, err := m.OpenService(serviceName)
+		if err != nil {
+			continue
+		}
+		if !serviceMarkedForDelete(s) {
+			return s, serviceName, nil
+		}
+		s.Close()
+	}
+	return nil, "", windows.ERROR_SERVICE_DOES_NOT_EXIST
+}
+
+// removeTunnelService restricts, stops and deletes the tunnel service
+// serviceName. wasMarked reports that it was marked for deletion already.
+func removeTunnelService(m *mgr.Mgr, serviceName string) (wasMarked bool, err error) {
+	service, err := m.OpenService(serviceName)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+			return false, nil
+		}
+		if errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
+			return true, nil
+		}
+		return false, err
+	}
+	defer service.Close()
+	// A service from before tunnel services were restricted, or one someone
+	// else created under this name, gets the restricted permissions first,
+	// so no new handle can be opened on it.
+	if err := restrictService(service); err != nil {
+		logger.Warn("Tunnel service %s: restricting its permissions failed: %v", serviceName, err)
+	}
+	wasMarked = serviceMarkedForDelete(service)
+	status, err := service.Query()
+	if err != nil && !errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
+		return wasMarked, err
+	}
+	if err == nil && status.State != svc.Stopped {
+		if stopErr := stopTunnelService(service, serviceName); stopErr != nil {
+			return wasMarked, stopErr
+		}
+	}
+	if err := service.Delete(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
+		return wasMarked, err
+	}
+	return wasMarked, nil
+}
+
 // tunnelRunning reports whether the tunnel service called name is running.
 func tunnelRunning(name string) bool {
 	m, err := serviceManager()
 	if err != nil {
 		return false
 	}
-	serviceName := config.AppID + "Tunnel$" + sanitizeServiceName(name)
-	if len(serviceName) > 80 {
-		serviceName = serviceName[:80]
-	}
-	service, err := m.OpenService(serviceName)
+	service, _, err := openTunnelService(m, name)
 	if err != nil {
 		return false
 	}
@@ -473,35 +683,50 @@ func UninstallTunnel(name string) error {
 		return err
 	}
 
-	serviceName := config.AppID + "Tunnel$" + sanitizeServiceName(name)
-	if len(serviceName) > 80 {
-		serviceName = serviceName[:80]
-	}
-
-	service, err := m.OpenService(serviceName)
+	// The service under the tunnel's own name and any fresh one
+	// (InstallTunnel).
+	names, err := tunnelServiceNames(m, name)
 	if err != nil {
-		if err == windows.ERROR_SERVICE_DOES_NOT_EXIST {
-			return nil // Already uninstalled
+		return err
+	}
+	if len(names) == 0 {
+		return nil // Already uninstalled
+	}
+	var errs []error
+	for _, serviceName := range names {
+		service, err := m.OpenService(serviceName)
+		if err != nil {
+			if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) && !errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
+				errs = append(errs, err)
+			}
+			continue
 		}
-		return err
+		if err := restrictService(service); err != nil {
+			logger.Warn("Tunnel service %s: restricting its permissions failed: %v", serviceName, err)
+		}
+		wasMarked := serviceMarkedForDelete(service)
+		// Wait for the service to actually stop, so the tunnel only reads as
+		// stopped once another one can be started.
+		if stopErr := stopTunnelService(service, serviceName); stopErr != nil {
+			logger.Error("Failed to stop tunnel service %s: %v", serviceName, stopErr)
+		}
+		// A tunnel that had to be terminated could not remove its DNS override.
+		removeStaleDNSOverride()
+		err = service.Delete()
+		service.Close()
+		if err != nil && !errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
+			errs = append(errs, err)
+			continue
+		}
+		if wasMarked {
+			continue // held open since an earlier removal; no use waiting
+		}
+		if err := waitForServiceDeleted(m, serviceName, serviceDeleteTimeout); err != nil {
+			logger.Warn("%v", err)
+		}
 	}
-	if err := restrictTunnelService(service); err != nil {
-		logger.Warn("Tunnel service %s: restricting its permissions failed: %v", serviceName, err)
-	}
-	// Wait for the service to actually stop, so the tunnel only reads as
-	// stopped once another one can be started.
-	if stopErr := stopTunnelService(service, serviceName); stopErr != nil {
-		logger.Error("Failed to stop tunnel service %s: %v", serviceName, stopErr)
-	}
-	// A tunnel that had to be terminated could not remove its DNS override.
-	removeStaleDNSOverride()
-	err = service.Delete()
-	service.Close()
-	if err != nil && err != windows.ERROR_SERVICE_MARKED_FOR_DELETE {
-		return err
-	}
-	if err := waitForServiceDeleted(m, serviceName, serviceDeleteTimeout); err != nil {
-		logger.Warn("%v", err)
+	if len(errs) > 0 {
+		return errors.Join(errs...)
 	}
 
 	// Clean up config file
@@ -519,19 +744,20 @@ const (
 	// before one of the same name is created again.
 	serviceDeleteWaitTimeout = 30 * time.Second
 
-	// tunnelServiceSDDL gives SYSTEM and Administrators full control of a
+	// serviceSDDL gives SYSTEM and Administrators full control of a
 	// tunnel service and nobody else any access, not even to read its
 	// status, so no one else can hold a handle that keeps it from being
 	// deleted.
 	// Full control must include DC (SERVICE_CHANGE_CONFIG): mgr.OpenService
 	// asks for SERVICE_ALL_ACCESS, so without it the manager itself could no
-	// longer open, stop or delete the tunnel service.
-	tunnelServiceSDDL = "D:P(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)"
+	// longer open, stop or delete the tunnel service. The manager service
+	// gets the same (RestrictManagerService).
+	serviceSDDL = "D:P(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)"
 )
 
-// restrictTunnelService gives service the DACL tunnelServiceSDDL.
-func restrictTunnelService(service *mgr.Service) error {
-	sd, err := windows.SecurityDescriptorFromString(tunnelServiceSDDL)
+// restrictService gives service the DACL serviceSDDL.
+func restrictService(service *mgr.Service) error {
+	sd, err := windows.SecurityDescriptorFromString(serviceSDDL)
 	if err != nil {
 		return err
 	}

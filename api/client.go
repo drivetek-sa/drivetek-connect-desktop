@@ -415,10 +415,14 @@ func (c *APIClient) makeRequestCtx(ctx context.Context, ep *endpoint, method, pa
 	// Redirects aren't followed (see NewAPIClient), and the API has none.
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		logger.Warn("API: %s answered %d, a redirect; not following it", logURL, resp.StatusCode)
+		msg := "The server redirected the request to another address. Check the server address, and that it starts with https://."
+		if httpsAddr, ok := httpsUpgradeRedirect(ep.baseURL, resp.Header.Get("Location")); ok {
+			msg = fmt.Sprintf("This account's server address starts with http://, and the server now only answers at https://. Remove the account and add it again as %s.", httpsAddr)
+		}
 		return nil, resp, &APIError{
 			Type:    ErrorTypeHTTPError,
 			Status:  resp.StatusCode,
-			Message: "The server redirected the request to another address. Check the server address, and that it starts with https://.",
+			Message: msg,
 		}
 	}
 
@@ -431,6 +435,21 @@ func (c *APIClient) makeRequestCtx(ctx context.Context, ep *endpoint, method, pa
 	}
 
 	return data, resp, nil
+}
+
+// httpsUpgradeRedirect reports whether a redirect to location, answered for
+// a request to baseURL, moves a plain http:// server to https:// on the same
+// host, and returns the https:// address to use instead.
+func httpsUpgradeRedirect(baseURL, location string) (string, bool) {
+	base, err := url.Parse(baseURL)
+	if err != nil || !strings.EqualFold(base.Scheme, "http") || location == "" {
+		return "", false
+	}
+	loc, err := base.Parse(location)
+	if err != nil || !strings.EqualFold(loc.Scheme, "https") || !strings.EqualFold(loc.Hostname(), base.Hostname()) {
+		return "", false
+	}
+	return (&url.URL{Scheme: "https", Host: loc.Host}).String(), true
 }
 
 // parseResponse parses the API response and returns the data

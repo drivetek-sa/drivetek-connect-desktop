@@ -194,6 +194,9 @@ type API struct {
 	// See SetRestricted.
 	restricted  bool
 	socketOwner string
+	// Drivetek: ownerLifecycle keeps /exit and /switch-org on a restricted
+	// socket. See AllowOwnerLifecycle.
+	ownerLifecycle bool
 }
 
 // NewAPI creates a new HTTP server that listens on a TCP address
@@ -218,7 +221,8 @@ func NewAPISocket(socketPath string) *API {
 
 // SetRestricted (Drivetek) limits the socket to root/SYSTEM, administrators
 // and owner (a decimal UID on Unix, a SID string on Windows; empty allows only
-// the privileged accounts), and refuses /connect and /metadata. An app that
+// the privileged accounts), and refuses /connect, /metadata, /switch-org and
+// /exit. An app that
 // hands olm its TunnelConfig and device posture itself sets it, so another
 // local user cannot reach the tunnel and the owner cannot point it at another
 // server, turn on the subnet router or replace the posture. Call it before
@@ -226,6 +230,16 @@ func NewAPISocket(socketPath string) *API {
 func (s *API) SetRestricted(owner string) {
 	s.restricted = true
 	s.socketOwner = owner
+}
+
+// AllowOwnerLifecycle (Drivetek) keeps /exit and /switch-org on a socket
+// SetRestricted limits; /connect and /metadata stay refused. Off by default.
+// For an embedder that stops the tunnel with /exit and switches its org with
+// /switch-org itself, such as the CLI, whose `down` and org switch call them
+// on its own tunnel. Only root/SYSTEM, administrators and the owner can open
+// the socket, so this gives no one else a way in. Call it before Start.
+func (s *API) AllowOwnerLifecycle() {
+	s.ownerLifecycle = true
 }
 
 func NewAPIStub() *API {
@@ -275,14 +289,26 @@ func (s *API) Start() error {
 	if s.restricted {
 		mux.HandleFunc("/connect", handleRestricted)
 		mux.HandleFunc("/metadata", handleRestricted)
+		// Drivetek: the app switches orgs by restarting the tunnel with
+		// that org's settings, which /switch-org bypassed (it restarts
+		// with the current config and only a new org ID). /exit tore the
+		// tunnel down but left the status saying connected; the app never
+		// uses it and stops the tunnel with /disconnect.
+		if s.ownerLifecycle {
+			mux.HandleFunc("/switch-org", s.handleSwitchOrg)
+			mux.HandleFunc("/exit", s.handleExit)
+		} else {
+			mux.HandleFunc("/switch-org", handleRestricted)
+			mux.HandleFunc("/exit", handleRestricted)
+		}
 	} else {
 		mux.HandleFunc("/connect", s.handleConnect)
 		mux.HandleFunc("/metadata", s.handleMetadataChange)
+		mux.HandleFunc("/switch-org", s.handleSwitchOrg)
+		mux.HandleFunc("/exit", s.handleExit)
 	}
 	mux.HandleFunc("/status", s.handleStatus)
-	mux.HandleFunc("/switch-org", s.handleSwitchOrg)
 	mux.HandleFunc("/disconnect", s.handleDisconnect)
-	mux.HandleFunc("/exit", s.handleExit)
 	mux.HandleFunc("/health", s.handleHealth)
 	mux.HandleFunc("/rebind", s.handleRebind)
 	mux.HandleFunc("/power-mode", s.handlePowerMode)

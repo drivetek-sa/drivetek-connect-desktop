@@ -13,7 +13,7 @@ func TestStopCancelsPendingSwitchOrgStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.startTunnel(TunnelConfig{OrgID: "org"}, gen, true)
-	if o.tunnelRunning {
+	if o.tunnelRunning.Load() {
 		t.Fatal("the switch's start ran after a later stop")
 	}
 	if !o.lifecycleMu.TryLock() {

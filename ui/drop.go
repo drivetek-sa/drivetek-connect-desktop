@@ -124,6 +124,9 @@ var (
 	dropSkipListed map[string]bool
 	// dropFastWait is set when the last /.wait/ answered at once.
 	dropFastWait bool
+	// dropSawFiles is set when the round received files or the /.wait/
+	// after it reported files ready, so the next round may start at once.
+	dropSawFiles bool
 	// dropFailures puts a file that keeps failing on hold (drop.Failures),
 	// so it isn't downloaded again every round.
 	dropFailures = &drop.Failures{}
@@ -155,12 +158,24 @@ func kickDrop() {
 	}
 }
 
-// startDrop starts the Drop loop; it runs for the life of the UI.
+// startDrop starts the Drop loop; it runs for the life of the UI. Rounds
+// start at least dropPollInterval apart unless the last one received files
+// or a /.wait/ reported new ones: kicks (tunnel state changes, "receive
+// now" from the bar widget) and a server whose /.wait/ answers at once can't
+// drive a tight loop.
 func startDrop() {
 	go func() {
 		for {
+			started := time.Now()
 			dropRoundOnce()
 			dropPause()
+			dropMu.Lock()
+			sawFiles := dropSawFiles
+			dropSawFiles = false
+			dropMu.Unlock()
+			if wait := dropPollInterval - time.Since(started); !sawFiles && wait > 0 {
+				time.Sleep(wait)
+			}
 		}
 	}()
 }
@@ -190,6 +205,9 @@ func dropPause() {
 	useWait := base != "" && dropReadyInbox == key && time.Now().After(dropNoWaitUntil)
 	dropMu.Unlock()
 	if !useWait {
+		dropMu.Lock()
+		dropFastWait = false
+		dropMu.Unlock()
 		dropSleep(dropPollInterval)
 		return
 	}
@@ -219,6 +237,9 @@ func dropPause() {
 		if dropWaitReady == nil {
 			dropWaitReady = []string{}
 		}
+		if len(dropWaitReady) > 0 {
+			dropSawFiles = true
+		}
 		// A wait answered at once is normal now and then (the first one, or
 		// a file that was ready already), but a server that always does
 		// would drive a tight loop: after two in a row, wait out
@@ -232,15 +253,15 @@ func dropPause() {
 			return
 		}
 	case kicked:
-		dropWaitReady = nil
+		dropWaitReady, dropFastWait = nil, false
 	case errors.Is(err, drop.ErrNoWait):
-		dropWaitReady = nil
+		dropWaitReady, dropFastWait = nil, false
 		dropNoWaitUntil = time.Now().Add(dropRediscoverAfter)
 		logger.Debug("Drop: %s has no /.wait/; polling every %v", base, dropPollInterval)
 	default:
 		// The inbox is gone or the server can't be reached: the next round
 		// finds out and reports it. Don't spin on a failing wait.
-		dropWaitReady, dropWaitState = nil, ""
+		dropWaitReady, dropWaitState, dropFastWait = nil, "", false
 		dropMu.Unlock()
 		dropSleep(dropPollInterval)
 		return
@@ -464,6 +485,9 @@ func dropServe(base string) {
 	dropReportHeld(me, dropFailures.Record(got, err))
 	dropMu.Lock()
 	dropNoteSkipsLocked(got)
+	if len(got) > 0 {
+		dropSawFiles = true
+	}
 	dropMu.Unlock()
 	if len(got) > 0 {
 		dropReceived(got, dir)
@@ -552,8 +576,9 @@ func dropErrText(err error) string {
 // dropLogCollectErr logs a collect error (text, "" for none this round):
 // each problem once, and new ones at most once a minute (the rest at debug
 // level), so a server that keeps changing its files can't flood the log. One
-// held back is logged once the minute is over, so a new lasting error isn't
-// hidden behind the last one logged.
+// held back is logged once the minute is over if it (or another) still
+// happens, so a new lasting error isn't hidden behind the last one logged;
+// a clean round drops it, as it no longer applies.
 func dropLogCollectErr(me, text string) {
 	errs, debug := dropCollectErrLogLines(text, time.Now())
 	for _, e := range errs {
@@ -569,6 +594,10 @@ func dropLogCollectErr(me, text string) {
 func dropCollectErrLogLines(text string, now time.Time) (errs []string, debug string) {
 	dropMu.Lock()
 	defer dropMu.Unlock()
+	if text == "" {
+		dropCollectErrHeld = ""
+		return nil, ""
+	}
 	quiet := now.Sub(dropLastCollectErrAt) < dropCollectErrLogEvery
 	if held := dropCollectErrHeld; held != "" && !quiet && held != text {
 		errs = append(errs, held)

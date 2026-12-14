@@ -54,9 +54,20 @@ func SpawnWatchdog(cfg SpawnWatchdogConfig) (*exec.Cmd, error) {
 	if logTarget == "" {
 		logTarget = os.DevNull
 	}
-	logFile, err := os.OpenFile(logTarget, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	// Drivetek: this runs as root, and an embedder's log can be in a user's
+	// folder (the CLI's ~/.config/drivetek-connect-cli/logs/client.log under
+	// sudo). Upstream followed links there, so that user could point it at
+	// any file for root to append to. Now: never through a link, 0600 when
+	// created, and only a regular file with one name (or /dev/null).
+	logFile, err := os.OpenFile(logTarget, os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("watchdog: open log file: %w", err)
+	}
+	if logTarget != os.DevNull {
+		if err := checkWatchdogLog(logFile); err != nil {
+			_ = logFile.Close()
+			return nil, fmt.Errorf("watchdog: log file %s: %w", logTarget, err)
+		}
 	}
 	cmd.Stdin = nil
 	cmd.Stdout = logFile
@@ -91,4 +102,20 @@ func StopWatchdog(cmd *exec.Cmd) {
 		_ = cmd.Wait()
 		logger.Debug("DNS watchdog (pid=%d) reaped", pid)
 	}()
+}
+
+// checkWatchdogLog refuses a log that is not a regular file or has more
+// than one name (a hard link to another file) (Drivetek).
+func checkWatchdogLog(f *os.File) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("not a regular file")
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Nlink > 1 {
+		return fmt.Errorf("a hard link to another file")
+	}
+	return nil
 }

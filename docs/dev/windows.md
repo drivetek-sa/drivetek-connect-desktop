@@ -34,6 +34,12 @@ The service (`/managerservice`, `managers/service_windows.go`):
   not to its log file, which is in the folder it couldn't secure, and exits
   with code 1. The log is opened by handle (`logfile_windows.go`), refusing
   a reparse point or hard link, since users can create files in `logs`.
+- Gives its own service SYSTEM+Administrators-only permissions
+  (`RestrictManagerService`, also done by `InstallManager`; the MSI creates
+  it that way too, see below): Windows' default lets every user open it, and a handle held open keeps a deleted
+  service, so a repair or upgrade couldn't reinstall it. No standard user
+  needs it: the UI and CLI use the pipes, and only an elevated process opens
+  the SCM (`main_windows.go`).
 - Enables `SeTcbPrivilege` so `WTSQueryUserToken` works.
 - `startProcess(session)`: gets the user token, determines admin-ness (elevated,
   linked token, or Administrators member), creates 3 pipes, calls
@@ -59,7 +65,18 @@ The service (`/managerservice`, `managers/service_windows.go`):
 - On WTS logoff: kill that session's UI, stop tunnels the session started.
 - At start: installs a staged update first if appropriate (see
   [updates.md](updates.md)), then relaunches UIs recorded before an update,
-  then handles sessions already signed in.
+  then handles sessions already signed in. A staged install set off by a
+  UI launch or quit is held back while another user's UI or signed-in
+  user's tunnel is running (`otherUsersActiveForSession`).
+- At start it also stops and removes any running tunnel service whose
+  config names no owner (`stopUnownedTunnels`): only versions before owners
+  start those, and after an upgrade no UI could reach or stop one. Once
+  (marker `blockpage\old-ca-removed`), at a start with no tunnel running, it
+  takes the pre-1.7 block page CA out of the trusted roots
+  (`removeOldBlockPageCA`): `blockpage.Uninstall` on `%ProgramData%\olm\blockpage`.
+  That removes every olm CA by subject, the current one too; the next tunnel
+  re-adds the current one, which olm would otherwise never do while it is
+  trusted, so the old one would stay.
 - IPC `Quit` (inherited from wireguard-windows) sends on `quitManagersChan`,
   which stops the service **and uninstalls it** (`UninstallManager`). Nothing
   in the UI calls `IPCClientQuit` today; the tray Quit stops tunnels and exits
@@ -70,10 +87,10 @@ The service (`/managerservice`, `managers/service_windows.go`):
 
 | Area | Files | Notes |
 | --- | --- | --- |
-| Service install/uninstall, tunnel services | `managers/install_windows.go` | Tunnel service name `DrivetekConnectTunnel$<name>`; Wintun driver DLL shipped in MSI. Tunnel services get a DACL for SYSTEM and Administrators only (`tunnelServiceSDDL`), set right after `CreateService` and on any existing one found, since a handle anyone holds open keeps a deleted service, and its name, around. Every wait for a service to go away gives up after 30 s with an error. `CheckManagerLocation` also checks, by handle, that the exe and each folder up to Program Files is owned by SYSTEM, Administrators or TrustedInstaller and lets Users, Authenticated Users, Everyone and INTERACTIVE change none of it |
+| Service install/uninstall, tunnel services | `managers/install_windows.go` | Tunnel service name `DrivetekConnectTunnel$<name>`; Wintun driver DLL shipped in MSI. Tunnel and manager services get a DACL for SYSTEM and Administrators only (`serviceSDDL`), set right after `CreateService` and on any existing one found, since a handle anyone holds open keeps a deleted service, and its name, around. When the old tunnel service is still marked for deletion (already, or after a 30 s wait), the new one is created as `DrivetekConnectTunnel$<name>~<random hex>`; `tunnelServiceNames`/`openTunnelService` find either, so running, stop, uninstall and cleanup cover both. `CheckManagerLocation` also checks, by handle, that the exe, every entry in its folder (`wintun.dll` included) and each folder up to Program Files is owned by SYSTEM, Administrators or TrustedInstaller, and that only those (or OWNER RIGHTS) are allowed to write, append, delete, or change its DACL or owner (inherit-only entries skipped) |
 | UI process creation | `managers/uiprocess_windows.go` | env block from token, inherited handles via `EXTENDED_STARTUPINFO_PRESENT` |
-| Named pipes | `managers/ui_launcher_windows.go`, `managers/cli_secrets_pipe_windows.go` | All four are under `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\` (`manager-ui-launch`, `manager-ui-action`, `manager-cli-secrets`, `olm`), where only SYSTEM and administrators can create pipes, so no user can take a name first. The manager pipes' SDDL is `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;WD)`: Everyone may connect but not change the DACL or owner. ui-launch and ui-action refuse a session other than the caller's (`pipeClientSessionID`); CLI secrets identifies caller by client PID → token SID. The CLI fork dials the same cli-secrets and olm names. The OLM pipe allows only SYSTEM, Administrators and the tunnel's owner SID; the UI's `dialOLM` (`tunnel/olmsocket_windows.go`) also refuses a pipe whose server process isn't SYSTEM (or, when a standard user can't read that process's token, whose owner isn't SYSTEM or Administrators) |
-| Data folder | `config/secure_windows.go` | The manager service locks `%ProgramData%\DrivetekConnect` at startup, before logging: Users read, `Tunnels` SYSTEM+Admins only, `logs` create-and-append for Users, OWNER RIGHTS entries so owning something never gives WRITE_DAC. Entries not owned by SYSTEM/Admins, reparse points and hard links are renamed `*.untrusted-<time>`. All checks and DACLs go through handles opened on the entry itself (`FILE_FLAG_OPEN_REPARSE_POINT`) and nothing is propagated to existing children (files in `Tunnels` and `logs` are set one by one). An existing `updates` folder gets the updater's SDDL (`config.UpdatesDirSDDL`) and its files SYSTEM+Admins only. Files directly in the root (the machine-wide config, a legacy `pangolin.json`, the restart flag) get SYSTEM+Admins full, Users read, through their handles. `blockpage` (created if missing) is SYSTEM+Admins only; tunnels keep the DNS block page CA in `blockpage\ca` (olm's `BlockPageDir`, set in `tunnel/build.go`), not olm's default `%ProgramData%\olm\blockpage`, a tree users can create entries in. The `ca` level matters: olm restricts its CA folder's parent too, which must not be the root. Fails closed: if something can't be moved aside (each rename is retried for about 5s, and every stuck entry is listed, not just the first), or the root, `Tunnels` or `logs` isn't a SYSTEM/Admins-owned folder afterwards, the service doesn't run; the event log message names each path and says to close the app and delete or take ownership of it |
+| Named pipes | `managers/ui_launcher_windows.go`, `managers/cli_secrets_pipe_windows.go` | All four are under `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\` (`manager-ui-launch`, `manager-ui-action`, `manager-cli-secrets`, `olm`), where only SYSTEM and administrators can create pipes, so no user can take a name first. The manager pipes' SDDL is `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;WD)`: Everyone may read and write but not create another instance (FILE_APPEND_DATA, part of GW on a pipe) or change the DACL or owner, so clients dial with `GENERIC_READ|FILE_WRITE_DATA` (`managerPipeClientAccess`; the CLI fork must use the same for cli-secrets) and refuse a pipe not served by SYSTEM (`tunnel.CheckPipeServedBySystem`). ui-launch and ui-action refuse a session other than the caller's (`pipeClientSessionID`); ui-action and CLI secrets also identify the caller by client PID → token SID (time taken right after Accept, to refuse a reused PID), and ui-action requires that SID to be the session's user. The CLI fork dials the same cli-secrets and olm names. The OLM pipe allows only SYSTEM, Administrators and the tunnel's owner SID; the UI's `dialOLM` (`tunnel/olmsocket_windows.go`) also refuses a pipe whose server process isn't SYSTEM (or, when a standard user can't read that process's token, whose owner isn't SYSTEM or Administrators) |
+| Data folder | `config/secure_windows.go` | The manager service locks `%ProgramData%\DrivetekConnect` at startup, before logging: Users read, `Tunnels` SYSTEM+Admins only, `logs` create-and-append for Users, OWNER RIGHTS entries so owning something never gives WRITE_DAC. Entries not owned by SYSTEM/Admins, reparse points and hard links are renamed `*.untrusted-<time>`, except a machine config (`drivetek-connect.json`, `pangolin.json`) that is a single-link file owned by an account in Administrators (an admin who edited it as themselves): its contents go into a new SYSTEM-owned file with the root's file DACL, and the original is set aside (`adoptAdminConfigFile`). The folder is found with `FOLDERID_ProgramData`, not `%PROGRAMDATA%`. All checks and DACLs go through handles opened on the entry itself (`FILE_FLAG_OPEN_REPARSE_POINT`) and nothing is propagated to existing children (files in `Tunnels` and `logs` are set one by one). An existing `updates` folder gets the updater's SDDL (`config.UpdatesDirSDDL`) and its files SYSTEM+Admins only. Files directly in the root (the machine-wide config, a legacy `pangolin.json`, the restart flag) get SYSTEM+Admins full, Users read, through their handles. `blockpage` (created if missing) is SYSTEM+Admins only; tunnels keep the DNS block page CA in `blockpage\ca` (olm's `BlockPageDir`, set in `tunnel/build.go`), not olm's default `%ProgramData%\olm\blockpage`, a tree users can create entries in. The `ca` level matters: olm restricts its CA folder's parent too, which must not be the root. Fails closed: if something can't be moved aside (each rename is retried for about 5s, and every stuck entry is listed, not just the first), or the root, `Tunnels` or `logs` isn't a SYSTEM/Admins-owned folder afterwards, the service doesn't run; the event log message names each path and says to close the app and delete or take ownership of it |
 | Admin token | `managers/token_windows.go` | `userToken = windows.Token` |
 | Secrets | `managers/secretstore/dpapi_windows.go`, `filestore_windows.go` | DPAPI as SYSTEM; dir/file SDDL SYSTEM+Admins only. `Credentials` and each user's folder are checked (folder, not a reparse point, SYSTEM/Admins owner) and get their SDDL again on every use; otherwise the store fails |
 | Credential Manager migration | `secrets/migrate_windows.go` | moves old Credential Manager entries into the service store |
@@ -95,7 +112,11 @@ The service (`/managerservice`, `managers/service_windows.go`):
 
 - Installs `DrivetekConnect.exe`, `wintun.dll`, icons, desktop + start menu shortcuts.
 - `ServiceInstall` `DrivetekConnectManager` (auto start, `/managerservice`), started on
-  install, stopped on install/uninstall, removed on uninstall.
+  install, stopped on install/uninstall, removed on uninstall. Its
+  `PermissionEx` (`MsiLockPermissionsEx`, Windows Installer 5) creates it
+  with `serviceSDDL`'s DACL, SYSTEM and Administrators only, so there is
+  no window before its first start when any user can open it; the manager
+  still re-applies it when it starts (an install from before this MSI).
 - `MajorUpgrade` (downgrades refused). `Version` comes from `-d Version=X.Y.Z`
   (numeric only; CI strips `-rc.N`).
 - Custom actions: `UninstallCleanup` runs `DrivetekConnect.exe /uninstallcleanup` as
@@ -104,11 +125,14 @@ The service (`/managerservice`, `managers/service_windows.go`):
   and delete its key in `%ProgramData%\olm\blockpage`, where versions
   before the move to `%ProgramData%\DrivetekConnect\blockpage\ca` kept it.
   The key is left alone if that folder or its parent isn't owned by
-  SYSTEM/Administrators or is a link; the NRPT cleanup runs either way.
+  SYSTEM/Administrators or is a link; the NRPT cleanup (and, on Linux, the
+  DNS forwarding guard's removal) runs either way.
 - Custom actions: install WebView2 via bootstrapper when not present
   (registry search for machine/user WebView2), clean up an orphaned manager
   service from older installs (`WixToolset.Util.wixext`): two `WixQuietExec`
-  actions run `[System64Folder]sc.exe` stop and delete directly. Never run a
+  actions run `[System64Folder]sc.exe` stop and delete directly, only on a
+  fresh install or major upgrade (`NOT Installed`), never a repair, which a
+  standard user can start. Never run a
   command through `[%ComSpec]` or any `[%VAR]`: the installing user's
   environment sets them.
 - Build by hand: `scripts\build-msi.bat 1.0.3` on Windows.
@@ -124,7 +148,18 @@ secrets) fetches Wintun (pinned SHA256) and the WebView2 bootstrapper
 with WiX 5.0.2 from `drivetek-connect.wxs` around the signed exe;
 `windows-sign-msi` (`release` environment) signs the MSI, again only with a
 certificate. Each runs on a fresh runner, so WiX and what it downloads never
-share a machine with the certificate. `release` (`release` environment)
+share a machine with the certificate. Each job hands the next its files by
+artifact name plus a SHA-256 list in its job outputs, which the next checks
+first (`scripts/artifact-sums.sh`, `scripts/verify-artifact.sh`), since any
+job can replace an artifact. `windows-sign-msi` also reads the unsigned MSI
+read-only through msi.dll (`scripts/verify-msi.ps1`) and signs it only if it
+holds the signed exe by hash, the pinned `wintun.dll` and WiX util DLL, and
+custom actions, files, service (with its `MsiLockPermissionsEx` DACL) and
+registry values exactly as
+`drivetek-connect.wxs` at the tag declares them. Changing the `.wxs` needs no
+change there unless it uses something the script doesn't check yet (it says
+so); bumping WiX or Wintun means updating `WIX_UTIL_CA_X64_SHA256` and
+`WINTUN_DLL_SHA256` in that job. `release` (`release` environment)
 makes and signs `windows-latest.sig`; `publish-channel` deploys the update
 channel site to GitHub Pages with actions/deploy-pages (`github-pages`
 environment, no branch), where it is `windows-client/latest.sig`. See

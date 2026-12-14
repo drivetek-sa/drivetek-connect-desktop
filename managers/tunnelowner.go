@@ -52,7 +52,11 @@ const noSession = ^uint32(0)
 // reads the Owner in its config instead: tunnelHeldByOther, the owner's
 // StopAllTunnels, stopTunnelOfSignedOutOwner once the owner's last session
 // signs out, and stopActiveTunnels for an update.
+//
+// The Windows service calls it once when it starts, which also starts
+// gathering the device posture (startPostureRefresher).
 func adoptRunningTunnel() {
+	startPostureRefresher()
 	name := tunnel.DefaultTunnelName
 	if !tunnelRunning(name) {
 		return

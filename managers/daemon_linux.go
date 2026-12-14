@@ -190,7 +190,11 @@ func acceptDaemonConn(conn *net.UnixConn) {
 			conn.Close()
 			return
 		}
-		if !cached {
+		// A known user whose answer expired is let in without a slot and
+		// looked up again on the request's own goroutine (handleDaemonConn
+		// via localUIDKnown, which waits for a slot), so only UIDs never seen
+		// before compete for the slots taken here.
+		if !cached && !knownUIDExpired(uid) {
 			select {
 			case uidLookupSlots <- struct{}{}:
 				lookup = true
@@ -243,9 +247,9 @@ const (
 	uidUnknownTTL = 5 * time.Second
 )
 
-// maxUIDLookups bounds the remembered lookups. When the cache is full,
-// "no such user" and expired answers go first; a known user is dropped only
-// if every entry is a fresh known one, and then only the oldest.
+// maxUIDLookups bounds the remembered lookups. When the cache is full, the
+// oldest "no such user" answer goes; a known user is dropped only if every
+// entry is a known one, and then the oldest.
 const maxUIDLookups = 4096
 
 // maxConcurrentUIDLookups bounds the NSS lookups running at once, so many
@@ -283,6 +287,15 @@ func cachedUIDKnown(uid uint32, now time.Time) (known, cached bool) {
 	return l.known, true
 }
 
+// knownUIDExpired reports whether uid was a known user when last looked up
+// but that answer is no longer fresh.
+func knownUIDExpired(uid uint32) bool {
+	uidLookupsLock.Lock()
+	defer uidLookupsLock.Unlock()
+	l, ok := uidLookups[uid]
+	return ok && l.known && !l.fresh(time.Now())
+}
+
 // rememberUIDLookup records the answer for uid, made at now.
 func rememberUIDLookup(uid uint32, known bool, now time.Time) {
 	uidLookupsLock.Lock()
@@ -293,27 +306,26 @@ func rememberUIDLookup(uid uint32, known bool, now time.Time) {
 	uidLookups[uid] = uidLookup{known: known, at: now}
 }
 
-// evictUIDLookups makes room in the full cache (uidLookupsLock held) without
-// forgetting the users who are known: unknown and expired entries go, and
-// only if none is, the oldest entry.
+// evictUIDLookups makes room for one entry in the full cache (uidLookupsLock
+// held) without forgetting the users who are known: the oldest "no such
+// user" answer goes, and only if there is none, the oldest entry. One entry
+// at a time, so a flood of unknown UIDs can't clear the others' answers and
+// have them all looked up again.
 func evictUIDLookups(now time.Time) {
-	for uid, l := range uidLookups {
-		if !l.known || !l.fresh(now) {
-			delete(uidLookups, uid)
-		}
-	}
-	if len(uidLookups) < maxUIDLookups {
-		return
-	}
 	var oldest uint32
 	var oldestAt time.Time
-	first := true
+	found, foundUnknown := false, false
 	for uid, l := range uidLookups {
-		if first || l.at.Before(oldestAt) {
-			oldest, oldestAt, first = uid, l.at, false
+		switch {
+		case !l.known && (!foundUnknown || l.at.Before(oldestAt)):
+			oldest, oldestAt, found, foundUnknown = uid, l.at, true, true
+		case !foundUnknown && (!found || l.at.Before(oldestAt)):
+			oldest, oldestAt, found = uid, l.at, true
 		}
 	}
-	delete(uidLookups, oldest)
+	if found {
+		delete(uidLookups, oldest)
+	}
 }
 
 // lookupUID asks NSS whether uid has a passwd entry; ok is false when the
@@ -330,7 +342,10 @@ var lookupUID = func(uid uint32) (known, ok bool) {
 
 // resolveUID reports whether uid has a passwd entry, for a caller holding
 // a uidLookupSlots slot. Only an account that is definitely unknown counts
-// as such: a failed lookup lets the caller in and is not remembered.
+// as such: a failed lookup lets the caller in and is not remembered. A UID
+// in a range handed to user namespaces, containers or dynamic service users
+// (uidNeedsLoginRecord) also needs a logind user record: NSS modules such as
+// nss-systemd give those passwd entries too, and none is a person.
 func resolveUID(uid uint32) bool {
 	// Another request may have looked it up meanwhile.
 	if known, cached := cachedUIDKnown(uid, time.Now()); cached {
@@ -340,12 +355,42 @@ func resolveUID(uid uint32) bool {
 	if !ok {
 		return true
 	}
+	if known && uidNeedsLoginRecord(uid) && !uidHasLoginRecord(uid) {
+		logger.Debug("Daemon: refusing uid %d: a namespace, container or dynamic UID with no logind user", uid)
+		known = false
+	}
 	rememberUIDLookup(uid, known, time.Now())
 	if !known {
 		// Debug: a user namespace can bring tens of thousands of these.
 		logger.Debug("Daemon: refusing uid %d, which has no passwd entry", uid)
 	}
 	return known
+}
+
+// systemd's UID ranges (systemd's UIDS-GIDS.md, userdb dispositions
+// "dynamic" and "container"): DynamicUser= services and nspawn containers.
+const (
+	dynamicUIDFirst   = 61184
+	dynamicUIDLast    = 65519
+	containerUIDFirst = 524288
+	containerUIDLast  = 1879048191
+)
+
+// uidNeedsLoginRecord reports whether uid falls in a subordinate range in
+// /etc/subuid or in systemd's dynamic or container ranges.
+func uidNeedsLoginRecord(uid uint32) bool {
+	if (uid >= dynamicUIDFirst && uid <= dynamicUIDLast) || (uid >= containerUIDFirst && uid <= containerUIDLast) {
+		return true
+	}
+	return inSubordinateRange(uid, subordinateRanges())
+}
+
+// uidHasLoginRecord reports whether logind has a user record for uid, which
+// it has while they have a session (or linger). When logind can't be asked
+// the answer is no, so a doubtful UID is refused. Replaced in tests.
+var uidHasLoginRecord = func(uid uint32) bool {
+	props := loginctlProperties("show-user", strconv.FormatUint(uint64(uid), 10), "UID")
+	return props["UID"] == strconv.FormatUint(uint64(uid), 10)
 }
 
 // localUIDKnown reports whether uid has a passwd entry (see resolveUID). At
@@ -491,7 +536,8 @@ func attachUI(conn *net.UnixConn, uid uint32, pid int32) {
 		return
 	}
 	// With automatic downloads on, a staged update is installed when the UI
-	// launches unless another user's UI is running, as on Windows.
+	// launches unless another user's UI or tunnel is running, as on Windows
+	// (installStagedUpdate checks the tunnels).
 	if stagedUpdateInstalling() || (len(attachedUIs) == 0 && installStagedUpdate(uid, false, nil)) {
 		attachedUIsLock.Unlock()
 		logger.Info("UI for uid %d is waiting for an update to install", uid)
@@ -541,6 +587,13 @@ func attachUI(conn *net.UnixConn, uid uint32, pid int32) {
 			keepAliveUIDetached(uid)
 		}
 	}()
+}
+
+// userKeyForSession returns the user key (the UID as a string) for a
+// "session", which on Linux is a UID, for installStagedUpdate's check that
+// no other user is using the app.
+func userKeyForSession(uid uint32) string {
+	return strconv.FormatUint(uint64(uid), 10)
 }
 
 // quitSignOutGrace is how long after a UI goes away the daemon waits before

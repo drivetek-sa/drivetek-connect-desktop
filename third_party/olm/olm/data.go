@@ -13,7 +13,7 @@ func (o *Olm) handleWgPeerAddData(msg websocket.WSMessage) {
 	logger.Debug("Received add-remote-subnets-aliases message: %s", msg.Data)
 
 	// Check if tunnel is still running
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring add-remote-subnets-aliases message")
 		return
 	}
@@ -22,6 +22,10 @@ func (o *Olm) handleWgPeerAddData(msg websocket.WSMessage) {
 	var addSubnetsData peers.PeerAdd
 	if err := json.Unmarshal(msg.Data, &addSubnetsData); err != nil {
 		logger.Error("Error unmarshaling add-remote-subnets data: %v", err)
+		return
+	}
+	// Drivetek: see maxSiteEntriesPerMessage.
+	if checkSiteEntries(msg.Type, len(addSubnetsData.RemoteSubnets)+len(addSubnetsData.Aliases)) != nil {
 		return
 	}
 
@@ -55,7 +59,7 @@ func (o *Olm) handleWgPeerRemoveData(msg websocket.WSMessage) {
 	logger.Debug("Received remove-remote-subnets-aliases message: %s", msg.Data)
 
 	// Check if tunnel is still running
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring remove-remote-subnets-aliases message")
 		return
 	}
@@ -64,6 +68,10 @@ func (o *Olm) handleWgPeerRemoveData(msg websocket.WSMessage) {
 	var removeSubnetsData peers.RemovePeerData
 	if err := json.Unmarshal(msg.Data, &removeSubnetsData); err != nil {
 		logger.Error("Error unmarshaling remove-remote-subnets data: %v", err)
+		return
+	}
+	// Drivetek: see maxSiteEntriesPerMessage.
+	if checkSiteEntries(msg.Type, len(removeSubnetsData.RemoteSubnets)+len(removeSubnetsData.Aliases)) != nil {
 		return
 	}
 
@@ -97,7 +105,7 @@ func (o *Olm) handleWgPeerUpdateData(msg websocket.WSMessage) {
 	logger.Debug("Received update-remote-subnets-aliases message: %s", msg.Data)
 
 	// Check if tunnel is still running
-	if !o.tunnelRunning {
+	if !o.tunnelRunning.Load() {
 		logger.Debug("Tunnel stopped, ignoring update-remote-subnets-aliases message")
 		return
 	}
@@ -106,6 +114,11 @@ func (o *Olm) handleWgPeerUpdateData(msg websocket.WSMessage) {
 	var updateSubnetsData peers.UpdatePeerData
 	if err := json.Unmarshal(msg.Data, &updateSubnetsData); err != nil {
 		logger.Error("Error unmarshaling update-remote-subnets data: %v", err)
+		return
+	}
+	// Drivetek: see maxSiteEntriesPerMessage.
+	if checkSiteEntries(msg.Type, len(updateSubnetsData.NewRemoteSubnets)+len(updateSubnetsData.OldRemoteSubnets)+
+		len(updateSubnetsData.NewAliases)+len(updateSubnetsData.OldAliases)) != nil {
 		return
 	}
 
@@ -159,7 +172,7 @@ func (o *Olm) handleWgPeerUpdateData(msg websocket.WSMessage) {
 func (o *Olm) handleSync(msg websocket.WSMessage) {
 	logger.Debug("Received sync message: %s", msg.Data)
 
-	if !o.registered {
+	if !o.registered.Load() {
 		logger.Warn("Not connected, ignoring sync request")
 		return
 	}
@@ -174,6 +187,11 @@ func (o *Olm) handleSync(msg websocket.WSMessage) {
 	var syncData SyncData
 	if err := json.Unmarshal(msg.Data, &syncData); err != nil {
 		logger.Error("Error unmarshaling sync data: %v", err)
+		return
+	}
+	// Drivetek: see maxSiteEntriesPerMessage.
+	if err := checkSiteEntries("olm/sync", siteEntries(syncData.Sites)); err != nil {
+		o.rejectFullSet("olm/sync", err)
 		return
 	}
 

@@ -60,14 +60,21 @@ can stop tunnels cleanly (restoring DNS/routes).
 
 Every connection: 10s deadline, `SO_PEERCRED` gives uid + pid, then one request byte.
 Only UIDs with a passwd entry are served (a user namespace's subordinate UIDs
-have none). The accept loop does no NSS lookup: it refuses a UID recently
-found unknown, takes one of the 4 lookup slots for a UID not in the cache
-without waiting (closing the connection when all are busy), and checks the
-per-UID and global allowances; the request's own goroutine then runs
-`user.LookupId` and gives the lookup slot back. Answers are cached, known for
-60s and unknown for 5s, since NSS (LDAP, SSSD) may not be up yet; a failed
-lookup lets the caller in. A full cache (4096) drops unknown and expired
-answers first, and a known user only if every entry is a fresh known one.
+have none). A UID inside an `/etc/subuid` range or systemd's dynamic
+(61184–65519, `DynamicUser=`) or container (524288–1879048191) ranges also
+needs a logind user record (`loginctl show-user`): nss-systemd gives those
+passwd entries too, and none is a person; when logind can't be asked such a
+UID is refused. The accept loop does no NSS lookup: it refuses a UID
+recently found unknown, admits a known UID whose answer expired without a
+slot (its request then waits for a slot and looks it up again before it is
+served), takes one of the 4 lookup slots for a UID never seen without
+waiting (closing the connection when all are busy), and checks the per-UID
+and global allowances; the request's own goroutine then runs
+`user.LookupId` and gives the lookup slot back. So only UIDs never seen
+compete for the slots. Answers are cached, known for 60s and unknown for
+5s, since NSS (LDAP, SSSD) may not be up yet; a failed lookup lets the
+caller in. A full cache (4096) drops its oldest unknown answer, one at a
+time, and the oldest entry only when none is unknown.
 
 | Byte | Request | Reply |
 | --- | --- | --- |
@@ -103,9 +110,10 @@ with a dead IPC; that case isn't handled.
 When the UI's IPC connection closes (`IPCServerListen` returns `done`):
 1. Remove from `attachedUIs`.
 2. `installStagedUpdateAfterQuit`: if a staged update exists, Always-On is off,
-   the daemon isn't stopping, wait 2s, check `loginctl show-user <uid>
-   --property=State` is `active`/`online` (so sign-out/crash-at-logout doesn't
-   count as quit), and no other UI is attached → install silently.
+   the daemon isn't stopping, wait 2s, check the user is still signed in at
+   the computer (`userSignedIn`, the same session check as for tunnel owners
+   below, so sign-out/crash-at-logout doesn't count as quit), and no other UI
+   is attached → install silently.
 3. Otherwise `keepAliveUIDetached`: after 1s, wake the Always-On keepalive
    (below), which starts the UI again if Always-On is on.
 
@@ -114,12 +122,19 @@ The UI's Quit clears Always-On first, so a quit doesn't trigger a relaunch.
 Whether a tunnel's owner is still signed in (so others can't replace or stop
 it: `tunnelHeldByOther`, the keepalive's `userTunnels`) is
 `userKeySessions` in `managers/install_linux.go`: the owner needs a logind
-session with `Class=user` in state `active` or `online`
-(`loginctl list-sessions`, then `show-session` for each). `/run/user/<uid>`
+session with `Class=user` in state `active` or `online` that is either
+graphical (`Type` `x11`/`wayland`, local or remote, so xrdp and GNOME Remote
+Login count) or local (`Remote=no`) and on a seat (`loginctl list-sessions`,
+then `show-session` for each). An SSH session, `ssh localhost` included,
+doesn't count, so a user (or anyone with their key) can't keep a signed-out
+owner's tunnel up with one. `/run/user/<uid>`
 and the user's own `State` don't count: both stay while the user lingers
 (`loginctl enable-linger`, open to every user by default) or while a closed
 session's processes live on (`KillUserProcesses=no`). When logind can't be
-asked the owner counts as signed in.
+asked the owner counts as signed in. `StartTunnel` checks the same, under
+`tunnelOwnershipLock`, for the caller right before it starts the tunnel,
+so a connect still on its way when its user signs out (the server settings
+fetch and the posture take seconds) doesn't start a tunnel nobody owns.
 
 ### Always-On keepalive (Drivetek, `managers/keepalive_linux.go`)
 
@@ -208,7 +223,23 @@ tested. `deb purge` deletes `/var/lib/drivetek-connect-client`.
 
 Ported from `../cli/internal/fingerprint` on 2026-11-02, then deliberately
 diverged (owner: "They should be separate on purpose", 2026-11-06). Gathered by
-the root daemon, cached, refreshed every 3h.
+the root daemon when it starts, when a UI attaches (unless the last one is
+under 30s old), again for every `StartTunnel` (waiting up to 1.5s, else the
+last one is sent and the refresh finishes in the background; with none yet,
+up to 10s, else the connect is refused) and every 3h; concurrent refreshes share one (`startPostureRefresh` in
+`managers/ipc_server.go`). A running tunnel keeps the posture it started
+with: olm has no internal path to take a new one, so a change (say the
+firewall turned off) reaches the server at the next connect.
+
+- Firewall: an active ufw or firewalld, or an input-hook `filter` chain
+  (ip, ip6 or inet) that drops traffic, by policy or by a drop/reject rule
+  or verdict map (`vmap`, inline or named) entry in it or a chain it jumps
+  to (`nft -j list ruleset`); for iptables-legacy, `iptables -S` with an
+  INPUT DROP policy or a DROP/REJECT rule in INPUT or a user chain INPUT
+  jumps to (one level). The tunnel's
+  own `olm_*` tables and NetworkManager's `nm-shared-*` tables are ignored.
+  Upstream's CLI counts any nftables or iptables rule, so the tunnel's DNS
+  proxy table alone read as a firewall.
 
 - Reports: root filesystem on dm-crypt (follows LVM/device-mapper; the CLI
   instead says true if *any* crypt device exists), firewall, TPM (`/dev/tpm0` or
@@ -240,8 +271,9 @@ repository):
   `managers/cli_secrets.go`: u32 length + account user id → u32 status, u32
   length, JSON payload or error).
 - The tunnel's OLM API is `/run/drivetek-connect-client/olm.sock` (Windows
-  `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\olm`). The socket is 0666, but olm checks each
-  connection's `SO_PEERCRED` and serves only root and the tunnel's owner
+  `\\.\pipe\ProtectedPrefix\Administrators\DrivetekConnect\olm`). The socket is 0600 and
+  owned by the tunnel's owner, and olm also checks each connection's
+  `SO_PEERCRED` and serves only root and that owner
   (`third_party/olm/api/api_peercred_linux.go`).
 - Accounts are in `accounts.json` in the user config folder,
   `~/.config/drivetek-connect-client` (Windows

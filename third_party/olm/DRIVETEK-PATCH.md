@@ -37,15 +37,42 @@ Upstream `main` still had the bug on 13 December 2026 (at `4bd0c91`).
 From the fork's security sweep. Each is marked `Drivetek` in the code.
 
 - **Restricted API** (`api/api.go` `SetRestricted`, `olm.OlmConfig.RestrictAPI`
-  and `APISocketOwner`, `api/api_unix.go`, `api/api_peercred_linux.go`,
+  and `APISocketOwner`, `api/api_unix.go`, `api/api_peercred_unix.go`,
+  `api/api_peercred_linux.go`, `api/api_peercred_darwin.go`,
   `api/api_peercred_other.go`, `api/api_windows.go`). Upstream's socket is
   0666 and its pipe allows Everyone, so any local user could `/disconnect`
   then `/connect` the root/SYSTEM tunnel to their own server, with
   `subnetRouter` turning on IP forwarding, or fake the posture with
   `/metadata`. Restricted, Linux serves only connections whose `SO_PEERCRED`
   UID is root or the owner, Windows gives the pipe a DACL of SYSTEM,
-  Administrators and the owner SID, and both refuse `/connect` and
-  `/metadata` with 403. Tests: `api/restricted_linux_test.go`.
+  Administrators and the owner SID, and both refuse `/connect`,
+  `/metadata`, `/switch-org` and `/exit` with 403. `/switch-org` restarted
+  the tunnel with the running config and only a new org ID, past the
+  app's per-org settings (the app switches orgs by restarting the tunnel
+  itself); `/exit` tore the tunnel down but left the status saying
+  connected, and the app never used it. Tests:
+  `api/restricted_linux_test.go`.
+- **Owner lifecycle on a restricted API** (`api.AllowOwnerLifecycle`,
+  `olm.OlmConfig.RestrictAPIOwnerLifecycle`, default off; the desktop app
+  leaves it off). An embedder that sets it keeps `/exit` and `/switch-org`
+  on the restricted socket, still refusing `/connect` and `/metadata`. The
+  CLI fork (`drivetek-connect-cli`, which vendors this folder) needs it:
+  its `down` stops its own tunnel with `/exit` (its `OnExit` ends the
+  process, so the status question doesn't arise) and its org switch calls
+  `/switch-org`. Only root/SYSTEM, administrators and the owner can open the
+  socket, so this lets nobody else in. macOS now checks the owner too
+  (`api/api_peercred_darwin.go`, `LOCAL_PEERCRED`): a restricted socket there
+  was chmod 0600 and root-owned, ignoring the owner, so the CLI's user
+  couldn't reach their own tunnel; it now gets the Linux treatment (0600,
+  chowned to the owner UID, peer UID checked on accept). Test:
+  `TestRestrictedOwnerLifecycle`.
+- **Watchdog log** (`SpawnWatchdog` in `dns/override/watchdog_spawn_unix.go`;
+  the desktop app doesn't start the watchdog). root opened
+  `SpawnWatchdogConfig.LogFile` following links, mode 0644, and the CLI passes
+  its client log, which under sudo is in the invoking user's home, so that
+  user could have root append to any file. It is now opened with
+  `O_NOFOLLOW` (0600 when created) and refused unless it is a regular file
+  with one name (or `/dev/null`). Test: `TestSpawnWatchdogRefusesLinkedLog`.
 - **Block page CA folder** (`blockpage/cadir*.go`, called from
   `loadOrCreateCA`). Upstream restricts the folder only when it creates the
   CA, so a user who created `%ProgramData%\olm\blockpage` first could plant a
@@ -231,11 +258,12 @@ From the fork's security sweep. Each is marked `Drivetek` in the code.
   stop and a new start leaves the new tunnel alone. `olm/restart` stops under the lock only if its client is
   still current, then starts with `startTunnel(cfg, gen, true)` and the
   `stopGen` of that stop, so a `/disconnect` or `/switch-org` in between is
-  no longer undone. `Close` never waits for the websocket's goroutines,
-  which is what lets a handler take the lock. Tests:
+  no longer undone. `Close` waits for the websocket's running handler
+  (see "Handlers finish before teardown"), so the handlers that take the
+  lock run on their own goroutine. Tests:
   `olm/close_race_test.go` (run with `-race`).
 - **Restricted socket mode** (`api/api_unix.go`,
-  `restrictListener` in `api/api_peercred_linux.go`). A restricted socket was
+  `restrictListener` in `api/api_peercred_unix.go`). A restricted socket was
   0666 and filtered by `SO_PEERCRED` only after accept, so any local user
   could fill the listen backlog. It is now 0600 and owned by the owner UID
   (root-only without an owner; root always connects), never 0666 even
@@ -358,9 +386,150 @@ From the fork's security sweep. Each is marked `Drivetek` in the code.
   choosing. Allowed IPs must parse as prefixes and endpoints may contain no
   whitespace, control characters or `=`, and must parse as ip:port
   (`CheckEndpoint`, in `ConfigurePeer` and `connectExitNode`). `AddPeer`,
-  `UpdatePeer` (`checkSiteAllowedIPs`), `AddRemoteSubnet`, `AddAlias` and
+  `UpdatePeer` (`cleanSiteAllowedIPs`, see "Site checks before changes"),
+  `AddRemoteSubnet`, `AddAlias` and
   `addAllowedIp` check the allowed IPs before claiming or recording any, so
   a refused value no longer leaves a claim behind. Tests:
   `peers/uapi_values_test.go`.
+- **Wildcard patterns** (`matchWildcard`, `CheckPattern`,
+  `ValidMatchDomains` in `dns/dns_records.go`; `AddRecord`, `NewDNSProxy`,
+  `SetMatchDomains`, `applyDNSConfigUpdate` in `olm/dns_config.go`,
+  `addDNSRecord` in `peers/manager.go`). Upstream matched alias and match
+  domain patterns with a recursive matcher that backtracked exponentially
+  in the stars: `************z` against a long name took hours, holding the
+  record store's read lock, so alias updates blocked inside `AddPeer`
+  (holding the peer manager's lock), DNS stopped, and a stop hung in the
+  peer manager's `Close` while holding `lifecycleMu`. The matcher is now an
+  iterative two-pointer glob match (pattern length times name length at
+  worst) with the same meaning (`*` any run of bytes including dots, `?`
+  one byte, a leading `*.` needs at least one byte before the dot), and a
+  pattern or record name over 253 characters (`MaxPatternLen`, not
+  counting a trailing dot) or with more than 16 stars (`MaxPatternStars`)
+  is refused with a log line: an alias record (`AddRecord`), or a match
+  domain from the server's `dnsConfig` (connect and `olm/wg/dns/update`)
+  or the local API's `/connect`. If none of the server's match domains is
+  valid the current list stays, since an empty one matches every name.
+  Tests: `dns/wildcard_match_test.go` (the old matcher kept as the
+  reference and compared on 200,000 random patterns and names).
+- **Handlers finish before teardown** (`WaitHandlers`, `RunHandler`,
+  `beginHandler` in `websocket/client.go`; `closeLocked`,
+  `handleAuthError` in `olm/olm.go`; `olm/terminate` registration).
+  Server message handlers run on the websocket read goroutine without
+  `lifecycleMu`, and a stop tore the tunnel down (setting `peerManager`,
+  `dnsProxy`, `middleDev`, `dev` to nil) while one was still running, so a
+  restart followed at once by a connect could panic mid-teardown in the
+  root/SYSTEM process or build a device, routes and DNS settings that
+  nothing removed. `closeLocked` now closes the websocket first and waits
+  for the running handler (`WaitHandlers`); after that the client runs no
+  handler, `OnConnect` or `OnTokenUpdate` callback. `olm/terminate` and
+  the auth error callback take `lifecycleMu` (through `closeFor`), so they
+  run on their own goroutine and the wait can't deadlock; they still
+  change the status and close only while their client is current.
+  `tunnelRunning` and `registered` are `atomic.Bool`, since handlers read
+  them while a stop writes them. A handler must not call `Close`,
+  `StopTunnel` or `SwitchOrg` on its own goroutine. Tests:
+  `olm/handler_wait_test.go`, `websocket/handlers_wait_test.go` (run with
+  `-race`).
+- **Exit node ping** (`olm/exitnode_ping.go`, the `olm/ping/exitNodes`
+  handler in `olm/olm.go`). The server's candidate exit nodes (up to
+  20,000 under the shape limits) were each HTTP-GET three times from the
+  root/SYSTEM process by newt's `exitnode.PingExitNodes`, 5 s a try,
+  following redirects, one after another on the read goroutine, and each
+  error's text went back to the server in `pingResults`: a scanner of the
+  client's LAN and loopback with the results reported, and hours of
+  blocked messages. Now `pingExitNodes` (newt is unchanged) pings at most
+  16 nodes (`maxPingExitNodes`; the rest are left out), concurrently,
+  under one 10 s deadline, on its own goroutine; the registration it sends
+  runs through `RunHandler`, so a stop waits for it or it doesn't run. The
+  dialer resolves the host and refuses it unless every address is public
+  (not private, loopback, link-local, multicast or unspecified), then
+  dials a checked address, so DNS can't switch it after the check;
+  redirects are not followed and no proxy is used; a failure is sent as
+  `ping failed` and logged locally. A single exit node is still reported
+  unpinged. Private (RFC 1918, ULA) addresses are allowed when the
+  tunnel's own server (`TunnelConfig.Endpoint`) resolves to private
+  addresses only (`serverOnPrivateNetwork`: a LAN-only deployment, whose
+  nodes share the network of a server the client already trusts).
+  Otherwise a node at a private address isn't contacted and is left
+  unmeasured: it is dropped from `pingResults` when another node answered,
+  and when none did, the first unmeasured node (the previously connected
+  one, if any) is sent alone, latency 0 and no error, as newt sends a
+  single node, so the server (which skips nodes with an error) still
+  registers the client. Loopback, link-local, multicast and unspecified
+  addresses are always refused and reported as `ping failed`. What the
+  server can still learn is one bit per registration: whether a name it
+  offers resolves to a private address here. Tests:
+  `olm/exitnode_ping_test.go`.
+- **Registration interval race** (`registerMu` in `olm/olm.go`). The exit
+  node ping's registration (its own goroutine, through `RunHandler`) set
+  `stopRegister`/`updateRegister` while `handleConnect` on the read
+  goroutine cleared them, unsynchronized; both, the websocket `OnConnect`
+  check and the teardown now take `registerMu`, and the registration checks
+  `registered` under it. Run `go test -race ./olm/`.
+- **Subnet and alias counts** (`olm/site_limits.go`; connect, sync, peer
+  add and update, and the `data` add, remove and update handlers;
+  `siteClaims`, `siteOwned`, `subnetRefs` in `peers/manager.go`). Under
+  the shape limits a connect could carry about 480,000 remote subnets,
+  each a route through newt's `AddIPv4IncludedRoute`, which scans every
+  route added so far for a duplicate, and `RemovePeer` and `UpdatePeer`
+  scanned every peer's subnets and every claim. A message with more than
+  50,000 subnets and aliases (`maxSiteEntriesPerMessage`) is now dropped
+  and logged; a dropped connect or sync also sets
+  `CONNECT_MESSAGE_TOO_LARGE` or `SYNC_MESSAGE_TOO_LARGE` in the status.
+  The peer manager keeps per-site indexes of claims and owned allowed IPs
+  (maintained by `claimAllowedIP`, `releaseAllowedIP`, `setOwnerLocked`,
+  `deleteOwnerLocked`), so removing a site and listing what it owns cost
+  its own entries, and counts the tracked sites per remote subnet
+  (`refSubnetsLocked`, `unrefSubnetsLocked`), so a route is added only
+  when no other site has it and removed with its last site: newt never
+  sees a duplicate, and repeated subnets within a site are dropped
+  (`cleanSiteAllowedIPs`). Per-site list edits (`AddRemoteSubnet`,
+  `removeAllowedIp`) still scan that site's list. The cap is per message;
+  many messages can still add up to more routes. Tests:
+  `TestCheckSiteEntries` (`olm`), `TestClaimIndexes`, `TestSubnetRefs`
+  (`peers/site_entries_test.go`).
+- **Site checks before changes** (`cleanSiteAllowedIPs`, `precheckSite`,
+  `AddPeer`, `UpdatePeer` in `peers/manager.go`; `ResolveSiteEndpoint`,
+  `configurePeerResolved`, `relayEndpoint` in `peers/peer.go`; the
+  unrelay handler in `olm/peer.go`). The allowed IP check refused a whole
+  site for one blank or space-padded subnet, which `ConfigurePeer` trims
+  and skips; entries are now trimmed, blank ones and repeated subnets
+  dropped, and a site without a public key (JIT, alias-only), which never
+  becomes a WireGuard peer, has its bad entries logged and dropped instead
+  of being refused. The endpoint is resolved and checked
+  (`CheckUAPIValue`, `CheckEndpoint`) and the server IP checked before the
+  lock, any alias record or claim, or (for an update) removing the old
+  WireGuard peer; the resolved endpoint goes into the peer's config unless
+  the relay state changed in between. If `ConfigurePeer` still fails, a
+  new site's claims and alias records are released. A relayed site was
+  rebuilt (on an update or a promotion) with its relay host and the
+  WireGuard port 51820; it now uses the relay port `RelayPeer` recorded,
+  which an update carries over from the old peer (`carryRelay`: the port
+  isn't on the wire) while it names the same relay host or none.
+  An unrelay whose endpoint doesn't resolve now leaves that site relayed
+  instead of calling `UnRelayPeer` with an empty endpoint. Tests:
+  `TestCleanSiteAllowedIPs`, `TestPrecheckRefusesBeforeChanges`,
+  `TestRelayEndpointKeepsRelayPort`, `TestCarryRelayKeepsRelayPort`
+  (`peers/site_entries_test.go`),
+  `TestBadAllowedIPsAreNotClaimed`.
+- **Keyed blocklist hash** (`hashLower`, `hashSeed` in
+  `dns/blocklist.go`). Entries were unkeyed 64-bit FNV-1a hashes, so whoever
+  writes a list could craft an entry colliding with a domain of its choice:
+  blocking it while the list shows something else, sending it to the block
+  page with a certificate from the local CA, or unblocking it through the
+  allow list. The hash is now `hash/maphash` with a random seed per
+  process (lists are rebuilt from names in each process, never stored as
+  hashes). Entries stay 8 bytes; the entry cap and the exact-size slice
+  are unchanged, and lookups still don't allocate. Test:
+  `TestHashLowerKeyed`.
+- **DNS proxy concurrency** (`maxInflight`, `acquireInflight` in
+  `dns/dns_proxy.go`). Each UDP query and TCP connection got its own
+  goroutine without limit, each able to wait seconds on an upstream. At
+  most 256 are served at once; past that a UDP query is dropped (the
+  client retries) and a TCP connection closed.
+- **Forward guard cleanup** (`RemoveForwardGuard` in
+  `dns/forward_guard_linux.go`, a no-op in `forward_guard_other.go`).
+  Removes the `olm_dns_proxy` nftables table, for the app's uninstall
+  cleanup after a run that didn't stop cleanly. Needs root.
 
 When bumping olm, re-apply these with the monitor fix above.

@@ -188,6 +188,12 @@ type Client struct {
 	pingStarted       bool                  // Flag to track if ping monitor has been started
 	pingStartedMux    sync.Mutex            // Protects pingStarted
 	pingDone          chan struct{}         // Channel to stop the ping monitor independently
+
+	// Drivetek: see WaitHandlers. handlerMu guards handlersStopped and
+	// every handlerWg.Add, so no handler starts once WaitHandlers has.
+	handlerMu       sync.Mutex
+	handlersStopped bool
+	handlerWg       sync.WaitGroup
 }
 
 type ClientOption func(*Client)
@@ -436,6 +442,54 @@ func (c *Client) Close() error {
 	}
 
 	return nil
+}
+
+// beginHandler reports whether a message handler or the OnConnect or
+// OnTokenUpdate callback may run, and counts it as running (Drivetek, see
+// WaitHandlers). Each true must be followed by endHandler.
+func (c *Client) beginHandler() bool {
+	c.handlerMu.Lock()
+	defer c.handlerMu.Unlock()
+	if c.handlersStopped {
+		return false
+	}
+	c.handlerWg.Add(1)
+	return true
+}
+
+func (c *Client) endHandler() { c.handlerWg.Done() }
+
+// WaitHandlers stops this client running message handlers and the
+// OnConnect and OnTokenUpdate callbacks, and waits for any already running
+// (Drivetek). Upstream's stop tore the tunnel down while a handler on the
+// read goroutine (a connect, say) was still building it, so a stop right
+// after a connect could panic on a field the teardown had set to nil, or
+// leave behind state the handler created after the teardown. Call it after
+// Close and before the teardown, never from a handler or those callbacks
+// (it would wait for itself); a handler that needs the caller's lock must
+// hand the work to its own goroutine. OnAuthError and OnMessageRejected are
+// not waited for.
+func (c *Client) WaitHandlers() {
+	if c == nil {
+		return
+	}
+	c.handlerMu.Lock()
+	c.handlersStopped = true
+	c.handlerMu.Unlock()
+	c.handlerWg.Wait()
+}
+
+// RunHandler runs fn now, on the caller's goroutine, as if it were a message
+// handler (Drivetek): it returns false without running fn once WaitHandlers
+// has started, and WaitHandlers waits for it. For work a handler moved off
+// the read goroutine that then changes tunnel state.
+func (c *Client) RunHandler(fn func()) bool {
+	if c == nil || !c.beginHandler() {
+		return false
+	}
+	defer c.endHandler()
+	fn()
+	return true
 }
 
 // Disconnect cleanly closes the websocket connection and suspends message intervals, but allows reconnecting later.
@@ -763,8 +817,9 @@ func (c *Client) establishConnection() error {
 		c.serverVersion = serverVersion
 		c.forceNewToken = false
 
-		if c.onTokenUpdate != nil {
+		if c.onTokenUpdate != nil && c.beginHandler() { // Drivetek: see WaitHandlers
 			c.onTokenUpdate(token, exitNodes)
+			c.endHandler()
 		}
 	}
 	token := c.token
@@ -868,10 +923,11 @@ func (c *Client) establishConnection() error {
 	// made to read a connection other than the one it was spawned for.
 	go c.readPumpWithDisconnectDetection(conn)
 
-	if c.onConnect != nil {
+	if c.onConnect != nil && c.beginHandler() { // Drivetek: see WaitHandlers
 		if err := c.onConnect(); err != nil {
 			logger.Error("websocket: OnConnect callback failed: %v", err)
 		}
+		c.endHandler()
 	}
 
 	return nil
@@ -1186,7 +1242,8 @@ func (c *Client) readPumpWithDisconnectDetection(conn *websocket.Conn) {
 			c.setConfigVersion(msg.ConfigVersion)
 
 			c.handlersMux.RLock()
-			if handler, ok := c.handlers[msg.Type]; ok {
+			// Drivetek: not once WaitHandlers has started (see there).
+			if handler, ok := c.handlers[msg.Type]; ok && c.beginHandler() {
 				// Mark that we're processing a message
 				c.processingMux.Lock()
 				c.processingMessage = true
@@ -1197,6 +1254,7 @@ func (c *Client) readPumpWithDisconnectDetection(conn *websocket.Conn) {
 
 				// Mark that we're done processing
 				c.processingWg.Done()
+				c.endHandler()
 				c.processingMux.Lock()
 				c.processingMessage = false
 				c.processingMux.Unlock()

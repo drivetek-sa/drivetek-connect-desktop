@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/fosrl/newt/logger"
 	"github.com/miekg/dns"
 )
 
@@ -51,6 +52,11 @@ func NewDNSRecordStore() *DNSRecordStore {
 // siteId is the site that owns this alias/domain
 // Automatically adds a corresponding PTR record for non-wildcard domains
 func (s *DNSRecordStore) AddRecord(domain string, ip net.IP, siteId int) error {
+	// Drivetek: alias names come from the server and may be patterns; refuse
+	// ones past the limits before they reach matchWildcard.
+	if err := CheckPattern(domain); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -428,71 +434,101 @@ func removeIP(ips []net.IP, toRemove net.IP) []net.IP {
 	return result
 }
 
+// Drivetek: limits on a wildcard pattern (or record name) from the server or
+// the local API. Upstream matched patterns with a recursive backtracking
+// matcher, exponential in the number of stars: `************z` (12 stars)
+// against a long name took hours while holding the record store's read lock,
+// which blocked alias updates (and with them the peer manager, DNS, and a
+// tunnel stop). The matcher is now iterative (matchWildcard), and these caps
+// keep even its worst case (pattern length times name length) small.
+const (
+	// MaxPatternLen is the longest pattern or name accepted, not counting a
+	// trailing dot: the longest a DNS name can be.
+	MaxPatternLen = 253
+	// MaxPatternStars is the most '*' wildcards a pattern may hold.
+	MaxPatternStars = 16
+)
+
+// CheckPattern refuses a pattern or record name that is empty, longer than
+// MaxPatternLen, or has more than MaxPatternStars stars (Drivetek).
+func CheckPattern(pattern string) error {
+	name := strings.TrimSuffix(pattern, ".")
+	if name == "" {
+		return fmt.Errorf("empty domain pattern")
+	}
+	if len(name) > MaxPatternLen {
+		return fmt.Errorf("domain pattern is %d characters, over the %d limit", len(name), MaxPatternLen)
+	}
+	if n := strings.Count(name, "*"); n > MaxPatternStars {
+		return fmt.Errorf("domain pattern has %d wildcards, over the %d limit", n, MaxPatternStars)
+	}
+	return nil
+}
+
+// ValidMatchDomains returns the patterns that pass CheckPattern, logging
+// each one it drops (Drivetek). Used wherever match domains are accepted.
+func ValidMatchDomains(patterns []string) []string {
+	if len(patterns) == 0 {
+		return patterns
+	}
+	valid := make([]string, 0, len(patterns))
+	for _, p := range patterns {
+		if err := CheckPattern(p); err != nil {
+			logger.Error("Ignoring match domain %q: %v", truncatePattern(p), err)
+			continue
+		}
+		valid = append(valid, p)
+	}
+	return valid
+}
+
+// truncatePattern bounds how much of a refused pattern goes into a log line.
+func truncatePattern(p string) string {
+	if len(p) > 64 {
+		return p[:64] + "..."
+	}
+	return p
+}
+
 // matchWildcard checks if a domain matches a wildcard pattern
 // Pattern supports * (0+ chars) and ? (exactly 1 char)
 // Special case: *.domain.com does not match domain.com itself
+//
+// Drivetek: an iterative two-pointer glob match (at most len(pattern) times
+// len(domain) steps) instead of upstream's recursion, which backtracked
+// exponentially (see MaxPatternLen). Same semantics: bytes compare exactly,
+// '*' matches any run of bytes including dots, '?' any one byte, and a
+// leading "*." needs at least one byte before the dot.
 func matchWildcard(pattern, domain string) bool {
-	return matchWildcardInternal(pattern, domain, 0, 0)
-}
-
-// matchWildcardInternal performs the actual wildcard matching recursively
-func matchWildcardInternal(pattern, domain string, pi, di int) bool {
-	plen := len(pattern)
-	dlen := len(domain)
-
-	// Base cases
-	if pi == plen && di == dlen {
-		return true
-	}
-	if pi == plen {
-		return false
-	}
-
-	// Handle wildcard characters
-	if pattern[pi] == '*' {
-		// Special case: if pattern starts with "*." and we're at the beginning,
-		// ensure we don't match the domain without a prefix
-		// e.g., *.autoco.internal should not match autoco.internal
-		if pi == 0 && pi+1 < plen && pattern[pi+1] == '.' {
-			// The * must match at least one character
-			if di == dlen {
-				return false
-			}
-			// Try matching 1 or more characters before the dot
-			for i := di + 1; i <= dlen; i++ {
-				if matchWildcardInternal(pattern, domain, pi+1, i) {
-					return true
-				}
-			}
+	if strings.HasPrefix(pattern, "*.") {
+		// The leading * matches one byte here, then zero or more below.
+		if domain == "" {
 			return false
 		}
-
-		// Normal * matching (0 or more characters)
-		// Try matching 0 characters (skip the *)
-		if matchWildcardInternal(pattern, domain, pi+1, di) {
-			return true
-		}
-		// Try matching 1+ characters
-		if di < dlen {
-			return matchWildcardInternal(pattern, domain, pi, di+1)
-		}
-		return false
+		domain = domain[1:]
 	}
-
-	if pattern[pi] == '?' {
-		// ? matches exactly one character
-		if di >= dlen {
+	p, d := 0, 0
+	star, mark := -1, 0 // last '*' seen, and where in domain it started matching
+	for d < len(domain) {
+		switch {
+		case p < len(pattern) && pattern[p] == '*':
+			star, mark = p, d
+			p++
+		case p < len(pattern) && (pattern[p] == '?' || pattern[p] == domain[d]):
+			p++
+			d++
+		case star >= 0:
+			// Let the last star take one more byte and retry from there.
+			mark++
+			p, d = star+1, mark
+		default:
 			return false
 		}
-		return matchWildcardInternal(pattern, domain, pi+1, di+1)
 	}
-
-	// Regular character - must match exactly
-	if di >= dlen || pattern[pi] != domain[di] {
-		return false
+	for p < len(pattern) && pattern[p] == '*' {
+		p++
 	}
-
-	return matchWildcardInternal(pattern, domain, pi+1, di+1)
+	return p == len(pattern)
 }
 
 // reverseDNSToIP converts a reverse DNS query name to an IP address

@@ -127,3 +127,10 @@ func removeForwardGuardTable() error {
 	}
 	return nil
 }
+
+// RemoveForwardGuard removes the olm_dns_proxy nftables table if it exists
+// (Drivetek), for an uninstall cleanup after a run that did not stop
+// cleanly. It needs root; with nothing to remove it does nothing.
+func RemoveForwardGuard() error {
+	return removeForwardGuardTable()
+}

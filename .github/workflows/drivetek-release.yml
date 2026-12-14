@@ -10,7 +10,7 @@ name: Drivetek release
 # 1.1 updates 1.0 (and 1.0 updated the old 0.19.2.N versions).
 #
 # The workflow:
-#   1. vets and tests the code;
+#   1. checks the tag may be released (preflight, below), vets and tests;
 #   2. builds the Linux packages (deb, rpm, Arch, tar.gz; amd64 and arm64),
 #      plus the Arch bridge package for copies from before 1.5
 #      (packaging/linux/arch-bridge/README.md), and the Windows MSI (signed
@@ -29,11 +29,27 @@ name: Drivetek release
 #
 # Run it by hand (workflow_dispatch) with publish_channel off to build a test
 # release: it is marked as a prerelease and the update channel is left alone.
+# The preflight job stops any run, test or not, whose tag already has a
+# published release: it would replace that release's assets (or make it a
+# prerelease) under the live channel. It also works out, before anything is
+# built, whether this tag may become "Latest" and move the channel (never
+# backwards: scripts/release-preflight.sh), and release checks again just
+# before it publishes.
 #
 # Every job checks out refs/tags/$TAG, never the bare name: actions/checkout
 # prefers a branch over a tag with the same name, so a branch called dtc-X.Y
 # would otherwise be built, signed and shipped. The check job records the
 # commit the tag points at and every job confirms it built that commit.
+#
+# Artifacts: any job of the run can upload or replace an artifact (its
+# ACTIONS_RUNTIME_TOKEN allows it, and the build, WiX and packaging jobs run
+# third-party code), so no job trusts one by its name. Each job that uploads
+# an artifact records the SHA-256 of every file in it as a job output
+# (scripts/artifact-sums.sh), which only that job can set. The job that uses
+# it downloads it by exact name into a folder of its own and checks the file
+# names and hashes against that output (scripts/verify-artifact.sh) first:
+# windows-build -> windows-sign-exe -> windows-msi -> windows-sign-msi ->
+# release <- linux-package; release -> publish-channel.
 #
 # Secrets (in the release environment only; see DRIVETEK.md):
 # - UPDATE_SIGNING_KEY (required): the signify secret key, kept offline by the
@@ -128,9 +144,36 @@ jobs:
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
+  # Fails before anything is built when the run must not publish (see the top
+  # of this file). Runs again inside release, just before it publishes.
+  preflight:
+    name: Check the release can be published
+    needs: check
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      CHANNEL_URL: https://t1nk333r.github.io/drivetek-connect-desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Check this is the tagged commit
+        shell: bash
+        env:
+          TAG_SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          head=$(git -c safe.directory='*' rev-parse HEAD)
+          [ "$head" = "$TAG_SHA" ] || { echo "Checked out $head, but the tag is at $TAG_SHA" >&2; exit 1; }
+
+      - name: Check the tag's release and the update channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release-preflight.sh unpublished channel
+
   test:
     name: Vet and test
-    needs: check
+    needs: [check, preflight]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -184,6 +227,11 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    # One output per architecture, each set only by its own leg: a matrix
+    # job's outputs are merged from its legs.
+    outputs:
+      linux_amd64: ${{ steps.sums.outputs.linux_amd64 }}
+      linux_arm64: ${{ steps.sums.outputs.linux_arm64 }}
     # Ubuntu 22.04's glibc (2.35) is the oldest the packages need, so they
     # install on Ubuntu 22.04+, Debian 12+, Fedora and Arch.
     # Pinned by digest (ubuntu:22.04 on 14 Dec 2026); bump it deliberately.
@@ -191,6 +239,7 @@ jobs:
     env:
       GOFLAGS: -buildvcs=false
       VERSION: ${{ needs.check.outputs.version }}
+      ARCH: ${{ matrix.arch }}
     steps:
       - name: Install build dependencies
         env:
@@ -227,18 +276,30 @@ jobs:
           # nfpm needs a newer Go than go.mod pins; let just this install
           # fetch the toolchain it asks for (setup-go sets GOTOOLCHAIN=local).
           GOTOOLCHAIN=auto go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
-          make package-linux VERSION="$VERSION" LINUX_GOARCH=${{ matrix.arch }} NFPM="$(go env GOPATH)/bin/nfpm"
+          make package-linux VERSION="$VERSION" LINUX_GOARCH="$ARCH" NFPM="$(go env GOPATH)/bin/nfpm"
           ls -la build
+
+      - name: Record the packages' SHA-256
+        id: sums
+        shell: bash
+        run: |
+          bash scripts/artifact-sums.sh "linux_$ARCH" \
+            "build/drivetek-connect-client-$ARCH-$VERSION.deb" \
+            "build/drivetek-connect-client-$ARCH-$VERSION.rpm" \
+            "build/drivetek-connect-client-$ARCH-$VERSION.pkg.tar.zst" \
+            "build/drivetek-connect-client-$ARCH-$VERSION.tar.gz" \
+            "build/drivetek-connect-$ARCH-$VERSION.pkg.tar.zst"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}
-          # drivetek-connect-client-* and the Arch bridge, drivetek-connect-<arch>-*.
+          # The packages, and the Arch bridge drivetek-connect-<arch>-*.
           path: |
-            build/drivetek-connect-*.deb
-            build/drivetek-connect-*.rpm
-            build/drivetek-connect-*.pkg.tar.zst
-            build/drivetek-connect-*.tar.gz
+            build/drivetek-connect-client-${{ matrix.arch }}-${{ env.VERSION }}.deb
+            build/drivetek-connect-client-${{ matrix.arch }}-${{ env.VERSION }}.rpm
+            build/drivetek-connect-client-${{ matrix.arch }}-${{ env.VERSION }}.pkg.tar.zst
+            build/drivetek-connect-client-${{ matrix.arch }}-${{ env.VERSION }}.tar.gz
+            build/drivetek-connect-${{ matrix.arch }}-${{ env.VERSION }}.pkg.tar.zst
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
@@ -248,6 +309,8 @@ jobs:
     name: Windows build
     needs: [check, test]
     runs-on: ubuntu-24.04
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
@@ -279,6 +342,10 @@ jobs:
           make build-windows VERSION="$VERSION"
           ls -la build
 
+      - name: Record the exe's SHA-256
+        id: sums
+        run: bash scripts/artifact-sums.sh sums build/DrivetekConnect.exe
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-exe
@@ -292,6 +359,15 @@ jobs:
   # the MSI signed. A compromised WiX, extension or download (or anything it
   # leaves running) never shares a machine with the certificate or its
   # password, which signtool takes on its command line.
+  #
+  # Nor can it get anything signed: windows-sign-msi signs the MSI only after
+  # scripts/verify-msi.ps1 has read it (read-only, through msi.dll) and found
+  # the exe windows-sign-exe signed (by SHA-256), wintun.dll and WiX's custom
+  # action DLL with their pinned hashes, the WebView2 bootstrapper signed by
+  # Microsoft, the icons as in the repository, and the custom actions,
+  # files, directories, service, shortcuts and registry values exactly as
+  # drivetek-connect.wxs at the tag declares them, with no table that .wxs
+  # doesn't build. What it can still do is fail the build.
   windows-sign-exe:
     name: Sign the Windows exe
     needs: [check, windows-build]
@@ -300,6 +376,8 @@ jobs:
     # may deploy to, so no other branch's workflow can read them.
     environment: release
     timeout-minutes: 30
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     defaults:
       run:
         shell: pwsh
@@ -322,7 +400,13 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-exe
-          path: build
+          path: artifacts/windows-exe
+
+      - name: Check the exe is the one windows-build made
+        shell: bash
+        env:
+          ARTIFACT_SUMS: ${{ needs.windows-build.outputs.sums }}
+        run: bash scripts/verify-artifact.sh artifacts/windows-exe build DrivetekConnect.exe
 
       - name: Find signtool
         env:
@@ -353,6 +437,11 @@ jobs:
             Remove-Item -Force -ErrorAction SilentlyContinue $env:SIGNING_PFX
           }
 
+      - name: Record the signed exe's SHA-256
+        id: sums
+        shell: bash
+        run: bash scripts/artifact-sums.sh sums build/DrivetekConnect.exe
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-exe-signed
@@ -366,11 +455,15 @@ jobs:
     runs-on: windows-latest
     # No environment and no secrets: WiX and what it downloads run here.
     timeout-minutes: 60
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     defaults:
       run:
         shell: pwsh
     env:
       VERSION: ${{ needs.check.outputs.version }}
+      # windows-sign-msi pins what these put in the MSI: when you change them,
+      # update WIX_UTIL_CA_X64_SHA256 and WINTUN_DLL_SHA256 there too.
       WIX_VERSION: "5.0.2"
       WINTUN_VERSION: "0.14.1"
       WINTUN_SHA256: 07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51
@@ -391,7 +484,13 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-exe-signed
-          path: build
+          path: artifacts/windows-exe-signed
+
+      - name: Check the exe is the one windows-sign-exe signed
+        shell: bash
+        env:
+          ARTIFACT_SUMS: ${{ needs.windows-sign-exe.outputs.sums }}
+        run: bash scripts/verify-artifact.sh artifacts/windows-exe-signed build DrivetekConnect.exe
 
       - name: Install WiX, fetch Wintun and the WebView2 bootstrapper
         run: |
@@ -426,26 +525,38 @@ jobs:
           wix build -arch x64 -ext WixToolset.Util.wixext -d "Version=$env:VERSION.0" -d BuildDir=build -d ProjectDir=. -o $msi drivetek-connect.wxs
           if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 
+      - name: Record the MSI's SHA-256
+        id: sums
+        shell: bash
+        run: bash scripts/artifact-sums.sh sums "build/drivetek-connect-amd64-$VERSION.msi"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-msi-unsigned
-          path: build/drivetek-connect-amd64-*.msi
+          path: build/drivetek-connect-amd64-${{ env.VERSION }}.msi
           if-no-files-found: error
           retention-days: 7
 
   windows-sign-msi:
     name: Sign the Windows MSI
-    needs: [check, windows-msi]
+    needs: [check, windows-sign-exe, windows-msi]
     runs-on: windows-latest
     # The signing secrets' environment (see windows-sign-exe); no WiX here.
     environment: release
     timeout-minutes: 30
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     defaults:
       run:
         shell: pwsh
     env:
       VERSION: ${{ needs.check.outputs.version }}
       TSA_URL: http://timestamp.digicert.com
+      # What scripts/verify-msi.ps1 accepts in the MSI from WiX 5.0.2's util
+      # extension and Wintun 0.14.1 (wintun/bin/amd64/wintun.dll): update them
+      # with WIX_VERSION and WINTUN_VERSION in windows-msi.
+      WIX_UTIL_CA_X64_SHA256: 7aacd4c18710e9bc4ff2034895a0a0c8f80f21809fb177d520e93f7688216e6d
+      WINTUN_DLL_SHA256: e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -462,7 +573,27 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-msi-unsigned
-          path: build
+          path: artifacts/windows-msi-unsigned
+
+      - name: Check the MSI is the one windows-msi made
+        shell: bash
+        env:
+          ARTIFACT_SUMS: ${{ needs.windows-msi.outputs.sums }}
+        run: bash scripts/verify-artifact.sh artifacts/windows-msi-unsigned build "drivetek-connect-amd64-$VERSION.msi"
+
+      # windows-msi ran WiX with no secrets, so its MSI is untrusted: sign it
+      # only if it holds the exe windows-sign-exe signed and nothing
+      # drivetek-connect.wxs doesn't build (see the comment above
+      # windows-sign-exe).
+      - name: Check what the MSI installs and runs
+        env:
+          EXE_SUMS: ${{ needs.windows-sign-exe.outputs.sums }}
+        run: |
+          if ($env:EXE_SUMS -cnotmatch '^([0-9a-f]{64})  DrivetekConnect\.exe\r?\n?$') {
+            throw "windows-sign-exe recorded no SHA-256 for DrivetekConnect.exe"
+          }
+          ./scripts/verify-msi.ps1 -Msi "build/drivetek-connect-amd64-$env:VERSION.msi" -Wxs drivetek-connect.wxs -ProjectDir . `
+            -ExeSha256 $Matches[1] -WintunDllSha256 $env:WINTUN_DLL_SHA256 -WixUtilCaSha256 $env:WIX_UTIL_CA_X64_SHA256
 
       - name: Find signtool
         env:
@@ -494,10 +625,15 @@ jobs:
             Remove-Item -Force -ErrorAction SilentlyContinue $env:SIGNING_PFX
           }
 
+      - name: Record the signed MSI's SHA-256
+        id: sums
+        shell: bash
+        run: bash scripts/artifact-sums.sh sums "build/drivetek-connect-amd64-$VERSION.msi"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-msi
-          path: build/drivetek-connect-amd64-*.msi
+          path: build/drivetek-connect-amd64-${{ env.VERSION }}.msi
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
@@ -505,14 +641,17 @@ jobs:
   # ---------------------------------------------------------------------------
   release:
     name: Release
-    needs: [check, linux-package, windows-sign-msi]
+    needs: [check, preflight, linux-package, windows-sign-msi]
     runs-on: ubuntu-24.04
     # UPDATE_SIGNING_KEY lives in this environment (see windows-sign-exe).
     environment: release
     permissions:
       contents: write
+    outputs:
+      channel_sums: ${{ steps.sums.outputs.channel_sums }}
     env:
       VERSION: ${{ needs.check.outputs.version }}
+      CHANNEL_URL: https://t1nk333r.github.io/drivetek-connect-desktop
       # Where the manifests tell the apps to download each package.
       DOWNLOAD_LOCATION_TEMPLATE: https://github.com/${{ github.repository }}/releases/download/dtc-%s/%s
     steps:
@@ -531,16 +670,52 @@ jobs:
       - name: Read the upstream version
         run: echo "UPSTREAM_VERSION=$(cat UPSTREAM_VERSION)" >> "$GITHUB_ENV"
 
+      # Each artifact by its exact name, into a folder of its own, and into
+      # build/ only once its files match what the job that made it recorded:
+      # a pattern would also take an artifact any other job uploaded.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: linux-*
-          merge-multiple: true
-          path: build
+          name: linux-amd64
+          path: artifacts/linux-amd64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-arm64
+          path: artifacts/linux-arm64
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-msi
-          path: build
+          path: artifacts/windows-msi
+
+      - name: Check the packages and the MSI are the ones their jobs made
+        env:
+          LINUX_AMD64_SUMS: ${{ needs.linux-package.outputs.linux_amd64 }}
+          LINUX_ARM64_SUMS: ${{ needs.linux-package.outputs.linux_arm64 }}
+          MSI_SUMS: ${{ needs.windows-sign-msi.outputs.sums }}
+        run: |
+          set -eu
+          for arch in amd64 arm64; do
+            case $arch in amd64) sums=$LINUX_AMD64_SUMS ;; arm64) sums=$LINUX_ARM64_SUMS ;; esac
+            ARTIFACT_SUMS=$sums bash scripts/verify-artifact.sh "artifacts/linux-$arch" build \
+              "drivetek-connect-client-$arch-$VERSION.deb" \
+              "drivetek-connect-client-$arch-$VERSION.rpm" \
+              "drivetek-connect-client-$arch-$VERSION.pkg.tar.zst" \
+              "drivetek-connect-client-$arch-$VERSION.tar.gz" \
+              "drivetek-connect-$arch-$VERSION.pkg.tar.zst"
+          done
+          ARTIFACT_SUMS=$MSI_SUMS bash scripts/verify-artifact.sh artifacts/windows-msi build \
+            "drivetek-connect-amd64-$VERSION.msi"
+          ls -la build
+
+      - name: Install signify
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update -qq && sudo apt-get install -y -qq signify-openbsd && exit 0
+            echo "::warning::apt-get failed (attempt $attempt)"
+            sleep $((attempt * 15))
+          done
+          exit 1
 
       - name: Make and sign the update manifests
         env:
@@ -551,7 +726,6 @@ jobs:
             echo "UPDATE_SIGNING_KEY is not set: installed apps would reject an unsigned manifest" >&2
             exit 1
           fi
-          sudo apt-get install -y -qq signify-openbsd
           key="${RUNNER_TEMP}/release.sec"
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "${UPDATE_SIGNING_KEY}" > "$key"
@@ -587,12 +761,38 @@ jobs:
           } > build/version.json
           python3 -m json.tool build/version.json
 
+      # Before the release is published, so a failure here can be re-run
+      # (once published, preflight stops any run of this tag).
+      - name: Record the update channel files' SHA-256
+        id: sums
+        run: bash scripts/artifact-sums.sh channel_sums build/windows-latest.sig build/linux-latest.sig build/version.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-channel
+          path: |
+            build/windows-latest.sig
+            build/linux-latest.sig
+            build/version.json
+          if-no-files-found: error
+
+      # preflight's checks again, on the releases as they are now: the run
+      # may have waited a long time for approvals.
+      - name: Check the release can still be published
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release-preflight.sh unpublished channel
+
+      # Only a draft or prerelease of this tag can exist here (checked
+      # above), so the assets it replaces were never on the update channel.
+      # A run of an older tag is published without becoming Latest.
       - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           tag_name: ${{ env.TAG }}
           name: Drivetek Connect ${{ env.VERSION }} - ${{ env.UPSTREAM_VERSION }}
           prerelease: ${{ env.PUBLISH_CHANNEL != 'true' }}
-          make_latest: ${{ env.PUBLISH_CHANNEL == 'true' }}
+          make_latest: ${{ steps.publish.outputs.make_latest }}
           fail_on_unmatched_files: true
           body: |
             Drivetek Connect ${{ env.VERSION }} for Windows and Linux, built on upstream client release ${{ env.UPSTREAM_VERSION }}. ${{ env.VERSION }} is the Drivetek version all the Drivetek Connect apps share and release together; ${{ env.UPSTREAM_VERSION }} is the upstream release this one is rebased on.
@@ -611,15 +811,6 @@ jobs:
             build/windows-latest.sig
             build/linux-latest.sig
             build/version.json
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: update-channel
-          path: |
-            build/windows-latest.sig
-            build/linux-latest.sig
-            build/version.json
-          if-no-files-found: error
 
   # ---------------------------------------------------------------------------
   # The update channel: GitHub Pages, deployed from this run
@@ -662,44 +853,26 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: update-channel
-          path: channel
+          path: artifacts/update-channel
 
-      - name: Build the channel site
-        id: site
+      - name: Check the channel files are the ones release signed
+        env:
+          ARTIFACT_SUMS: ${{ needs.release.outputs.channel_sums }}
+        run: bash src/scripts/verify-artifact.sh artifacts/update-channel channel windows-latest.sig linux-latest.sig version.json
+
+      # Never move the channel backwards: a re-run of an older tag must not
+      # downgrade what installed copies see. preflight checked this before
+      # the build; check again against the channel as it is now.
+      - name: Check the channel can move to this version
+        id: channel
         env:
           GH_TOKEN: ${{ github.token }}
+        run: bash src/scripts/release-preflight.sh channel
+
+      - name: Build the channel site
+        if: steps.channel.outputs.deploy_channel == 'true'
         run: |
           set -eu
-          # Never move the channel backwards: a re-run of an older tag must
-          # not downgrade what installed copies see.
-          newest() { printf '%s\n' "$@" | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -1; }
-          skip() { echo "::warning::$1; leaving the channel"; echo "deploy=false" >> "$GITHUB_OUTPUT"; exit 0; }
-
-          # The releases say where the channel should be even when the Pages
-          # CDN serves a stale or missing version.json: every published
-          # (not prerelease, not draft) dtc-X.Y release went to the channel.
-          released=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-            --jq '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name')
-          latest_release=$(printf '%s\n' "$released" | sed -n 's/^dtc-\([0-9]\{1,\}\.[0-9]\{1,\}\)$/\1/p' | sort -t. -k1,1n -k2,2n | tail -1)
-          code=$(curl -sS -o current.json -w '%{http_code}' -H 'Cache-Control: no-cache' \
-            "$CHANNEL_URL/linux-client/version.json?run=$GITHUB_RUN_ID" || true)
-
-          if [ -n "$latest_release" ] && [ "$(newest "$latest_release" "$VERSION")" != "$VERSION" ]; then
-            if [ "$code" = 404 ]; then
-              echo "The channel has no version.json, but dtc-$latest_release, newer than $VERSION, is released: re-run publish-channel for dtc-$latest_release" >&2; exit 1
-            fi
-            skip "dtc-$latest_release is released, newer than $VERSION"
-          fi
-          if [ "$code" = 200 ]; then
-            current=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["latestVersion"])' current.json)
-            if [ "$(newest "$current" "$VERSION")" != "$VERSION" ]; then
-              skip "The channel is at $current, newer than $VERSION"
-            fi
-          elif [ "$code" != 404 ]; then
-            # 404 is "no channel yet", allowed only because no newer
-            # release exists (checked above).
-            echo "Could not read the channel's current version (HTTP $code)" >&2; exit 1
-          fi
           mkdir -p site/windows-client site/linux-client
           cp channel/windows-latest.sig site/windows-client/latest.sig
           cp channel/linux-latest.sig site/linux-client/latest.sig
@@ -711,14 +884,13 @@ jobs:
           <title>Drivetek Connect update channel</title>
           <p>Update channel for <a href="https://github.com/t1nk333r/drivetek-connect-desktop">Drivetek Connect</a> on Windows and Linux. Releases are on the <a href="https://github.com/t1nk333r/drivetek-connect-desktop/releases">releases page</a>.</p>
           HTML
-          echo "deploy=true" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        if: steps.site.outputs.deploy == 'true'
+        if: steps.channel.outputs.deploy_channel == 'true'
         with:
           path: site
 
       - name: Deploy to GitHub Pages
         id: deploy
-        if: steps.site.outputs.deploy == 'true'
+        if: steps.channel.outputs.deploy_channel == 'true'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

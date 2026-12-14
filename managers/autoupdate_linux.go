@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/user"
 	"strconv"
-	"strings"
 
 	"github.com/t1nk333r/drivetek-connect-desktop/config"
 	"golang.org/x/sys/unix"
@@ -68,17 +66,13 @@ func signedInSessions() []uint32 {
 	return uids
 }
 
-// userSignedIn reports whether logind still has an open session for uid, so
-// a UI that went away was quit (or crashed) rather than closed by sign-out.
+// userSignedIn reports whether uid is still signed in at this computer,
+// judged by their sessions as tunnel owners are (uidSignedIn), so a UI that
+// went away was quit (or crashed) rather than closed by sign-out. The user's
+// own State doesn't do: it stays "online" while they linger or while a
+// closed session's processes keep running. When logind can't be asked the
+// user counts as signed out, so nothing is installed or launched for them.
 func userSignedIn(uid uint32) bool {
-	out, err := exec.Command("loginctl", "show-user", strconv.FormatUint(uint64(uid), 10),
-		"--property=State", "--value").Output()
-	if err != nil {
-		return false
-	}
-	switch strings.TrimSpace(string(out)) {
-	case "active", "online":
-		return true
-	}
-	return false
+	signedIn, ok := uidSignedIn(uid)
+	return ok && signedIn
 }

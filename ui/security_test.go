@@ -78,7 +78,14 @@ func TestResourceCopyAddress(t *testing.T) {
 		{"host;rm -rf ~", false},
 		{"`id`", false},
 		{"a'b", false},
-		{"user@[fd00::1]:22/x?y=1&z=2#f~+%20", true},
+		{"user@[fd00::1]:22/x?y=1#f~+%20", true},
+		{"https://h/x?y=1&z=2", false},
+		{"a&b", false},
+		{"-oProxyCommand=evil", false},
+		{"--help", false},
+		{" host", false},
+		{"host ", false},
+		{"a b", false},
 		{"zero​width", false},
 		{"line sep", false},
 		{"\xff\xfe", false},
@@ -153,21 +160,13 @@ func TestScanLogLinesExactLimitIsNotCut(t *testing.T) {
 	}
 }
 
+// What the row shows gets no exception: the server chooses that too.
 func TestResourceCopyAddressShownValue(t *testing.T) {
-	// Not host-like, but exactly what the row shows: offered.
-	r := api.LauncherResource{AccessCopyValue: "10.0.0.0/24 (office)", AccessDisplay: "10.0.0.0/24 (office)"}
-	if resourceCopyAddress(r) == "" {
-		t.Error("the shown address was not offered")
-	}
-	// Differs from what's shown: refused.
-	r.AccessDisplay = "10.0.0.0/24"
-	if resourceCopyAddress(r) != "" {
-		t.Error("a copy value other than the shown one was offered")
-	}
-	// Shown, but with a line break: refused regardless.
-	r = api.LauncherResource{AccessCopyValue: "a\nb", AccessDisplay: "a\nb"}
-	if resourceCopyAddress(r) != "" {
-		t.Error("a multi-line value was offered")
+	for _, v := range []string{"10.0.0.0/24 (office)", "a\nb", "x & y", "-x"} {
+		r := api.LauncherResource{AccessCopyValue: v, AccessDisplay: v}
+		if resourceCopyAddress(r) != "" {
+			t.Errorf("%q was offered because the row shows it", v)
+		}
 	}
 }
 
@@ -186,13 +185,23 @@ func TestDropCollectErrLogLines(t *testing.T) {
 	if errs, debug := dropCollectErrLogLines("B", now.Add(2*time.Second)); len(errs) != 0 || debug != "B" {
 		t.Fatalf("quiet: %q %q", errs, debug)
 	}
-	// ...and logged once the minute is over, even if this round had none.
-	if errs, _ := dropCollectErrLogLines("", now.Add(2*time.Minute)); len(errs) != 1 || errs[0] != "B" {
+	// ...and logged once the minute is over while it still happens.
+	if errs, _ := dropCollectErrLogLines("B", now.Add(2*time.Minute)); len(errs) != 1 || errs[0] != "B" {
 		t.Fatalf("after the window: %q", errs)
 	}
 	// Then it counts as logged.
-	if errs, debug := dropCollectErrLogLines("B", now.Add(3*time.Minute)); len(errs) != 0 || debug != "" {
+	if errs, debug := dropCollectErrLogLines("B", now.Add(2*time.Minute+10*time.Second)); len(errs) != 0 || debug != "" {
 		t.Fatalf("B again: %q %q", errs, debug)
+	}
+	// A held error is dropped by a clean round, not logged after it.
+	if errs, debug := dropCollectErrLogLines("C", now.Add(2*time.Minute+30*time.Second)); len(errs) != 0 || debug != "C" {
+		t.Fatalf("quiet C: %q %q", errs, debug)
+	}
+	if errs, debug := dropCollectErrLogLines("", now.Add(5*time.Minute)); len(errs) != 0 || debug != "" {
+		t.Fatalf("clean round: %q %q", errs, debug)
+	}
+	if errs, _ := dropCollectErrLogLines("", now.Add(6*time.Minute)); len(errs) != 0 {
+		t.Fatalf("after the clean round: %q", errs)
 	}
 }
 

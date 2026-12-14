@@ -184,7 +184,8 @@ func userKeySessions(key string, except uint32) (sessions []uint32, ok bool) {
 }
 
 // uidSignedIn reports whether uid has a logind session that a person signed
-// in to (Class=user) and that is active or online, not closing. Neither
+// in to (Class=user, graphical, or local and on a seat; see
+// logindSessionSignedIn) and that is active or online, not closing. Neither
 // /run/user/<uid> nor the user's own State counts: both stay while the user
 // lingers (loginctl enable-linger, which any user may turn on for
 // themselves) or while processes keep a closed session around
@@ -201,13 +202,16 @@ func logindUIDSignedIn(uid uint32) (signedIn, ok bool) {
 		return false, false
 	}
 	for _, id := range logindSessionsOf(string(out), uid) {
-		props := loginctlProperties("show-session", id, "Class", "State")
-		if props["Class"] == "" || props["State"] == "" {
+		props := loginctlProperties("show-session", id, "Class", "State", "Remote", "Type", "Seat")
+		if props["Class"] == "" || props["State"] == "" || props["Remote"] == "" {
 			// logind didn't answer, or the session just ended: ask again
 			// later rather than free the tunnel on a guess.
 			return false, false
 		}
-		if logindSessionSignedIn(props["Class"], props["State"]) {
+		if logindSessionSignedIn(logindSession{
+			class: props["Class"], state: props["State"], remote: props["Remote"],
+			kind: props["Type"], seat: props["Seat"],
+		}) {
 			return true, true
 		}
 	}
@@ -231,12 +235,30 @@ func logindSessionsOf(listing string, uid uint32) []string {
 	return ids
 }
 
-// logindSessionSignedIn reports whether a session with these logind Class
-// and State properties is a person's that is still signed in. The user's
-// service manager (Class=manager), a greeter or a background session
-// doesn't count.
-func logindSessionSignedIn(class, state string) bool {
-	return class == "user" && (state == "active" || state == "online")
+// logindSession holds the logind properties of a session that
+// logindSessionSignedIn looks at.
+type logindSession struct {
+	class, state, remote, kind, seat string
+}
+
+// logindSessionSignedIn reports whether a session is a person's desktop
+// that is still signed in. The user's service manager (Class=manager), a
+// greeter or a background session doesn't count. A graphical session
+// (Type x11 or wayland) counts whether it is local or remote (Remote=yes:
+// xrdp, GNOME Remote Login), since those users run the UI there too. A
+// non-graphical one counts only when it is local and on a seat (a console
+// login at this computer): SSH (Type tty, also `ssh localhost`) or a
+// seatless one such as a forwarded port doesn't, or the user (or anyone
+// who has their SSH key) could keep one open to keep a signed-out owner's
+// tunnel up.
+func logindSessionSignedIn(s logindSession) bool {
+	if s.class != "user" || (s.state != "active" && s.state != "online") {
+		return false
+	}
+	if s.kind == "x11" || s.kind == "wayland" {
+		return true
+	}
+	return s.remote == "no" && s.seat != ""
 }
 
 // stopAllTunnelProcesses stops every tunnel, for daemon shutdown.

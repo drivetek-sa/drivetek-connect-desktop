@@ -62,7 +62,7 @@ func TestRestrictedRefusesConnectAndMetadata(t *testing.T) {
 		t.Errorf("owner GET /status: %d, want 200", resp.StatusCode)
 	}
 
-	for _, p := range []string{"/connect", "/metadata"} {
+	for _, p := range []string{"/connect", "/metadata", "/switch-org", "/exit"} {
 		resp, err := c.Post("http://olm"+p, "application/json", strings.NewReader(`{"id":"x","secret":"y","endpoint":"https://evil","subnetRouter":true}`))
 		if err != nil {
 			t.Fatal(err)
@@ -138,5 +138,66 @@ func TestRestrictedRejectsBadOwner(t *testing.T) {
 	if err := s.Start(); err == nil {
 		_ = s.Stop()
 		t.Error("a SID owner on Linux was accepted")
+	}
+}
+
+// Drivetek: AllowOwnerLifecycle keeps /exit and /switch-org for the owner
+// (the CLI's `down` and org switch use them) and still refuses /connect and
+// /metadata.
+func TestRestrictedOwnerLifecycle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "olm.sock")
+	s := NewAPISocket(path)
+	s.SetRestricted(strconv.Itoa(os.Getuid()))
+	s.AllowOwnerLifecycle()
+	var connects, metadata, switched int
+	exited := make(chan struct{}, 1)
+	s.SetHandlers(
+		func(ConnectionRequest) error { connects++; return nil },
+		func(req SwitchOrgRequest) error {
+			if req.OrgID == "org2" {
+				switched++
+			}
+			return nil
+		},
+		func(MetadataChangeRequest) error { metadata++; return nil },
+		nil,
+		func() error { exited <- struct{}{}; return nil },
+		nil, nil, nil, nil, nil)
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	c := socketClient(path)
+
+	post := func(p, body string) int {
+		t.Helper()
+		resp, err := c.Post("http://olm"+p, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	for _, p := range []string{"/connect", "/metadata"} {
+		if code := post(p, `{"id":"x","secret":"y","endpoint":"https://evil"}`); code != http.StatusForbidden {
+			t.Errorf("POST %s: %d, want 403", p, code)
+		}
+	}
+	if code := post("/switch-org", `{"org_id":"org2"}`); code != http.StatusOK {
+		t.Errorf("POST /switch-org: %d, want 200", code)
+	}
+	if code := post("/exit", ``); code != http.StatusOK {
+		t.Errorf("POST /exit: %d, want 200", code)
+	}
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Error("onExit did not run")
+	}
+	if switched != 1 {
+		t.Errorf("onSwitchOrg ran %d times with org2, want 1", switched)
+	}
+	if connects != 0 || metadata != 0 {
+		t.Errorf("onConnect ran %d times, onMetadataChange %d times; want 0", connects, metadata)
 	}
 }

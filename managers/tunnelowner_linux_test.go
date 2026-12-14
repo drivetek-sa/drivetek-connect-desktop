@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -325,18 +326,29 @@ func TestLogindSessions(t *testing.T) {
 		t.Errorf("sessions of 1002 = %v", got)
 	}
 	for _, c := range []struct {
-		class, state string
-		want         bool
+		session logindSession
+		want    bool
 	}{
-		{"user", "active", true},
-		{"user", "online", true},
-		{"user", "closing", false},
-		{"manager", "active", false},
-		{"background", "online", false},
-		{"greeter", "active", false},
+		{logindSession{class: "user", state: "active", remote: "no", kind: "wayland", seat: "seat0"}, true},
+		{logindSession{class: "user", state: "online", remote: "no", kind: "x11"}, true},
+		{logindSession{class: "user", state: "active", remote: "no", kind: "tty", seat: "seat0"}, true},
+		{logindSession{class: "user", state: "closing", remote: "no", kind: "wayland", seat: "seat0"}, false},
+		{logindSession{class: "manager", state: "active", remote: "no", kind: "unspecified"}, false},
+		{logindSession{class: "background", state: "online", remote: "no", kind: "unspecified"}, false},
+		{logindSession{class: "greeter", state: "active", remote: "no", kind: "wayland", seat: "seat0"}, false},
+		// Remote desktops (xrdp, GNOME Remote Login) are graphical and count.
+		{logindSession{class: "user", state: "active", remote: "yes", kind: "x11"}, true},
+		{logindSession{class: "user", state: "online", remote: "yes", kind: "wayland"}, true},
+		{logindSession{class: "user", state: "closing", remote: "yes", kind: "x11"}, false},
+		// SSH, also to localhost, keeps no signed-out user signed in.
+		{logindSession{class: "user", state: "active", remote: "yes", kind: "tty"}, false},
+		{logindSession{class: "user", state: "active", remote: "yes", kind: "tty", seat: "seat0"}, false},
+		{logindSession{class: "user", state: "active", remote: "no", kind: "tty"}, false},
+		{logindSession{class: "user", state: "active", remote: "no", kind: "unspecified"}, false},
+		{logindSession{class: "user", state: "active", remote: "", kind: "tty", seat: "seat0"}, false},
 	} {
-		if got := logindSessionSignedIn(c.class, c.state); got != c.want {
-			t.Errorf("Class=%s State=%s: %v, want %v", c.class, c.state, got, c.want)
+		if got := logindSessionSignedIn(c.session); got != c.want {
+			t.Errorf("%+v: %v, want %v", c.session, got, c.want)
 		}
 	}
 }
@@ -479,4 +491,108 @@ func TestUpdateRefusedByUpdaterKeepsStagedUpdate(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Error("the refused staged update was not put back")
+}
+
+// A full cache drops its oldest "no such user" answer, one at a time, and
+// keeps the others.
+func TestUIDLookupCacheEvictsOldestUnknown(t *testing.T) {
+	useEmptyUIDCache(t)
+	now := time.Now()
+	for uid := uint32(100000); len(uidLookups) < maxUIDLookups; uid++ {
+		rememberUIDLookup(uid, false, now.Add(time.Duration(uid-100000)*time.Millisecond))
+	}
+	rememberUIDLookup(1000, true, now.Add(time.Hour))
+	if _, ok := uidLookups[100000]; ok {
+		t.Error("the oldest unknown answer was kept")
+	}
+	if _, ok := uidLookups[100001]; !ok {
+		t.Error("an unknown answer other than the oldest was dropped")
+	}
+	if len(uidLookups) != maxUIDLookups {
+		t.Errorf("cache holds %d entries, want %d", len(uidLookups), maxUIDLookups)
+	}
+}
+
+// A known user whose answer expired is admitted without a lookup slot and
+// looked up again before being served.
+func TestAcceptDaemonConnExpiredKnownUser(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root needs no lookup")
+	}
+	useEmptyUIDCache(t)
+	oldLookup := lookupUID
+	var lookups atomic.Int32
+	lookupUID = func(uint32) (bool, bool) { lookups.Add(1); return true, true }
+	t.Cleanup(func() { lookupUID = oldLookup })
+	uid := uint32(os.Getuid())
+	rememberUIDLookup(uid, true, time.Now().Add(-2*uidKnownTTL))
+	// Every slot is busy with never-seen UIDs; the request waits for one
+	// instead of being turned away.
+	for range maxConcurrentUIDLookups {
+		uidLookupSlots <- struct{}{}
+	}
+	freed := false
+	free := func() {
+		if !freed {
+			freed = true
+			for range maxConcurrentUIDLookups {
+				<-uidLookupSlots
+			}
+		}
+	}
+	t.Cleanup(free)
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conns := make([]net.Conn, 2)
+	for i, fd := range fds {
+		f := os.NewFile(uintptr(fd), "socket")
+		conns[i], err = net.FileConn(f)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	acceptDaemonConn(conns[0].(*net.UnixConn))
+	client := conns[1]
+	defer client.Close()
+	_, _ = client.Write([]byte{daemonRequestUpdateStatus})
+	free()
+	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var reply [1]byte
+	if n, _ := client.Read(reply[:]); n != 1 {
+		t.Error("the known user was not served")
+	}
+	if lookups.Load() != 1 {
+		t.Errorf("looked up %d times, want 1", lookups.Load())
+	}
+}
+
+// A UID in a namespace, container or dynamic range needs a logind user as
+// well as a passwd entry.
+func TestResolveUIDNeedsLoginRecordInSpecialRanges(t *testing.T) {
+	useEmptyUIDCache(t)
+	oldLookup, oldRecord, oldPath := lookupUID, uidHasLoginRecord, subuidPath
+	t.Cleanup(func() { lookupUID, uidHasLoginRecord, subuidPath = oldLookup, oldRecord, oldPath })
+	path := t.TempDir() + "/subuid"
+	if err := os.WriteFile(path, []byte("alice:100000:65536\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	subuidPath = path
+	lookupUID = func(uint32) (bool, bool) { return true, true }
+	records := map[uint32]bool{100005: true}
+	uidHasLoginRecord = func(uid uint32) bool { return records[uid] }
+	for uid, want := range map[uint32]bool{
+		1000:      true,  // an ordinary user
+		100001:    false, // subordinate, no logind user
+		100005:    true,  // subordinate, but signed in
+		61200:     false, // DynamicUser=
+		524288:    false, // container
+		200000000: false, // container
+	} {
+		if got := resolveUID(uid); got != want {
+			t.Errorf("resolveUID(%d) = %v, want %v", uid, got, want)
+		}
+	}
 }

@@ -1,0 +1,3 @@
+# Bash runs scripts/*.sh on the Windows release runners (drivetek-release.yml),
+# where a CRLF checkout would break them: keep shell scripts LF everywhere.
+*.sh text eol=lf

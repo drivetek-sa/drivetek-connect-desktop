@@ -17,7 +17,9 @@ import (
 
 	"github.com/Microsoft/go-winio"
 	"github.com/fosrl/newt/logger"
+	"github.com/fosrl/olm/blockpage"
 	"github.com/t1nk333r/drivetek-connect-desktop/config"
+	"github.com/t1nk333r/drivetek-connect-desktop/tunnel"
 	"github.com/t1nk333r/drivetek-connect-desktop/updater"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -38,6 +40,12 @@ func (service *managerService) Execute(args []string, r <-chan svc.ChangeRequest
 	}()
 
 	logger.Info("Drivetek Connect Manager service starting")
+
+	// An MSI-installed service starts with Windows' default permissions,
+	// which let any user open it (see RestrictManagerService).
+	if err := RestrictManagerService(); err != nil {
+		logger.Error("Restricting the manager service's permissions failed: %v", err)
+	}
 
 	// A tunnel that crashed before a reboot leaves an NRPT rule that breaks
 	// all DNS until it is removed.
@@ -326,9 +334,12 @@ func (service *managerService) Execute(args []string, r <-chan svc.ChangeRequest
 
 	loadStagedUpdate()
 	go checkForUpdates()
-	// A tunnel still running from before this manager started is judged by
-	// the owner in its config file, so the owner's sign-out stops it.
+	// A tunnel an earlier version started has no owner, so no UI could
+	// reach or stop it; one with an owner is judged by it, so the owner's
+	// sign-out stops it.
+	stopUnownedTunnels()
 	adoptRunningTunnel()
+	removeOldBlockPageCA()
 
 	// TODO: Add driver cleanup when driver package is implemented
 	// go driver.UninstallLegacyWintun()
@@ -366,10 +377,10 @@ func (service *managerService) Execute(args []string, r <-chan svc.ChangeRequest
 	var pipeListener net.Listener
 	var cliSecretsPipeListener net.Listener
 	// Everyone may connect (read and write), but only SYSTEM and
-	// Administrators may change the pipe's permissions or owner. The names
-	// are under ProtectedPrefix\Administrators, where only SYSTEM and
-	// administrators can create pipes, so no user can take a name first or
-	// add an instance of their own.
+	// Administrators may change the pipe's permissions or owner or create
+	// another instance of it (managerPipeSDDL). The names are under
+	// ProtectedPrefix\Administrators, where only SYSTEM and administrators
+	// can create pipes, so no user can take a name first.
 	pipeConfig := &winio.PipeConfig{
 		SecurityDescriptor: managerPipeSDDL,
 	}
@@ -525,6 +536,116 @@ loop:
 	return false, 0
 }
 
+// stopUnownedTunnels stops and removes every running tunnel service whose
+// config names no owner. Only versions before tunnels had owners start one
+// like that, and such a tunnel survives an upgrade: no UI can reach its API
+// pipe or stop it (it shows Disconnected), while its routes and DNS stay.
+func stopUnownedTunnels() {
+	m, err := serviceManager()
+	if err != nil {
+		logger.Error("Checking for tunnels without an owner: %v", err)
+		return
+	}
+	names, err := m.ListServices()
+	if err != nil {
+		logger.Error("Checking for tunnels without an owner: %v", err)
+		return
+	}
+	prefix := config.AppID + "Tunnel$"
+	for _, name := range names {
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		service, err := m.OpenService(name)
+		if err != nil {
+			continue
+		}
+		status, err := service.Query()
+		if err != nil || status.State == svc.Stopped {
+			service.Close()
+			continue
+		}
+		configPath := ""
+		if cfg, err := service.Config(); err == nil {
+			configPath = tunnelServiceConfigPath(cfg.BinaryPathName)
+		}
+		service.Close()
+		if configPath != "" && tunnelOwnerIn(configPath) != "" {
+			continue
+		}
+		logger.Warn("Tunnel service %s is running with a config that names no owner (%q), from an earlier version; stopping it", name, configPath)
+		if _, err := removeTunnelService(m, name); err != nil {
+			logger.Error("Stopping tunnel service %s: %v", name, err)
+			continue
+		}
+		removeStaleDNSOverride()
+		// Its config, when it is in the folder the manager writes them to.
+		if configPath != "" && strings.EqualFold(filepath.Dir(configPath), config.TunnelConfigDir()) {
+			os.Remove(configPath)
+		}
+	}
+}
+
+// tunnelServiceConfigPath returns the config path in a tunnel service's
+// command line (InstallTunnel: <exe> /tunnelservice <config>), or "".
+func tunnelServiceConfigPath(commandLine string) string {
+	args, err := windows.DecomposeCommandLine(commandLine)
+	if err != nil {
+		return ""
+	}
+	for i, arg := range args {
+		if strings.EqualFold(arg, "/tunnelservice") && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+// oldBlockPageCAMarker, in the block page folder, records that
+// removeOldBlockPageCA has run.
+const oldBlockPageCAMarker = "old-ca-removed"
+
+// removeOldBlockPageCA takes the block page CA of versions before 1.7 out of
+// the trusted roots, once. They kept its key in %ProgramData%\olm\blockpage,
+// a tree any user could create entries in, so it may not be secret.
+//
+// blockpage.Uninstall removes every block page CA olm made from the trusted
+// roots (it finds them by subject), the current one in the data folder's
+// blockpage\ca too, and deletes the key in the old folder unless SYSTEM or
+// Administrators don't own it. The current CA's files stay, and the next
+// tunnel to start finds it untrusted and adds it again. Only installing a CA
+// removes the others (keeping itself), and that never happens while the
+// current CA is trusted, so the old one would otherwise stay trusted. To
+// leave a connected tunnel's block page alone, it waits for a manager start
+// with no tunnel running.
+func removeOldBlockPageCA() {
+	dir := tunnel.BlockPageDir()
+	old := blockpage.DefaultDir()
+	if dir == "" || old == "" {
+		return
+	}
+	marker := filepath.Join(filepath.Dir(dir), oldBlockPageCAMarker)
+	if _, err := os.Lstat(marker); err == nil {
+		return
+	}
+	if active, err := anyTunnelServiceActive(); err != nil || active {
+		logger.Info("Removing the old block page CA waits for a start with no tunnel running")
+		return
+	}
+	if err := blockpage.Uninstall(old); err != nil {
+		logger.Warn("Removing the old block page CA in %s: %v", old, err)
+		// Its files may be what failed; the trusted roots are what matter.
+		if err := blockpage.Uninstall(""); err != nil {
+			logger.Error("Removing the old block page CA from the trusted roots: %v", err)
+			return
+		}
+	}
+	logger.Info("Removed the old block page CA (%s) from the trusted roots", old)
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		logger.Error("Recording that the old block page CA is removed: %v", err)
+	}
+}
+
 // runUILaunchPipeListener accepts connections on the named pipe and handles UI launch requests.
 func runUILaunchPipeListener(listener net.Listener, requestCh chan<- uint32, procs map[uint32]*uiProcess, aliveSessions map[uint32]bool, procsLock *sync.Mutex) {
 	for {
@@ -544,6 +665,7 @@ func runUIActionPipeListener(listener net.Listener, procs map[uint32]*uiProcess,
 		if err != nil {
 			return
 		}
+		acceptedAt := pipeAcceptTime()
 		go func() {
 			defer conn.Close()
 			var req [2]uint32 // session ID, action
@@ -556,6 +678,14 @@ func runUIActionPipeListener(listener net.Listener, procs map[uint32]*uiProcess,
 			// the caller's own session's UI.
 			if callerSession, err := pipeClientSessionID(conn); err != nil || callerSession != req[0] {
 				logger.Warn("UI action pipe: refusing action %d for session %d from session %d (err %v)", req[1], req[0], callerSession, err)
+				_ = binary.Write(conn, binary.LittleEndian, response)
+				return
+			}
+			// A session can hold more than one user's processes (a program
+			// run as another user, a service in it): the caller must also be
+			// the session's signed-in user.
+			if err := checkPipeClientIsSessionUser(conn, acceptedAt, req[0]); err != nil {
+				logger.Warn("UI action pipe: refusing action %d for session %d: %v", req[1], req[0], err)
 				_ = binary.Write(conn, binary.LittleEndian, response)
 				return
 			}
@@ -572,6 +702,24 @@ func runUIActionPipeListener(listener net.Listener, procs map[uint32]*uiProcess,
 			}
 		}()
 	}
+}
+
+// checkPipeClientIsSessionUser returns an error unless the process on the
+// other end of conn runs as the user signed in to session. acceptedAt is
+// pipeAcceptTime, taken when conn was accepted.
+func checkPipeClientIsSessionUser(conn net.Conn, acceptedAt windows.Filetime, session uint32) error {
+	caller, err := pipeClientWindowsSID(conn, acceptedAt)
+	if err != nil {
+		return fmt.Errorf("identifying the caller: %w", err)
+	}
+	owner := userKeyForSession(session)
+	if owner == "" {
+		return fmt.Errorf("session %d's user can't be found", session)
+	}
+	if caller != owner {
+		return fmt.Errorf("caller %s is not session %d's user %s", caller, session, owner)
+	}
+	return nil
 }
 
 // handleUILaunchConn reads a session ID from the client, validates it, and either responds with
@@ -843,6 +991,21 @@ func userKeySessions(key string, except uint32) (sessions []uint32, ok bool) {
 		token.Close()
 	}
 	return sessions, true
+}
+
+// userKeyForSession returns the SID of the user signed in to session, or ""
+// when there is none or it can't be read.
+func userKeyForSession(session uint32) string {
+	var token windows.Token
+	if err := windows.WTSQueryUserToken(session, &token); err != nil {
+		return ""
+	}
+	defer token.Close()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return ""
+	}
+	return user.User.Sid.String()
 }
 
 // holdUpdateToken returns a token for an update to run msiexec with: a

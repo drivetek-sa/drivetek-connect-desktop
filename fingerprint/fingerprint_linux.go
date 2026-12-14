@@ -3,6 +3,7 @@ package fingerprint
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"os/user"
@@ -271,8 +272,12 @@ func blockDeviceEncrypted(dev string, depth int) bool {
 	return false
 }
 
-// firewallEnabled uses the same checks as fosrl/cli's Linux client: an active
-// ufw or firewalld, or any nftables or iptables rules.
+// firewallEnabled reports an active ufw or firewalld, or nftables or
+// iptables rules that filter incoming traffic (an input chain that drops or
+// rejects some of it). Any rules at all, as fosrl/cli's Linux client counts
+// them, don't do: the tunnel's own olm_* tables, NetworkManager's
+// connection sharing (nm-shared-*) and container NAT rules would read as a
+// firewall on a computer that has none.
 func firewallEnabled() bool {
 	if out, ok := runCommand("ufw", "status"); ok && strings.Contains(strings.ToLower(out), "status: active") {
 		return true
@@ -280,14 +285,244 @@ func firewallEnabled() bool {
 	if out, ok := runCommand("firewall-cmd", "--state"); ok && strings.TrimSpace(out) == "running" {
 		return true
 	}
-	if out, ok := runCommand("nft", "list", "ruleset"); ok && strings.TrimSpace(out) != "" {
+	if out, ok := runCommand("nft", "-j", "list", "ruleset"); ok && nftInputFiltered(out) {
 		return true
 	}
-	if out, ok := runCommand("iptables", "-S"); ok {
-		for _, line := range strings.Split(out, "\n") {
-			if strings.HasPrefix(line, "-A") {
+	if out, ok := runCommand("iptables", "-S"); ok && iptablesInputFiltered(out) {
+		return true
+	}
+	return false
+}
+
+// nftRulesetItem is one entry of `nft -j list ruleset`: a table, chain or
+// rule (other kinds are ignored).
+type nftRulesetItem struct {
+	Table *struct {
+		Family string `json:"family"`
+		Name   string `json:"name"`
+	} `json:"table"`
+	Chain *struct {
+		Family string `json:"family"`
+		Table  string `json:"table"`
+		Name   string `json:"name"`
+		Type   string `json:"type"`
+		Hook   string `json:"hook"`
+		Policy string `json:"policy"`
+	} `json:"chain"`
+	Rule *struct {
+		Family string            `json:"family"`
+		Table  string            `json:"table"`
+		Chain  string            `json:"chain"`
+		Expr   []json.RawMessage `json:"expr"`
+	} `json:"rule"`
+	Map *struct {
+		Family string          `json:"family"`
+		Table  string          `json:"table"`
+		Name   string          `json:"name"`
+		Map    string          `json:"map"`
+		Elem   json.RawMessage `json:"elem"`
+	} `json:"map"`
+}
+
+// nftVerdicts calls drop for each drop or reject verdict in raw, a verdict
+// map's data (`vmap`) or elements, and jump with each chain a jump or goto
+// verdict in it names.
+func nftVerdicts(raw json.RawMessage, drop func(), jump func(string)) {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) == nil {
+		for k, v := range obj {
+			switch k {
+			case "drop", "reject":
+				drop()
+			case "jump", "goto":
+				var target struct {
+					Target string `json:"target"`
+				}
+				if json.Unmarshal(v, &target) == nil && target.Target != "" {
+					jump(target.Target)
+					continue
+				}
+			}
+			nftVerdicts(v, drop, jump)
+		}
+		return
+	}
+	var arr []json.RawMessage
+	if json.Unmarshal(raw, &arr) == nil {
+		for _, v := range arr {
+			nftVerdicts(v, drop, jump)
+		}
+	}
+}
+
+// nftIgnoredTable reports whether a table is one whose rules aren't the
+// computer's firewall: the tunnel's own (olm_*) and NetworkManager's
+// connection sharing (nm-shared-*).
+func nftIgnoredTable(name string) bool {
+	return strings.HasPrefix(name, "olm_") || strings.HasPrefix(name, "olm-") || strings.HasPrefix(name, "nm-shared-")
+}
+
+// nftInputFiltered reports whether `nft -j list ruleset` output has an
+// ip, ip6 or inet filter chain on the input hook that drops traffic: its
+// policy is drop, or it (or a chain it jumps to in the same table) has a
+// drop or reject rule, or a verdict map (`vmap`, inline or named) with a
+// drop or reject verdict, such as `ct state vmap { invalid : drop, ... }`.
+func nftInputFiltered(out string) bool {
+	var ruleset struct {
+		Nftables []nftRulesetItem `json:"nftables"`
+	}
+	if err := json.Unmarshal([]byte(out), &ruleset); err != nil {
+		return false
+	}
+	type chainKey struct{ family, table, name string }
+	var inputChains []chainKey
+	drops := map[chainKey]bool{}
+	jumps := map[chainKey][]string{}
+	// Named verdict maps: whether one has a drop and the chains it jumps
+	// to, and the rules that use one (`vmap @name`), resolved below.
+	type mapKey struct{ family, table, name string }
+	mapDrops := map[mapKey]bool{}
+	mapJumps := map[mapKey][]string{}
+	mapUsers := map[mapKey][]chainKey{}
+	for _, item := range ruleset.Nftables {
+		switch {
+		case item.Map != nil:
+			m := item.Map
+			if m.Map != "verdict" || nftIgnoredTable(m.Table) {
+				continue
+			}
+			key := mapKey{m.Family, m.Table, m.Name}
+			nftVerdicts(m.Elem, func() { mapDrops[key] = true }, func(target string) {
+				mapJumps[key] = append(mapJumps[key], target)
+			})
+		case item.Chain != nil:
+			c := item.Chain
+			if nftIgnoredTable(c.Table) {
+				continue
+			}
+			switch c.Family {
+			case "ip", "ip6", "inet":
+			default:
+				continue
+			}
+			key := chainKey{c.Family, c.Table, c.Name}
+			if c.Type == "filter" && c.Hook == "input" {
+				inputChains = append(inputChains, key)
+				if c.Policy == "drop" {
+					drops[key] = true
+				}
+			}
+		case item.Rule != nil:
+			r := item.Rule
+			if nftIgnoredTable(r.Table) {
+				continue
+			}
+			key := chainKey{r.Family, r.Table, r.Chain}
+			for _, raw := range r.Expr {
+				var expr map[string]json.RawMessage
+				if json.Unmarshal(raw, &expr) != nil {
+					continue
+				}
+				if _, ok := expr["drop"]; ok {
+					drops[key] = true
+				}
+				if _, ok := expr["reject"]; ok {
+					drops[key] = true
+				}
+				for _, verb := range []string{"jump", "goto"} {
+					var target struct {
+						Target string `json:"target"`
+					}
+					if v, ok := expr[verb]; ok && json.Unmarshal(v, &target) == nil && target.Target != "" {
+						jumps[key] = append(jumps[key], target.Target)
+					}
+				}
+				if v, ok := expr["vmap"]; ok {
+					var vmap struct {
+						Data json.RawMessage `json:"data"`
+					}
+					if json.Unmarshal(v, &vmap) != nil {
+						continue
+					}
+					var named string
+					if json.Unmarshal(vmap.Data, &named) == nil {
+						if name, ok := strings.CutPrefix(named, "@"); ok {
+							mk := mapKey{r.Family, r.Table, name}
+							mapUsers[mk] = append(mapUsers[mk], key)
+						}
+						continue
+					}
+					nftVerdicts(vmap.Data, func() { drops[key] = true }, func(target string) {
+						jumps[key] = append(jumps[key], target)
+					})
+				}
+			}
+		}
+	}
+	for mk, users := range mapUsers {
+		for _, key := range users {
+			if mapDrops[mk] {
+				drops[key] = true
+			}
+			jumps[key] = append(jumps[key], mapJumps[mk]...)
+		}
+	}
+	for _, start := range inputChains {
+		seen := map[chainKey]bool{}
+		queue := []chainKey{start}
+		for len(queue) > 0 && len(seen) < 256 {
+			key := queue[0]
+			queue = queue[1:]
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if drops[key] {
 				return true
 			}
+			for _, target := range jumps[key] {
+				queue = append(queue, chainKey{key.family, key.table, target})
+			}
+		}
+	}
+	return false
+}
+
+// iptablesInputFiltered reports whether `iptables -S` output (the filter
+// table) shows the INPUT chain dropping traffic: a DROP policy, a DROP or
+// REJECT rule, or a rule jumping to a user chain that has one (followed
+// one level; ufw, firewalld and Docker all keep their drops in chains
+// INPUT jumps to). For iptables-nft this repeats the nftables check; it
+// matters with iptables-legacy, whose rules nft doesn't list.
+func iptablesInputFiltered(out string) bool {
+	drops := map[string]bool{}
+	var inputTargets []string
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) >= 3 && fields[0] == "-P" && fields[1] == "INPUT" && fields[2] == "DROP":
+			return true
+		case len(fields) >= 2 && fields[0] == "-A":
+			for i := 2; i+1 < len(fields); i++ {
+				if fields[i] != "-j" && fields[i] != "-g" {
+					continue
+				}
+				target := fields[i+1]
+				switch {
+				case target == "DROP" || target == "REJECT":
+					drops[fields[1]] = true
+				case fields[1] == "INPUT":
+					inputTargets = append(inputTargets, target)
+				}
+			}
+		}
+	}
+	if drops["INPUT"] {
+		return true
+	}
+	for _, target := range inputTargets {
+		if drops[target] {
+			return true
 		}
 	}
 	return false
