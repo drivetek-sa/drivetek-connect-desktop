@@ -166,6 +166,8 @@ func buildStatusView(state tunnel.State, status *tunnel.OLMStatusResponse, now t
 		}
 	}
 
+	exitNodeSites := exitNodeSiteIDs(status.OrgID)
+
 	var exitNode *peerInput
 	if status.ExitNode != nil {
 		exitNode = &peerInput{
@@ -188,6 +190,8 @@ func buildStatusView(state tunnel.State, status *tunnel.OLMStatusResponse, now t
 			IsLocal:   p.IsLocal,
 			IsRelay:   p.IsRelay,
 			IsGateway: gatewaySites[siteID],
+
+			CanBeGateway: exitNodeSites[siteID],
 		})
 	}
 	view.Sites = statusSites.update(exitNode, peers, now)

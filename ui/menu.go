@@ -439,22 +439,20 @@ func siteDot(color string) string {
 func siteDetail(s StatusSite, now time.Time) []MenuItem {
 	status := detail("Status", s.Status)
 	status.Dot = siteDot(s.Color)
-	// Like the Status tab, the Server row (no connection) has no exit node value.
-	exitNode := ""
-	if s.Connection != "" {
-		exitNode = "No"
-		if s.Gateway {
-			exitNode = "Yes"
-		}
-	}
-	return []MenuItem{
+	items := []MenuItem{
 		header(s.Name),
 		status,
 		detail("Connection", s.Connection),
-		detail("Exit Node", exitNode),
+	}
+	// Like the Status tab, only a site backing an exit node has the row: "In
+	// use" when all traffic goes through it, "Available" when it could.
+	if s.ExitNode != "" {
+		items = append(items, detail("Exit Node", s.ExitNode))
+	}
+	return append(items,
 		detail("Endpoint", s.Endpoint),
 		detail("Last Seen", relativeTime(s.LastSeen, now)),
-	}
+	)
 }
 
 // relativeTime renders "12s ago", "5m ago", "3h ago" or "2d ago", matching

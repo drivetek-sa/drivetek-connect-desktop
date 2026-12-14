@@ -28,10 +28,18 @@ type StatusSite struct {
 	Connection string `json:"connection"`
 	// LastSeen is an RFC 3339 time, or empty when unknown.
 	LastSeen string `json:"lastSeen"`
-	// Gateway is true when the site is one of those currently used as the exit
-	// node (gateway) that all traffic is routed through.
-	Gateway bool `json:"gateway"`
+	// ExitNode is exitNodeInUse when the site backs the exit node (gateway)
+	// all traffic is routed through now, exitNodeAvailable when it backs one
+	// that could be selected, and empty when it backs none (and for the
+	// Server row).
+	ExitNode string `json:"exitNode"`
 }
+
+// StatusSite.ExitNode values.
+const (
+	exitNodeInUse     = "In use"
+	exitNodeAvailable = "Available"
+)
 
 // StatusView is everything the Status tab renders.
 type StatusView struct {
@@ -55,6 +63,8 @@ type peerInput struct {
 	IsLocal   bool
 	IsRelay   bool
 	IsGateway bool
+	// CanBeGateway is true when the site backs one of the org's exit nodes.
+	CanBeGateway bool
 }
 
 // gatewayLabel summarizes the exit node: "Off", or "Active" followed by the
@@ -146,7 +156,12 @@ func (t *siteTracker) update(exitNode *peerInput, peers []peerInput, now time.Ti
 		site := StatusSite{ID: id, Name: name, Endpoint: p.Endpoint}
 		if id != exitNodeSiteID {
 			site.Connection = connectionLabel(p.IsLocal, p.IsRelay)
-			site.Gateway = p.IsGateway
+			switch {
+			case p.IsGateway:
+				site.ExitNode = exitNodeInUse
+			case p.CanBeGateway:
+				site.ExitNode = exitNodeAvailable
+			}
 		}
 		if !p.LastSeen.IsZero() {
 			site.LastSeen = p.LastSeen.UTC().Format(time.RFC3339)

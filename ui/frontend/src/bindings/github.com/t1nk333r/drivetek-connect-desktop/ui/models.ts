@@ -399,10 +399,12 @@ export interface StatusSite {
     "lastSeen": string;
 
     /**
-     * Gateway is true when the site is one of those currently used as the exit
-     * node (gateway) that all traffic is routed through.
+     * ExitNode is exitNodeInUse when the site backs the exit node (gateway)
+     * all traffic is routed through now, exitNodeAvailable when it backs one
+     * that could be selected, and empty when it backs none (and for the
+     * Server row).
      */
-    "gateway": boolean;
+    "exitNode": string;
 }
 
 /**

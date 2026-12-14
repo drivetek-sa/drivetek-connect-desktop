@@ -149,9 +149,9 @@ const settings: Settings = {
 const status: StatusView = {
   stateText: "Connected", color: "green", version: "1.9.0", agent: "Drivetek Connect Windows", orgId: "fossorial", gateway: "Active",
   sites: [
-    { id: -1, name: "Server", endpoint: "203.0.113.10:51820", status: "Connected", color: "green", connection: "", lastSeen: new Date(Date.now() - 4000).toISOString(), gateway: false },
-    { id: 3, name: "Home Lab", endpoint: "198.51.100.7:51820", status: "Connected", color: "green", connection: "Direct", lastSeen: new Date(Date.now() - 90000).toISOString(), gateway: true },
-    { id: 7, name: "Office", endpoint: "", status: "Connecting", color: "yellow", connection: "Relay", lastSeen: "", gateway: false },
+    { id: -1, name: "Server", endpoint: "203.0.113.10:51820", status: "Connected", color: "green", connection: "", lastSeen: new Date(Date.now() - 4000).toISOString(), exitNode: "" },
+    { id: 3, name: "Home Lab", endpoint: "198.51.100.7:51820", status: "Connected", color: "green", connection: "Direct", lastSeen: new Date(Date.now() - 90000).toISOString(), exitNode: "In use" },
+    { id: 7, name: "Office", endpoint: "", status: "Connecting", color: "yellow", connection: "Relay", lastSeen: "", exitNode: "Available" },
   ],
   json: JSON.stringify({ connected: true, registered: true, version: "1.9.0" }, null, 2),
 };

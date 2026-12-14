@@ -66,6 +66,24 @@ func usableGateways(all []api.SiteResource) []api.SiteResource {
 	return usable
 }
 
+// exitNodeSiteIDs returns the IDs of the sites backing orgID's cached exit
+// nodes (empty if the cache belongs to another org).
+func exitNodeSiteIDs(orgID string) map[int]bool {
+	exitNodeMu.Lock()
+	defer exitNodeMu.Unlock()
+
+	ids := map[int]bool{}
+	if orgID == "" || exitNodeListOrg != orgID {
+		return ids
+	}
+	for _, g := range exitNodeList {
+		for _, id := range g.SiteIDs {
+			ids[id] = true
+		}
+	}
+	return ids
+}
+
 // currentExitNodes returns the cached exit nodes for orgID (empty if the cache
 // belongs to another org) and the ID of the active one, or 0 for none. While the
 // tunnel is up the active one is what olm reports; otherwise it is the saved one.

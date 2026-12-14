@@ -171,7 +171,7 @@ function SiteSheet({ site, onClose }: { site?: StatusSite; onClose: () => void }
             </span>
           </Detail>
           <Detail label="Connection" value={site.connection || "—"} />
-          <Detail label="Exit Node" value={site.connection ? (site.gateway ? "Yes" : "No") : "—"} />
+          {site.exitNode && <Detail label="Exit Node" value={site.exitNode} />}
           <Detail label="Endpoint" value={site.endpoint || "—"} />
           <Detail label="Last Seen" value={relativeTime(site.lastSeen)} />
         </div>
