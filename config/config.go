@@ -2,8 +2,11 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -653,8 +656,8 @@ func openUIAtLogin(cfg *Config) bool {
 }
 
 func LoadSystemConfig() *SystemConfig {
-	data, err := os.ReadFile(systemConfigPath())
-	if err != nil {
+	data, err := readConfigBytes(systemConfigPath())
+	if err != nil || data == nil {
 		return &SystemConfig{}
 	}
 
@@ -755,13 +758,12 @@ func (cm *ConfigManager) loadUserConfig() (*Config, bool) {
 
 // loadConfigFile loads a config JSON file. A missing file is not an error.
 func loadConfigFile(path string) (*Config, bool) {
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return nil, false
-	}
-
-	data, err := os.ReadFile(path)
+	data, err := readConfigBytes(path)
 	if err != nil {
 		logger.Error("Error loading config: %v", err)
+		return nil, false
+	}
+	if data == nil {
 		return nil, false
 	}
 
@@ -772,6 +774,57 @@ func loadConfigFile(path string) (*Config, bool) {
 	}
 
 	return &cfg, true
+}
+
+// maxConfigFileSize caps how much of a config file is read. Real ones are a
+// few KB.
+const maxConfigFileSize = 1 << 20
+
+// readConfigBytes reads a config file, returning nil and no error when it
+// doesn't exist. The Windows manager service reads users' files as SYSTEM, so
+// it must be a regular file (not a link, device or pipe) no bigger than
+// maxConfigFileSize: a huge or sparse file would otherwise exhaust the
+// service's memory.
+func readConfigBytes(path string) ([]byte, error) {
+	// On Linux only the user's own UI reads these (the root daemon has its
+	// own reader), and a symlinked config is a normal dotfiles setup.
+	stat := os.Lstat
+	if runtime.GOOS != "windows" {
+		stat = os.Stat
+	}
+	before, err := stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	if before.Size() > maxConfigFileSize {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxConfigFileSize)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(before, opened) {
+		return nil, fmt.Errorf("%s changed while being opened", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxConfigFileSize {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxConfigFileSize)
+	}
+	return data, nil
 }
 
 // configFromSystemConfig extracts shared config fields from system config.
@@ -1024,6 +1077,33 @@ func GetFriendlyDeviceName() string {
 // formerDefaultHostname is the Drivetek server's earlier name. Its API still
 // answers, so accounts saved under it keep working.
 const formerDefaultHostname = "https://pangolin.aloqaili.xyz"
+
+// SameServer reports whether a and b name the same server: equal once
+// normalized (scheme added if missing, case of scheme and host, trailing
+// slashes), or both Drivetek's built-in server under either of its names.
+func SameServer(a, b string) bool {
+	if IsDefaultServer(a) && IsDefaultServer(b) {
+		return true
+	}
+	na, nb := normalizeServer(a), normalizeServer(b)
+	return na != "" && na == nb
+}
+
+func normalizeServer(s string) string {
+	s = strings.TrimRight(strings.TrimSpace(s), "/")
+	if s == "" {
+		return ""
+	}
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	scheme, rest, _ := strings.Cut(s, "://")
+	host, path, _ := strings.Cut(rest, "/")
+	if path != "" {
+		path = "/" + path
+	}
+	return strings.ToLower(scheme) + "://" + strings.ToLower(host) + path
+}
 
 // IsDefaultServer reports whether hostname is Drivetek's built-in server,
 // under its current or its earlier name.

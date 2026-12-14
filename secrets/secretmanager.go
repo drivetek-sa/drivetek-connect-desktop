@@ -1,7 +1,10 @@
 package secrets
 
 import (
+	"strings"
+
 	"github.com/fosrl/newt/logger"
+	"github.com/t1nk333r/drivetek-connect-desktop/config"
 	"github.com/t1nk333r/drivetek-connect-desktop/managers/secretstore"
 )
 
@@ -65,24 +68,6 @@ func (sm *SecretManager) GetSessionToken(userId string) (string, bool) {
 	return secrets.SessionToken, true
 }
 
-// GetOlmId retrieves the OLM ID for the given user ID.
-func (sm *SecretManager) GetOlmId(userId string) (string, bool) {
-	secrets, ok := sm.load(userId)
-	if !ok || secrets.OlmId == "" {
-		return "", false
-	}
-	return secrets.OlmId, true
-}
-
-// GetOlmSecret retrieves the OLM secret for the given user ID.
-func (sm *SecretManager) GetOlmSecret(userId string) (string, bool) {
-	secrets, ok := sm.load(userId)
-	if !ok || secrets.OlmSecret == "" {
-		return "", false
-	}
-	return secrets.OlmSecret, true
-}
-
 // SaveSessionToken saves a session token for the given user ID.
 func (sm *SecretManager) SaveSessionToken(userId string, token string) bool {
 	return sm.saveUpdate(userId, secretstore.SecretsUpdate{
@@ -91,25 +76,67 @@ func (sm *SecretManager) SaveSessionToken(userId string, token string) bool {
 	})
 }
 
-// SaveOlmCredentials saves both OLM ID and secret for the given user ID.
-func (sm *SecretManager) SaveOlmCredentials(userId, olmId, secret string) bool {
+// SaveOlmCredentials saves the OLM ID and secret for the given user ID, with
+// host, the server that issued them.
+func (sm *SecretManager) SaveOlmCredentials(userId, olmId, secret, host string) bool {
 	return sm.saveUpdate(userId, secretstore.SecretsUpdate{
 		Secrets: secretstore.UserSecrets{
 			OlmId:     olmId,
 			OlmSecret: secret,
+			OlmHost:   host,
 		},
 		SetOlmId:     true,
 		SetOlmSecret: true,
+		SetOlmHost:   true,
 	})
 }
 
-// HasOlmCredentials checks if OLM credentials exist for the given user ID.
-func (sm *SecretManager) HasOlmCredentials(userId string) bool {
+// BindLegacyOlmHost records host on the user's OLM credentials when they
+// have none recorded, and reports whether it did.
+func (sm *SecretManager) BindLegacyOlmHost(userId, host string) bool {
 	secrets, ok := sm.load(userId)
-	if !ok {
+	if !ok || secrets.OlmId == "" || secrets.OlmHost != "" {
 		return false
 	}
-	return secrets.OlmId != "" && secrets.OlmSecret != ""
+	return sm.saveUpdate(userId, secretstore.SecretsUpdate{
+		Secrets:    secretstore.UserSecrets{OlmHost: host},
+		SetOlmHost: true,
+	})
+}
+
+// GetOlmCredentialsFor returns the user's OLM ID and secret when they were
+// issued by host. Secrets are keyed by user ID alone, and a server chooses the
+// user ID it reports, so without this check a server could claim another
+// server's user and be handed that user's device credentials.
+func (sm *SecretManager) GetOlmCredentialsFor(userId, host string) (olmId, secret string, ok bool) {
+	secrets, found := sm.load(userId)
+	if !found || secrets.OlmId == "" || secrets.OlmSecret == "" {
+		return "", "", false
+	}
+	if !OlmHostMatches(secrets.OlmHost, host) {
+		return "", "", false
+	}
+	return secrets.OlmId, secrets.OlmSecret, true
+}
+
+// OlmHostMatches reports whether credentials recorded for stored may be used
+// with host. Credentials with no host recorded (saved before 1.7 for an
+// account that has since been signed out; see
+// auth.bindLegacyOlmCredentials) are only trusted for Drivetek's built-in
+// server; anyone else gets theirs again from the server.
+func OlmHostMatches(stored, host string) bool {
+	if stored == "" {
+		return config.IsDefaultServer(host)
+	}
+	if config.SameServer(stored, host) {
+		return true
+	}
+	// The same server moved from http to https (an http account signed in
+	// again over https): EnsureOlmCredentials then records the https address.
+	if after, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(stored)), "http://"); ok {
+		return config.SameServer("https://"+after, host) && strings.HasPrefix(strings.ToLower(strings.TrimSpace(host)), "https://")
+	}
+	return false
 }
 
 // DeleteSessionToken removes a session token for a given user.

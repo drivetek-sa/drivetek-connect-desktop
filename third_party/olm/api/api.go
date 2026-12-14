@@ -188,6 +188,12 @@ type API struct {
 	version string
 	agent   string
 	orgID   string
+
+	// Drivetek: restricted limits who may open the socket to root/SYSTEM,
+	// administrators and socketOwner, and refuses /connect and /metadata.
+	// See SetRestricted.
+	restricted  bool
+	socketOwner string
 }
 
 // NewAPI creates a new HTTP server that listens on a TCP address
@@ -208,6 +214,18 @@ func NewAPISocket(socketPath string) *API {
 	}
 
 	return s
+}
+
+// SetRestricted (Drivetek) limits the socket to root/SYSTEM, administrators
+// and owner (a decimal UID on Unix, a SID string on Windows; empty allows only
+// the privileged accounts), and refuses /connect and /metadata. An app that
+// hands olm its TunnelConfig and device posture itself sets it, so another
+// local user cannot reach the tunnel and the owner cannot point it at another
+// server, turn on the subnet router or replace the posture. Call it before
+// Start.
+func (s *API) SetRestricted(owner string) {
+	s.restricted = true
+	s.socketOwner = owner
 }
 
 func NewAPIStub() *API {
@@ -250,10 +268,15 @@ func (s *API) Start() error {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/connect", s.handleConnect)
+	if s.restricted {
+		mux.HandleFunc("/connect", handleRestricted)
+		mux.HandleFunc("/metadata", handleRestricted)
+	} else {
+		mux.HandleFunc("/connect", s.handleConnect)
+		mux.HandleFunc("/metadata", s.handleMetadataChange)
+	}
 	mux.HandleFunc("/status", s.handleStatus)
 	mux.HandleFunc("/switch-org", s.handleSwitchOrg)
-	mux.HandleFunc("/metadata", s.handleMetadataChange)
 	mux.HandleFunc("/disconnect", s.handleDisconnect)
 	mux.HandleFunc("/exit", s.handleExit)
 	mux.HandleFunc("/health", s.handleHealth)
@@ -272,7 +295,7 @@ func (s *API) Start() error {
 	var err error
 	if s.socketPath != "" {
 		// Use platform-specific socket listener
-		s.listener, err = createSocketListener(s.socketPath)
+		s.listener, err = createSocketListener(s.socketPath, s.restricted, s.socketOwner)
 		if err != nil {
 			return fmt.Errorf("failed to create socket listener: %w", err)
 		}
@@ -293,6 +316,11 @@ func (s *API) Start() error {
 	}()
 
 	return nil
+}
+
+// handleRestricted refuses an endpoint that SetRestricted turned off.
+func handleRestricted(w http.ResponseWriter, r *http.Request) {
+	http.Error(w, "not available: this tunnel is managed by its app", http.StatusForbidden)
 }
 
 // Stop stops the HTTP server

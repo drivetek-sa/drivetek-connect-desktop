@@ -103,7 +103,9 @@ sudo/wheel/admin, else 0). `notifyAll(..., adminOnly)` skips non-admins.
 Side channels outside the gob IPC:
 - Windows named pipes: `\\.\pipe\drivetek-connect-manager-ui-launch` (u32 session →
   0 launching / 1 already running / 2 no session), `...-ui-action` (session,
-  action → 0/1), `...-cli-secrets` (CLI companion mode). All allow Everyone.
+  action → 0/1), `...-cli-secrets` (CLI companion mode). All allow Everyone to
+  connect; ui-launch and ui-action act only on the caller's own session
+  (`GetNamedPipeClientSessionId`).
 - Linux socket `/run/drivetek-connect-client/manager.sock` (0666, SO_PEERCRED checks):
   first byte `U` attach, `A` UI action, `S` CLI secrets, `Q` update status.
   See [linux.md](linux.md).
@@ -121,7 +123,14 @@ Side channels outside the gob IPC:
    `/tunnelservice <cfg>`. Linux: writes `/run/drivetek-connect-client/tunnels/<name>.json`
    (0600) and starts `drivetek-connect-client --tunnel <path>` with `Pdeathsig=SIGTERM`.
 4. The tunnel process runs olm (`tunnel/build.go`), which serves its HTTP API
-   on the OLM socket. The UI polls status over that socket
+   on the OLM socket, restricted (`RestrictAPI`): only `Config.Owner` (the UID
+   or SID the manager took from the IPC caller), root or SYSTEM, and on
+   Windows administrators get in, and `/connect` and `/metadata` are refused. The
+   manager forces `Config.Name` to `DefaultTunnelName` and won't let a
+   standard user replace or stop another session's running tunnel
+   (`tunnelHeldByOther`, under `tunnelOwnershipLock`; a tunnel it didn't
+   start is judged by `Owner` in its config file). It also drops any posture
+   the client sent. The UI polls status over that socket
    (`StartStatusPolling`, `GetOLMStatus`), switches org, selects gateway.
 5. Stop: IPC `StopTunnel` → `UninstallTunnel` (Linux: SIGTERM, 30s, then
    kill; olm restores DNS and routes on SIGTERM).

@@ -70,6 +70,9 @@ func InstallTunnel(configJSON string) error {
 	}
 
 	cmd := exec.Command(exe, "--tunnel", configPath)
+	// The tunnel runs as root; never pass down variables that weaken its TLS
+	// from whoever started the daemon (e.g. sudo -E without an init system).
+	cmd.Env = tunnelEnv(os.Environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		// Tear the tunnel down if the daemon dies without stopping it.
 		Pdeathsig: syscall.SIGTERM,
@@ -118,6 +121,41 @@ func UninstallTunnel(name string) error {
 		<-proc.exited
 	}
 	return nil
+}
+
+// tunnelEnv is env without variables that weaken the tunnel's security.
+func tunnelEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(name) {
+		case "SKIP_TLS_VERIFY", // olm's websocket client
+			"SSL_CERT_FILE", "SSL_CERT_DIR", // which roots Go trusts
+			"GODEBUG": // can switch off TLS and x509 checks
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// tunnelRunning reports whether the tunnel process called name is running.
+func tunnelRunning(name string) bool {
+	tunnelProcsLock.Lock()
+	defer tunnelProcsLock.Unlock()
+	return tunnelProcs[name] != nil
+}
+
+// runningTunnelOwner returns the Owner in the running tunnel's config file,
+// or "" when it can't be read.
+func runningTunnelOwner(name string) string {
+	tunnelProcsLock.Lock()
+	proc := tunnelProcs[name]
+	tunnelProcsLock.Unlock()
+	if proc == nil {
+		return ""
+	}
+	return tunnelOwnerIn(proc.configPath)
 }
 
 // stopAllTunnelProcesses stops every tunnel, for daemon shutdown.

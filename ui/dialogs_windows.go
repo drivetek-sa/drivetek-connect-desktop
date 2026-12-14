@@ -114,3 +114,7 @@ func confirm(owner application.Window, title, message string, defaultYes bool) b
 	}
 	return messageBox(owner, title, message, flags) == w32.IDYES
 }
+
+// notificationBody returns s unchanged: Windows toasts are built as XML with
+// escaping, so the text is never read as markup.
+func notificationBody(s string) string { return s }

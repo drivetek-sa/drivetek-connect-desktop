@@ -202,15 +202,11 @@ No `package-format` file → updates are notify-only. `uninstall-linux` reverses
 - `test.yml`: on PRs and pushes to `main`/`linux`: Linux vet + test with
   `-tags gtk3`; Windows vet (`-unsafeptr=false`, the WTS EventData cast) and build.
   (The `linux` branch no longer exists; daily work is on `dev`.)
-- `linux.yml`: tag `linux-X.Y.Z[-rc.N]` or manual dispatch. Matrix amd64
-  (`ubuntu-24.04`) / arm64 (`ubuntu-24.04-arm`), both in `container:
-  ubuntu:22.04`. Installs nfpm v2.48.0 with `GOTOOLCHAIN=auto` (nfpm needs a
-  newer Go than go.mod). Uploads deb/rpm/zst/tar.gz; release job builds and
-  signs the manifest → `linux-latest.sig`, creates a draft release
-  (prerelease for `-rc.`).
 - `drivetek-release.yml`: tag `dtc-X.Y`; the release this fork uses (see
-  `DRIVETEK.md`). Upstream's `windows.yml` was removed; `linux.yml` is
-  upstream's and unused.
+  `DRIVETEK.md`). Its signing jobs run in the `release` environment, which
+  holds the signing secrets. Upstream's `windows.yml` and `linux.yml` were
+  removed (`linux.yml` could sign with the production update key on any
+  `linux-*` tag).
 - `aur.yml`: above.
 - Actions are pinned by commit SHA.
 

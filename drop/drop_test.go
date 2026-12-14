@@ -29,8 +29,12 @@ type fakeDufs struct {
 	files map[string][]byte // "inbox/name"
 	mtime map[string]int64
 	busy  string // the upload list's body; "" answers 404
-	// corrupt makes downloads differ from the hash.
+	// corrupt makes downloads differ from the hash (same length).
 	corrupt bool
+	// grow adds this many bytes to a download, past its listed size;
+	// chunked sends it without a Content-Length.
+	grow    int
+	chunked bool
 	// failMove answers this many MOVEs with 412, as if another send had
 	// taken the name; failDelete answers DELETE with 403.
 	failMove   int
@@ -126,7 +130,11 @@ func (f *fakeDufs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if f.corrupt {
-			data = append([]byte("x"), data...)
+			data = append([]byte("x"), data[1:]...)
+		}
+		data = append(append([]byte(nil), data...), make([]byte, f.grow)...)
+		if f.chunked {
+			w.(http.Flusher).Flush()
 		}
 		_, _ = w.Write(data)
 	case r.Method == http.MethodHead:
@@ -360,7 +368,7 @@ func TestCollectHashMismatchLeavesFile(t *testing.T) {
 	dir := t.TempDir()
 
 	got, err := c.Collect(context.Background(), "luna", dir, nil)
-	if len(got) != 0 || err == nil {
+	if len(got) != 0 || !errors.Is(err, ErrHashMismatch) {
 		t.Fatalf("got %v, err %v", got, err)
 	}
 	if _, ok := f.files["luna/a.bin"]; !ok {
@@ -404,6 +412,26 @@ func TestSafeFileName(t *testing.T) {
 		"aux":          "_aux",
 		"console.txt":  "console.txt",
 		"trailing. . ": "trailing",
+		// Bidi overrides, zero-width and other invisible format characters.
+		"evil\u202Etxt.exe": "evil_txt.exe",
+		"a\u200Bb.txt":      "a_b.txt",
+		// Kept: joiners in emoji and Persian, and Arabic direction marks.
+		"\U0001F468\u200D\U0001F469.jpg":                 "\U0001F468\u200D\U0001F469.jpg",
+		"\u0645\u06CC\u200C\u062E\u0648\u0627\u0645.txt": "\u0645\u06CC\u200C\u062E\u0648\u0627\u0645.txt",
+		"a\u200Fb.txt":       "a\u200Fb.txt",
+		"\uFEFFbom.txt":      "_bom.txt",
+		"x\u2066y\u2069.pdf": "x_y_.pdf",
+		"line\u2028break":    "line_break",
+		// C0 and C1 controls.
+		"del\x7f.txt":    "del_.txt",
+		"nel\u0085.txt":  "nel_.txt",
+		"csi\u009b2J.sh": "csi_2J.sh",
+		// Windows device names with superscript digits, and the console's.
+		"COM\u00B9.txt": "_COM\u00B9.txt",
+		"lpt\u00B3":     "_lpt\u00B3",
+		"CONIN$":        "_CONIN$",
+		"conout$.log":   "_conout$.log",
+		"COM\u2074.txt": "COM\u2074.txt",
 	} {
 		if got := SafeFileName(in); got != want {
 			t.Errorf("SafeFileName(%q) = %q, want %q", in, got, want)
@@ -584,5 +612,166 @@ func TestCollectReady(t *testing.T) {
 	}
 	if got, err := c.CollectReady(context.Background(), "luna", dir, nil, nil); got != nil || err != nil {
 		t.Fatalf("nothing ready: %v, %v", got, err)
+	}
+}
+
+// A file over the size limit isn't downloaded at all; one that turns out
+// longer than listed is cut off. Both stay on the server, nothing is left in
+// the folder.
+func TestCollectSizeLimits(t *testing.T) {
+	now := time.Now()
+	f := newFakeDufs("luna")
+	f.busy = fmt.Sprintf("%d\n", now.UnixMilli())
+	f.put("luna/big.bin", make([]byte, 10), now.UnixMilli()-5000)
+	c := serve(t, f)
+	c.MaxSize = 9
+	dir := t.TempDir()
+
+	got, err := c.Collect(context.Background(), "luna", dir, nil)
+	if len(got) != 0 || !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("over the limit: %+v, %v", got, err)
+	}
+	for _, l := range f.log {
+		if l == "GET luna/big.bin" {
+			t.Fatal("downloaded (or hashed) a file over the limit")
+		}
+	}
+	if fe := FileErrors(err); len(fe) != 1 || fe[0].Entry.Name != "big.bin" {
+		t.Fatalf("file errors %v", fe)
+	}
+
+	check := func(what string) {
+		t.Helper()
+		got, err := c.Collect(context.Background(), "luna", dir, nil)
+		if len(got) != 0 || !errors.Is(err, ErrSizeMismatch) {
+			t.Fatalf("%s: %+v, %v", what, got, err)
+		}
+		if _, ok := f.files["luna/big.bin"]; !ok {
+			t.Fatalf("%s: deleted from the server", what)
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Fatalf("%s: left %d files in the folder", what, len(entries))
+		}
+	}
+	c.MaxSize = 0
+	f.grow = 1
+	check("Content-Length over the listed size")
+	f.grow, f.chunked = 1<<20, true
+	check("body over the listed size")
+}
+
+// A file that keeps failing goes on hold after Max failures, is reported once,
+// gets one try per Hold, and is cleared once it arrives.
+func TestFailuresHoldAfterRepeatedFailures(t *testing.T) {
+	now := time.Now()
+	f := newFakeDufs("luna")
+	f.busy = fmt.Sprintf("%d\n", now.UnixMilli())
+	f.put("luna/a.bin", []byte("data"), now.UnixMilli()-5000)
+	f.corrupt = true
+	c := serve(t, f)
+	dir := t.TempDir()
+	clock := now
+	fails := &Failures{Max: 3, Hold: time.Hour, now: func() time.Time { return clock }}
+	downloads := func() int {
+		n := 0
+		for _, l := range f.log {
+			if l == "GET luna/a.bin" {
+				n++ // the download and its ?hash
+			}
+		}
+		return n / 2
+	}
+	round := func() []*FileError {
+		got, err := c.Collect(context.Background(), "luna", dir, fails.Skip)
+		return fails.Record(got, err)
+	}
+
+	for i := 1; i <= 3; i++ {
+		held := round()
+		if want := map[bool]int{true: 1, false: 0}[i == 3]; len(held) != want {
+			t.Fatalf("round %d: %d held, want %d", i, len(held), want)
+		}
+	}
+	if held := round(); len(held) != 0 || downloads() != 3 {
+		t.Fatalf("on hold: %d held, %d downloads", len(held), downloads())
+	}
+	clock = clock.Add(time.Hour)
+	if held := round(); len(held) != 0 || downloads() != 4 {
+		t.Fatalf("after the hold: %d held again, %d downloads", len(held), downloads())
+	}
+	if !fails.Skip(Entry{Name: "a.bin", Size: 4, Mtime: f.mtime["luna/a.bin"]}) {
+		t.Fatal("not on hold again after another failure")
+	}
+	clock = clock.Add(time.Hour)
+	f.corrupt = false
+	got, err := c.Collect(context.Background(), "luna", dir, fails.Skip)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("after the fix: %+v, %v", got, err)
+	}
+	fails.Record(got, err)
+	if len(fails.count) != 0 || len(fails.until) != 0 {
+		t.Fatalf("not cleared: %v %v", fails.count, fails.until)
+	}
+
+	// Over the size limit: on hold at once.
+	f.put("luna/huge.iso", make([]byte, 100), now.UnixMilli()-5000)
+	c.MaxSize = 10
+	if held := round(); len(held) != 1 || !errors.Is(held[0], ErrTooLarge) {
+		t.Fatalf("too large: held %v", held)
+	}
+}
+
+func TestCheckRedirectStaysOnServer(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "elsewhere")
+	}))
+	t.Cleanup(other.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/away":
+			http.Redirect(w, r, other.URL+"/x", http.StatusFound)
+		case "/here":
+			http.Redirect(w, r, "/ok", http.StatusFound)
+		default:
+			fmt.Fprint(w, "ok")
+		}
+	}))
+	t.Cleanup(srv.Close)
+	hc := &http.Client{CheckRedirect: CheckRedirect}
+	if resp, err := hc.Get(srv.URL + "/away"); err == nil {
+		resp.Body.Close()
+		t.Fatal("followed a redirect to another host")
+	}
+	resp, err := hc.Get(srv.URL + "/here")
+	if err != nil {
+		t.Fatalf("same-host redirect: %v", err)
+	}
+	resp.Body.Close()
+}
+
+// CheckRedirect allows an upgrade to https on the same host, never a
+// downgrade or another host.
+func TestCheckRedirectSchemes(t *testing.T) {
+	mk := func(u string) *http.Request {
+		r, err := http.NewRequest(http.MethodGet, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	cases := []struct {
+		from, to string
+		ok       bool
+	}{
+		{"http://drop.example/x", "https://drop.example/x", true},
+		{"https://drop.example/x", "http://drop.example/x", false},
+		{"https://drop.example/x", "https://DROP.example/y", true},
+		{"https://drop.example/x", "https://evil.example/x", false},
+	}
+	for _, c := range cases {
+		err := CheckRedirect(mk(c.to), []*http.Request{mk(c.from)})
+		if (err == nil) != c.ok {
+			t.Errorf("%s -> %s: err %v, want ok=%v", c.from, c.to, err, c.ok)
+		}
 	}
 }

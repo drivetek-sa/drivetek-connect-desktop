@@ -129,6 +129,23 @@ type Config struct {
 
 	InitialFingerprint json.RawMessage `json:"initialFingerprint,omitempty"`
 	InitialPostures    json.RawMessage `json:"initialPostures,omitempty"`
+
+	// Owner is the user who started the tunnel: a UID on Linux, a SID on
+	// Windows. The manager sets it from the IPC caller, never from the
+	// client's value, and only that user (besides root/SYSTEM and
+	// administrators) may use the tunnel's OLM socket.
+	Owner string `json:"owner,omitempty"`
+}
+
+// redacted returns a copy of c without its credentials, for logging.
+func (c Config) redacted() Config {
+	if c.Secret != "" {
+		c.Secret = "<redacted>"
+	}
+	if c.UserToken != "" {
+		c.UserToken = "<redacted>"
+	}
+	return c
 }
 
 func StartTunnel(config Config) error {

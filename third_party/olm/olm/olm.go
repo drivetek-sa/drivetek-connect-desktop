@@ -339,6 +339,9 @@ func Init(ctx context.Context, config OlmConfig) (*Olm, error) {
 		apiServer = api.NewAPI(config.HTTPAddr)
 	} else if config.SocketPath != "" {
 		apiServer = api.NewAPISocket(config.SocketPath)
+		if config.RestrictAPI {
+			apiServer.SetRestricted(config.APISocketOwner)
+		}
 	} else {
 		// this is so is not null but it cant be started without either the socket path or http addr
 		apiServer = api.NewAPIStub()
@@ -560,8 +563,10 @@ func (o *Olm) StartTunnel(config TunnelConfig) {
 		return
 	}
 
-	// debug print out the whole config
-	logger.Debug("Starting tunnel with config: %+v", config)
+	// debug print out the whole config, without its credentials (Drivetek)
+	logged := config
+	logged.Secret, logged.UserToken = "<redacted>", "<redacted>"
+	logger.Debug("Starting tunnel with config: %+v", logged)
 
 	o.tunnelRunning = true // Also set it here in case it is called externally
 	o.tunnelConfig = config

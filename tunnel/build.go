@@ -23,7 +23,7 @@ type tunnelService struct {
 
 // buildTunnel builds the tunnel
 func (s *tunnelService) buildTunnel(config Config) error {
-	logger.Debug("Build tunnel called: config: %+v", config)
+	logger.Debug("Build tunnel called: config: %+v", config.redacted())
 
 	// Create context for OLM
 	olmContext := context.Background()
@@ -33,7 +33,12 @@ func (s *tunnelService) buildTunnel(config Config) error {
 		LogLevel:   configpkg.GetSystemLogLevel(),
 		EnableAPI:  true,
 		SocketPath: OLMSocketPath,
-		Version:    version.Reported(),
+		// Only the tunnel's owner, root/SYSTEM and administrators may use
+		// the socket, and it refuses /connect and /metadata: the manager
+		// supplies the server, credentials and posture.
+		RestrictAPI:    true,
+		APISocketOwner: config.Owner,
+		Version:        version.Reported(),
 		// Drivetek: the dashboard shows this as the client's Agent.
 		Agent:      configpkg.AppName + " " + version.OSDisplayName,
 		OlmVersion: version.OlmVersionOverride,
@@ -94,7 +99,12 @@ func (s *tunnelService) buildTunnel(config Config) error {
 		InitialPostures:                   postures,
 	}
 
-	s.olm.StartApi()
+	// Without its API the app can't see or steer the tunnel, and on Windows a
+	// failure can mean another process already holds the pipe name.
+	if err := s.olm.StartApi(); err != nil {
+		logger.Error("Tunnel: failed to start the OLM API: %v", err)
+		return err
+	}
 
 	logger.Info("Starting OLM tunnel...")
 	go func() {

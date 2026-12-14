@@ -158,9 +158,16 @@ func (service *managerService) Execute(args []string, r <-chan svc.ChangeRequest
 				// Try to get linked token (UAC elevation token)
 				linkedToken, err := userToken.GetLinkedToken()
 				if err == nil && linkedToken.IsElevated() {
+					// The service keeps the elevated token to authorize the
+					// UI's admin actions over IPC, but the UI itself runs
+					// with the user's filtered token. Run elevated, it would
+					// take its environment and WebView2 settings from places
+					// the unelevated user controls (HKCU\Environment, the
+					// WebView2 profile), so any program in the session could
+					// get code running at high integrity without a UAC prompt.
 					elevatedToken = linkedToken
-					runToken = elevatedToken
-					userToken.Close()
+					runToken = userToken
+					defer elevatedToken.Close()
 				} else {
 					if linkedToken != 0 {
 						linkedToken.Close()
@@ -530,10 +537,17 @@ func runUIActionPipeListener(listener net.Listener, procs map[uint32]*uiProcess,
 				logger.Error("UI action pipe: failed to read request: %v", err)
 				return
 			}
+			var response uint32 = 1
+			// The pipe is open to everyone, so a request may only act on
+			// the caller's own session's UI.
+			if callerSession, err := pipeClientSessionID(conn); err != nil || callerSession != req[0] {
+				logger.Warn("UI action pipe: refusing action %d for session %d from session %d (err %v)", req[1], req[0], callerSession, err)
+				_ = binary.Write(conn, binary.LittleEndian, response)
+				return
+			}
 			procsLock.Lock()
 			_, running := procs[req[0]]
 			procsLock.Unlock()
-			var response uint32 = 1
 			if running {
 				logger.Info("UI action %d requested for session %d", req[1], req[0])
 				IPCServerNotifyUIAction(req[0], UIAction(req[1]))
@@ -554,6 +568,13 @@ func handleUILaunchConn(conn net.Conn, requestCh chan<- uint32, procs map[uint32
 	var sessionID uint32
 	if err := binary.Read(conn, binary.LittleEndian, &sessionID); err != nil {
 		logger.Error("UI launch pipe: failed to read session ID: %v", err)
+		return
+	}
+	// The pipe is open to everyone: a caller may only launch its own
+	// session's UI.
+	if callerSession, err := pipeClientSessionID(conn); err != nil || callerSession != sessionID {
+		logger.Warn("UI launch pipe: refusing a launch for session %d from session %d (err %v)", sessionID, callerSession, err)
+		_ = binary.Write(conn, binary.LittleEndian, uint32(2))
 		return
 	}
 	logger.Debug("UI launch (service): request received for session %d", sessionID)

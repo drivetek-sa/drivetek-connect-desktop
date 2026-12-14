@@ -73,7 +73,8 @@ func ConfigurePeer(dev *device.Device, siteConfig SiteConfig, privateKey wgtypes
 	configBuilder.WriteString(fmt.Sprintf("persistent_keepalive_interval=%d\n", persistentKeepalive))
 
 	config := configBuilder.String()
-	logger.Debug("Configuring peer with config: %s", config)
+	// Drivetek: log the config without the private key.
+	logger.Debug("Configuring peer %s (endpoint %s, allowed IPs %v)", siteConfig.PublicKey, siteHost, allowedIPs)
 
 	if err := dev.IpcSet(config); err != nil {
 		return fmt.Errorf("failed to configure WireGuard peer: %v", err)

@@ -17,7 +17,8 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-// Toast clicks are delivered through COM. The UI usually runs elevated, and
+// Toast clicks are delivered through COM. The UI can run elevated (UAC off, or
+// the built-in Administrator), and
 // COM won't hand a click from the (non-elevated) shell to an elevated
 // process, so Windows starts a new DrivetekConnect.exe with -Embedding instead. That
 // process receives the click here and forwards it to the running UI through

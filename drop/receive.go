@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -27,7 +28,67 @@ const (
 	StallTimeout = 2 * time.Minute
 	// hashTimeout bounds ?hash: the server reads the whole file first.
 	hashTimeout = 15 * time.Minute
+	// DefaultMaxSize is the largest file Collect downloads when
+	// Client.MaxSize is 0.
+	DefaultMaxSize = 4 << 30
+	// diskReserve is the space left free on the receiving disk: a file that
+	// would leave less is not downloaded.
+	diskReserve = 64 << 20
 )
+
+// ErrTooLarge is a file over the size limit; it is left on the server.
+var ErrTooLarge = errors.New("larger than the size limit; left on the server")
+
+// ErrNoSpace is a file the receiving disk has no room for.
+var ErrNoSpace = errors.New("not enough free disk space; left on the server")
+
+// ErrSizeMismatch is a download longer than the size the server listed.
+var ErrSizeMismatch = errors.New("download is larger than the server listed; left on the server")
+
+// FileError is the failure of one file in a Collect.
+type FileError struct {
+	Entry Entry
+	Err   error
+}
+
+// Error quotes the name, which comes from the server, so a crafted name can't
+// forge log lines.
+func (e *FileError) Error() string { return fmt.Sprintf("%q: %v", e.Entry.Name, e.Err) }
+
+func (e *FileError) Unwrap() error { return e.Err }
+
+// FileErrors returns the per-file failures in an error from Collect.
+func FileErrors(err error) []*FileError {
+	var out []*FileError
+	var walk func(error)
+	walk = func(err error) {
+		if fe, ok := err.(*FileError); ok {
+			out = append(out, fe)
+			return
+		}
+		if j, ok := err.(interface{ Unwrap() []error }); ok {
+			for _, e := range j.Unwrap() {
+				walk(e)
+			}
+		}
+	}
+	walk(err)
+	return out
+}
+
+func (c *Client) logf(format string, args ...any) {
+	if c.Logf != nil {
+		c.Logf(format, args...)
+	}
+}
+
+// maxSize is the largest file this client downloads.
+func (c *Client) maxSize() int64 {
+	if c.MaxSize > 0 {
+		return c.MaxSize
+	}
+	return DefaultMaxSize
+}
 
 // Ready reports whether a file listed in inbox is completely uploaded. The
 // server rewrites its upload list every second; a file it doesn't list as
@@ -100,13 +161,13 @@ func (c *Client) collect(ctx context.Context, inbox, dir string, files []Entry, 
 		if (skip != nil && skip(e)) || !ready(e) {
 			continue
 		}
-		path, err := c.collectOne(ctx, inbox, e.Name, dir)
+		path, err := c.collectOne(ctx, inbox, e, dir)
 		if path != "" {
 			got = append(got, Arrival{Name: filepath.Base(path), Path: path, Time: time.Now().Unix(),
 				Undeleted: err != nil, Entry: e})
 		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", e.Name, err))
+			errs = append(errs, &FileError{Entry: e, Err: err})
 		}
 	}
 	return got, errors.Join(errs...)
@@ -119,8 +180,23 @@ var ErrHashMismatch = errors.New("download does not match the server's SHA-256; 
 var ErrNotDeleted = errors.New("saved, but the server copy could not be deleted")
 
 // collectOne saves one file and returns where. A non-empty path with an
-// error means it was saved but not deleted from the server.
-func (c *Client) collectOne(ctx context.Context, inbox, name, dir string) (string, error) {
+// error means it was saved but not deleted from the server. A file over the
+// size limit, or larger than the disk's free space, is not downloaded; a
+// download is cut off once it passes the listed size.
+func (c *Client) collectOne(ctx context.Context, inbox string, e Entry, dir string) (string, error) {
+	name := e.Name
+	limit := c.maxSize()
+	if e.Size > limit {
+		return "", fmt.Errorf("%w (%d bytes, limit %d)", ErrTooLarge, e.Size, limit)
+	}
+	limit = e.Size
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	if free, err := freeSpace(dir); err == nil && uint64(e.Size)+diskReserve > free {
+		return "", fmt.Errorf("%w (%d bytes, %d free)", ErrNoSpace, e.Size, free)
+	}
+
 	// The server reads the whole file to answer ?hash, so ask while the
 	// download runs instead of before it: a large file arrives in about the
 	// time of the slower of the two, not both.
@@ -136,9 +212,6 @@ func (c *Client) collectOne(ctx context.Context, inbox, name, dir string) (strin
 		hashed <- hashResult{sum, err}
 	}()
 
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
 	safe := SafeFileName(name)
 	tmp, err := os.CreateTemp(dir, "."+truncateName(safe, 100)+".*.drop")
 	if err != nil {
@@ -159,10 +232,19 @@ func (c *Client) collectOne(ctx context.Context, inbox, name, dir string) (strin
 	if err != nil {
 		return "", err
 	}
+	if resp.ContentLength > limit {
+		resp.Body.Close()
+		cancel()
+		return "", fmt.Errorf("%w (%d bytes, listed %d)", ErrSizeMismatch, resp.ContentLength, e.Size)
+	}
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(tmp, h), stallReader(resp.Body, StallTimeout, dcancel))
+	// One byte past the limit tells a longer body from one of exactly limit.
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(stallReader(resp.Body, StallTimeout, dcancel), limit+1))
 	resp.Body.Close()
 	cancel()
+	if err == nil && n > limit {
+		return "", fmt.Errorf("%w (listed %d)", ErrSizeMismatch, e.Size)
+	}
 	if err != nil {
 		if dctx.Err() != nil && ctx.Err() == nil {
 			err = fmt.Errorf("download stalled for %v", StallTimeout)
@@ -181,6 +263,12 @@ func (c *Client) collectOne(ctx context.Context, inbox, name, dir string) (strin
 	}
 	if hex.EncodeToString(h.Sum(nil)) != want.sum {
 		return "", ErrHashMismatch
+	}
+	// The Mark of the Web goes on before the file appears under its name, and
+	// the link or rename keeps it. Windows only; a volume without alternate
+	// data streams can't hold it, which doesn't stop the receive.
+	if err := markFromInternet(tmpPath, c.URL(inbox, name)); err != nil {
+		c.logf("Drop: marking %q as downloaded from the internet: %v", safe, err)
 	}
 	target, err := renameFree(tmpPath, dir, safe)
 	if err != nil {
@@ -256,15 +344,23 @@ var windowsReserved = map[string]bool{
 	"CON": true, "PRN": true, "AUX": true, "NUL": true,
 	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true, "COM6": true, "COM7": true, "COM8": true, "COM9": true,
 	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true, "LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+	// Windows also takes the superscript digits ¹²³ as device numbers.
+	"COM\u00B9": true, "COM\u00B2": true, "COM\u00B3": true,
+	"LPT\u00B9": true, "LPT\u00B2": true, "LPT\u00B3": true,
+	"CONIN$": true, "CONOUT$": true,
 }
 
 // SafeFileName makes a name received from the server safe to create in a
 // folder on any system: no path separators, no leading dots, nothing Windows
-// refuses, and short enough to leave room for " (N)".
+// refuses, and short enough to leave room for " (N)". Control and invisible
+// format characters (bidi overrides such as U+202E, zero-width characters,
+// U+FEFF) become '_', so a name can't pass off "evil\u202Etxt.exe" as a text
+// file or hide characters in a log line.
 func SafeFileName(name string) string {
 	name = strings.Map(func(r rune) rune {
 		switch {
-		case r < 0x20, strings.ContainsRune(`/\:*?"<>|`, r):
+		case r < 0x20, r >= 0x7F && r <= 0x9F, strings.ContainsRune(`/\:*?"<>|`, r),
+			unicode.In(r, unicode.Zl, unicode.Zp), spoofingFormatChar(r):
 			return '_'
 		}
 		return r
@@ -282,6 +378,21 @@ func SafeFileName(name string) string {
 		name = "_" + name
 	}
 	return truncateName(name, 200)
+}
+
+// spoofingFormatChar reports whether r is an invisible format character that
+// can disguise a name: the bidi embeddings, overrides and isolates (which can
+// show "invoice\u202Efdp.exe" as "invoiceexe.pdf"), the zero-width space and
+// the BOM. The zero-width joiner and non-joiner (emoji sequences, Persian) and
+// the LRM, RLM and ALM marks common in Arabic text are kept: they can't
+// reorder a name.
+func spoofingFormatChar(r rune) bool {
+	switch {
+	case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069,
+		r == 0x200B, r == 0xFEFF, r == 0x2060, r == 0x180E, r == 0x00AD:
+		return true
+	}
+	return false
 }
 
 // truncateName shortens name to at most max bytes, keeping its extension and

@@ -2,6 +2,7 @@ package blockpage
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -116,8 +117,12 @@ func (s *Server) redirectURL(host string) string {
 	if page == "" {
 		return ""
 	}
+	// Drivetek: https only (see CheckPageURL); upstream also took http.
+	if CheckPageURL(page) != nil {
+		return ""
+	}
 	u, err := url.Parse(page)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+	if err != nil {
 		return ""
 	}
 	if normalizeHost(u.Host) == host {
@@ -127,6 +132,32 @@ func (s *Server) redirectURL(host string) string {
 	q.Set("domain", host)
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+// CheckPageURL reports why the server's block page URL cannot be used, or
+// nil when it can.
+//
+// Drivetek: upstream redirected to any http or https URL the server sent.
+// Browsers trust the local CA for every domain on the page list, so a server
+// could take a user who typed https://bank.example to a plain http page of
+// its choosing, with nothing in the browser warning that the HTTPS site was
+// swapped out. Only an https URL with a host and no user info is accepted
+// now; olm turns the block page off for a list with any other URL.
+func CheckPageURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("block page URL does not parse")
+	}
+	if u.Scheme != "https" {
+		return fmt.Errorf("block page URL has scheme %q, not https", u.Scheme)
+	}
+	if u.Hostname() == "" {
+		return errors.New("block page URL has no host")
+	}
+	if u.User != nil {
+		return errors.New("block page URL has user info")
+	}
+	return nil
 }
 
 const fallbackPage = `<!doctype html>

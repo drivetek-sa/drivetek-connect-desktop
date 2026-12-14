@@ -12,8 +12,9 @@ import (
 	"github.com/fosrl/newt/logger"
 )
 
-// createSocketListener creates a Unix domain socket listener
-func createSocketListener(socketPath string) (net.Listener, error) {
+// createSocketListener creates a Unix domain socket listener. When restricted
+// (Drivetek), only root and the owner UID may use it; see restrictListener.
+func createSocketListener(socketPath string, restricted bool, owner string) (net.Listener, error) {
 	// Ensure the directory exists
 	dir := filepath.Dir(socketPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -34,6 +35,14 @@ func createSocketListener(socketPath string) (net.Listener, error) {
 	if err := os.Chmod(socketPath, 0666); err != nil {
 		listener.Close()
 		return nil, fmt.Errorf("failed to set socket permissions: %w", err)
+	}
+
+	if restricted {
+		listener, err = restrictListener(listener, socketPath, owner)
+		if err != nil {
+			listener.Close()
+			return nil, err
+		}
 	}
 
 	logger.Debug("Created Unix socket at %s", socketPath)

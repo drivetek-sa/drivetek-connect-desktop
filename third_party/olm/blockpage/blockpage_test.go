@@ -151,6 +151,8 @@ func TestServeHTTPFallbackPage(t *testing.T) {
 		"no page":      "",
 		"page on host": "https://blocked.example/blocked/org_1",
 		"not http":     "javascript:alert(1)",
+		// Drivetek: plain http is no longer a block page.
+		"plain http": "http://pangolin.example.com/blocked/org_1",
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, _ := testServer(t, pageURL)
@@ -164,6 +166,29 @@ func TestServeHTTPFallbackPage(t *testing.T) {
 				t.Errorf("fallback page should name the domain, got %q", rec.Body.String())
 			}
 		})
+	}
+}
+
+// Drivetek: only https block page URLs with a host and no user info.
+func TestCheckPageURL(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		"https://pangolin.example.com/blocked/org_1":     true,
+		"HTTPS://pangolin.example.com:8443/blocked?x=1":  true,
+		"http://pangolin.example.com/blocked/org_1":      false,
+		"javascript:alert(1)":                            false,
+		"data:text/html,hi":                              false,
+		"https:///blocked/org_1":                         false,
+		"https://:443/blocked":                           false,
+		"https:pangolin.example.com":                     false,
+		"//pangolin.example.com/blocked":                 false,
+		"https://user@pangolin.example.com/blocked":      false,
+		"https://user:pass@pangolin.example.com/blocked": false,
+		"https://pangolin.example.com/%zz":               false,
+		"":                                               false,
+	} {
+		if err := CheckPageURL(raw); (err == nil) != ok {
+			t.Errorf("CheckPageURL(%q) = %v, want ok %v", raw, err, ok)
+		}
 	}
 }
 

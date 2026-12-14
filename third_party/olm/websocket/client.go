@@ -33,6 +33,22 @@ import (
 // and reconnecting.
 const writeDeadline = 10 * time.Second
 
+// Drivetek: size limits on what the server sends, so a malicious or
+// compromised server can't exhaust the privileged process's memory.
+const (
+	// maxMessageSize bounds one websocket message, both as read off the wire
+	// (SetReadLimit) and after gunzipping a binary frame. The largest
+	// legitimate message is olm/dns/blocklist: up to three domain lists, each
+	// zlib-compressed and base64-encoded inside the JSON. A list of a million
+	// domains comes to about 9 MiB that way, and sync messages with hundreds
+	// of sites and peers stay well under 1 MiB, so 32 MiB leaves room for
+	// large lists while bounding a single frame or a gzip bomb.
+	maxMessageSize = 32 << 20
+	// maxTokenResponseSize bounds the get-token response (a token, the exit
+	// node list and a version) and the error body logged when it fails.
+	maxTokenResponseSize = 1 << 20
+)
+
 // AuthError represents an authentication/authorization error (401/403)
 type AuthError struct {
 	StatusCode int
@@ -388,7 +404,8 @@ func (c *Client) SendMessage(messageType string, data interface{}) error {
 		Data: data,
 	}
 
-	logger.Debug("websocket: Sending message: %s, data: %+v", messageType, data)
+	// Drivetek: not the data, which can carry the user token (olm/wg/register).
+	logger.Debug("websocket: Sending message: %s", messageType)
 
 	c.writeMux.Lock()
 	defer c.writeMux.Unlock()
@@ -566,7 +583,7 @@ func (c *Client) getToken() (string, []ExitNode, string, error) {
 	req.Header.Set("X-CSRF-Token", "x-csrf-protection")
 
 	// print out the request for debugging
-	logger.Debug("websocket: Requesting token from %s with body: %s", req.URL.String(), string(jsonData))
+	logger.Debug("websocket: Requesting token from %s", req.URL.String()) // Drivetek: the body holds the secret and user token
 
 	// Make the request
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -574,7 +591,15 @@ func (c *Client) getToken() (string, []ExitNode, string, error) {
 	if tlsConfig != nil {
 		transport.TLSClientConfig = tlsConfig
 	}
-	client := &http.Client{Transport: transport}
+	client := &http.Client{
+		Transport: transport,
+		// Drivetek: never follow redirects. A 307/308 would resend the body
+		// (olm ID, secret, user token) to wherever the response points,
+		// including another host or plain http. A 3xx fails below instead.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", nil, "", fmt.Errorf("failed to request new token: %w", err)
@@ -582,7 +607,8 @@ func (c *Client) getToken() (string, []ExitNode, string, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		// Drivetek: bounded, a server could otherwise stream an endless body.
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponseSize))
 		logger.Error("websocket: Failed to get token with status code: %d, body: %s", resp.StatusCode, string(body))
 
 		// Return AuthError for 401/403 status codes
@@ -598,7 +624,8 @@ func (c *Client) getToken() (string, []ExitNode, string, error) {
 	}
 
 	var tokenResp TokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
+	// Drivetek: bounded like the error body above.
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTokenResponseSize)).Decode(&tokenResp); err != nil {
 		logger.Error("websocket: Failed to decode token response.")
 		return "", nil, "", fmt.Errorf("failed to decode token response: %w", err)
 	}
@@ -611,7 +638,7 @@ func (c *Client) getToken() (string, []ExitNode, string, error) {
 		return "", nil, "", fmt.Errorf("received empty token from server")
 	}
 
-	logger.Debug("websocket: Received token: %s", tokenResp.Data.Token)
+	logger.Debug("websocket: Received token") // Drivetek: don't log the token
 
 	return tokenResp.Data.Token, tokenResp.Data.ExitNodes, tokenResp.Data.ServerVersion, nil
 }
@@ -737,6 +764,11 @@ func (c *Client) establishConnection() error {
 		}
 		return fmt.Errorf("failed to connect to WebSocket: %w", err)
 	}
+
+	// Drivetek: a larger message fails the read (gorilla closes with 1009
+	// "message too big") and the client reconnects, instead of buffering an
+	// unbounded frame. Set before the read pump starts.
+	conn.SetReadLimit(maxMessageSize)
 
 	c.setConn(conn)
 	c.setConnected(true)
@@ -868,7 +900,7 @@ func (c *Client) sendPing() {
 		ConfigVersion: configVersion,
 	}
 
-	logger.Debug("websocket: Sending ping: %+v", pingMsg)
+	logger.Debug("websocket: Sending ping (config version %d)", configVersion) // Drivetek: the data carries the user token
 
 	c.writeMux.Lock()
 	err := conn.SetWriteDeadline(time.Now().Add(writeDeadline))
@@ -1030,7 +1062,10 @@ func (c *Client) readPumpWithDisconnectDetection(conn *websocket.Conn) {
 					}
 
 					// Unexpected error during normal operation
-					if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure, websocket.CloseNormalClosure) {
+					if errors.Is(err, websocket.ErrReadLimit) {
+						// Drivetek: say so, or the reconnect loop that follows is silent.
+						logger.Error("websocket: server sent a message over %d bytes; reconnecting", maxMessageSize)
+					} else if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure, websocket.CloseNormalClosure) {
 						logger.Error("websocket: read error: %v", err)
 					} else {
 						logger.Debug("websocket: connection closed: %v", err)
@@ -1042,13 +1077,8 @@ func (c *Client) readPumpWithDisconnectDetection(conn *websocket.Conn) {
 			// Decompress binary frames (gzip-compressed JSON)
 			var data []byte
 			if messageType == websocket.BinaryMessage {
-				gr, gzErr := gzip.NewReader(bytes.NewReader(p))
-				if gzErr != nil {
-					logger.Error("websocket: failed to create gzip reader: %v", gzErr)
-					continue
-				}
-				data, gzErr = io.ReadAll(gr)
-				gr.Close()
+				var gzErr error
+				data, gzErr = gunzipMessage(p)
 				if gzErr != nil {
 					logger.Error("websocket: failed to decompress message: %v", gzErr)
 					continue
@@ -1085,6 +1115,28 @@ func (c *Client) readPumpWithDisconnectDetection(conn *websocket.Conn) {
 			c.handlersMux.RUnlock()
 		}
 	}
+}
+
+// errMessageTooLarge reports a binary frame that inflates past maxMessageSize.
+var errMessageTooLarge = fmt.Errorf("decompressed message exceeds %d bytes", maxMessageSize)
+
+// gunzipMessage inflates a gzip-compressed binary frame.
+// Drivetek: capped at maxMessageSize, so a small frame that inflates to
+// gigabytes (a gzip bomb) is dropped instead of filling memory.
+func gunzipMessage(p []byte) ([]byte, error) {
+	gr, err := gzip.NewReader(bytes.NewReader(p))
+	if err != nil {
+		return nil, fmt.Errorf("gzip header: %w", err)
+	}
+	defer gr.Close()
+	data, err := io.ReadAll(io.LimitReader(gr, maxMessageSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxMessageSize {
+		return nil, errMessageTooLarge
+	}
+	return data, nil
 }
 
 // reconnect tears down old and starts a fresh connectWithRetry loop

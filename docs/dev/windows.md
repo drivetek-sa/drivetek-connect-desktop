@@ -16,9 +16,11 @@ Double-clicking `DrivetekConnect.exe` (no args):
 2. If the pipe isn't there: open SCM. Access denied or service missing →
    re-run self elevated with `/installmanagerservice` (UAC prompt), which
    installs/starts the service (`managers.InstallManager`) and requests a UI
-   launch with retry (15s).
+   launch with retry (15s). Both refuse, with a message box, when the exe is
+   not inside Program Files (`managers.CheckManagerLocation`): the service runs
+   it as SYSTEM, so a user-writable copy could later be swapped.
 3. Service stopped → try `service.Start()`, falling back to an elevated
-   `net start`. Then request the UI launch.
+   `net start` (`cmd.exe` by its full System32 path). Then request the UI launch.
 
 The service (`/managerservice`, `managers/service_windows.go`):
 - Enables `SeTcbPrivilege` so `WTSQueryUserToken` works.
@@ -26,7 +28,12 @@ The service (`/managerservice`, `managers/service_windows.go`):
   linked token, or Administrators member), creates 3 pipes, calls
   `IPCServerListen(... elevatedToken, SID, session)`, launches
   `DrivetekConnect.exe /ui <fds>` with `CreateProcessAsUser` in the user's profile dir
-  (`managers/uiprocess_windows.go`), waits for exit.
+  (`managers/uiprocess_windows.go`), waits for exit. For an admin with UAC, the
+  service keeps the elevated linked token for IPC (admin actions) but starts
+  the UI with the filtered token: an elevated UI would read its environment
+  and WebView2 settings from places the unelevated user controls, a UAC
+  bypass. Only when the session token is itself elevated (UAC off, built-in
+  Administrator) does the UI run elevated.
 - Always-On: if the UI exits while Always-On is set for that SID, relaunch it.
 - On WTS logon: if the user has open-at-login or connect-at-start
   (`launchUIAtLoginForSession` reads that user's LOCALAPPDATA), wait for
@@ -48,7 +55,8 @@ The service (`/managerservice`, `managers/service_windows.go`):
 | --- | --- | --- |
 | Service install/uninstall, tunnel services | `managers/install_windows.go` | Tunnel service name `DrivetekConnectTunnel$<name>`; Wintun driver DLL shipped in MSI |
 | UI process creation | `managers/uiprocess_windows.go` | env block from token, inherited handles via `EXTENDED_STARTUPINFO_PRESENT` |
-| Named pipes | `managers/ui_launcher_windows.go`, `managers/cli_secrets_pipe_windows.go` | SDDL `D:(A;;GA;;;WD)` (Everyone); CLI secrets identifies caller by client PID → token SID |
+| Named pipes | `managers/ui_launcher_windows.go`, `managers/cli_secrets_pipe_windows.go` | SDDL `D:(A;;GA;;;WD)` (Everyone); ui-launch and ui-action refuse a session other than the caller's (`pipeClientSessionID`); CLI secrets identifies caller by client PID → token SID. The OLM pipe allows only SYSTEM, Administrators and the tunnel's owner SID |
+| Data folder | `config/secure_windows.go` | The manager service locks `%ProgramData%\DrivetekConnect` at startup, before logging: Users read, `Tunnels` SYSTEM+Admins only, `logs` create-and-append for Users; entries not owned by SYSTEM/Admins, or reparse points, are renamed `*.untrusted-<time>` |
 | Admin token | `managers/token_windows.go` | `userToken = windows.Token` |
 | Secrets | `managers/secretstore/dpapi_windows.go`, `filestore_windows.go` | DPAPI as SYSTEM; dir/file SDDL SYSTEM+Admins only |
 | Credential Manager migration | `secrets/migrate_windows.go` | moves old Credential Manager entries into the service store |

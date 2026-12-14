@@ -163,7 +163,7 @@ persistent_keepalive_interval=%d`, util.FixKey(cfg.PublicKey), allowedIP, resolv
 		serverAddr, errS := netip.ParseAddr(strings.Split(cfg.ServerIP, "/")[0])
 		correctAddr, errC := netip.ParseAddr(tunnelIPForRoute)
 		switch {
-		case errS != nil || errC != nil || !correctAddr.Is4():
+		case errS != nil || errC != nil || !correctAddr.Is4() || !serverAddr.Is4(): // Drivetek: As4 panics on IPv6
 			logger.Warn("Exit node NAT: skipping source-NAT setup, invalid address (server=%v tunnel=%v)", errS, errC)
 		case !o.primaryTunnelIP.IsValid() || !o.primaryTunnelIP.Is4():
 			logger.Warn("Exit node NAT: skipping source-NAT setup, no primary tunnel IP recorded")

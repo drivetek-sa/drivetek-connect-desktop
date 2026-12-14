@@ -136,7 +136,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # Ubuntu 22.04's glibc (2.35) is the oldest the packages need, so they
     # install on Ubuntu 22.04+, Debian 12+, Fedora and Arch.
-    container: ubuntu:22.04
+    # Pinned by digest (ubuntu:22.04 on 14 Dec 2026); bump it deliberately.
+    container: ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
     env:
       GOFLAGS: -buildvcs=false
       VERSION: ${{ needs.check.outputs.version }}
@@ -217,6 +218,9 @@ jobs:
     name: Windows MSI
     needs: [check, windows-build]
     runs-on: windows-latest
+    # The signing secrets belong to this environment, which only dtc-* tags
+    # may deploy to, so no other branch's workflow can read them.
+    environment: release
     timeout-minutes: 60
     defaults:
       run:
@@ -324,6 +328,8 @@ jobs:
     name: Release
     needs: [check, linux-package, windows-msi]
     runs-on: ubuntu-24.04
+    # UPDATE_SIGNING_KEY lives in this environment (see windows-msi).
+    environment: release
     permissions:
       contents: write
     env:

@@ -24,6 +24,7 @@ static int drivetekMessageBox(void *parent, int type, int buttons, int defaultYe
 import "C"
 
 import (
+	"strings"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -71,3 +72,15 @@ func showError(owner application.Window, title, message string) {
 func confirm(owner application.Window, title, message string, defaultYes bool) bool {
 	return messageBox(owner, title, message, C.GTK_MESSAGE_QUESTION, C.GTK_BUTTONS_YES_NO, defaultYes) == C.GTK_RESPONSE_YES
 }
+
+// notificationBody escapes text for a notification body. Freedesktop
+// notification servers may read the body as markup, and bodies can carry
+// server-supplied text (error messages, file names), which must not become
+// links or formatting.
+// Only &, < and > are escaped: quotes would show as entities on the many
+// servers that render plain text for them anyway.
+func notificationBody(s string) string {
+	return notificationEscaper.Replace(s)
+}
+
+var notificationEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")

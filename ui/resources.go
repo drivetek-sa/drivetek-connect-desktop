@@ -378,14 +378,35 @@ func resourceSSHCommand(r api.LauncherResource) string {
 	}
 	target := r.NiceID
 	if r.Alias != nil {
-		if alias := strings.TrimSpace(*r.Alias); alias != "" {
+		// An alias that isn't a plain name falls back to the identifier.
+		if alias := strings.TrimSpace(*r.Alias); alias != "" && safeSSHTarget(alias) {
 			target = alias
 		}
+	}
+	// The command is pasted into a shell, and the server chooses the alias:
+	// only offer it for a plain host-like name, never one with shell syntax,
+	// whitespace or a leading "-" that ssh would read as an option.
+	if !safeSSHTarget(target) {
+		return ""
 	}
 	if r.PamMode != nil && *r.PamMode == "push" {
 		return sshCommandName + " " + target
 	}
 	return fmt.Sprintf("%s user@%s", sshCommandName, target)
+}
+
+// safeSSHTarget reports whether target is letters, digits, '.', '_' and '-'
+// only, not starting with '-'.
+func safeSSHTarget(target string) bool {
+	if target == "" || target[0] == '-' || len(target) > 253 {
+		return false
+	}
+	for _, c := range target {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func resourceModeLabel(mode string) string {

@@ -89,17 +89,20 @@ func checkForUpdate(keepSession bool) (*UpdateFound, *winhttp.Session, *winhttp.
 	}
 	defer response.Close()
 	logger.Debug("Updater: Manifest response received")
-
-	var fileList [1024 * 512] /* 512 KiB */ byte
-	bytesRead, err := response.Read(fileList[:])
-	if err != nil && (err != io.EOF || bytesRead == 0) {
-		logger.Debug("Updater: Failed to read manifest data: %v (bytesRead=%d)", err, bytesRead)
+	if err = checkResponseStatus(response); err != nil {
+		logger.Debug("Updater: Manifest request failed: %v", err)
 		return nil, nil, nil, err
 	}
-	logger.Debug("Updater: Read %d bytes from manifest", bytesRead)
+
+	manifest, err := readLimited(response, maxManifestSize)
+	if err != nil {
+		logger.Debug("Updater: Failed to read manifest data: %v", err)
+		return nil, nil, nil, fmt.Errorf("reading the update manifest: %w", err)
+	}
+	logger.Debug("Updater: Read %d bytes from manifest", len(manifest))
 
 	logger.Debug("Updater: Parsing manifest file list")
-	files, err := readFileList(fileList[:bytesRead])
+	files, err := readFileList(manifest)
 	if err != nil {
 		logger.Debug("Updater: Failed to parse manifest: %v", err)
 		return nil, nil, nil, err
@@ -116,7 +119,7 @@ func checkForUpdate(keepSession bool) (*UpdateFound, *winhttp.Session, *winhttp.
 		logger.Debug("Updater: No update candidate found")
 	} else {
 		logger.Debug("Updater: Update candidate found: %s", updateFound.name)
-		updateFound.manifest = append([]byte(nil), fileList[:bytesRead]...)
+		updateFound.manifest = manifest
 	}
 
 	if keepSession {
@@ -124,6 +127,15 @@ func checkForUpdate(keepSession bool) (*UpdateFound, *winhttp.Session, *winhttp.
 		return updateFound, session, connection, nil
 	}
 	return updateFound, nil, nil, nil
+}
+
+// checkResponseStatus fails unless response has a 2xx status.
+func checkResponseStatus(response *winhttp.Response) error {
+	code, err := response.StatusCode()
+	if err != nil {
+		return fmt.Errorf("reading the HTTP status: %w", err)
+	}
+	return checkHTTPStatus(code)
 }
 
 var updateInProgress = uint32(0)
@@ -269,8 +281,11 @@ func downloadAndVerify(progress chan DownloadProgress) (*StagedUpdate, error) {
 		}
 	}
 	defer response.Close()
-	defer response.Close()
 	logger.Debug("Updater: MSI download response received")
+	if err := checkResponseStatus(response); err != nil {
+		logger.Debug("Updater: MSI download failed: %v", err)
+		return nil, err
+	}
 
 	length, err := response.Length()
 	if err == nil {
@@ -398,6 +413,14 @@ func InstallStagedInBackground(session uint32) error {
 func DownloadVerifyAndExecute(userToken uintptr, useStaged bool) (progress chan DownloadProgress) {
 	progress = make(chan DownloadProgress, 128)
 	progress <- DownloadProgress{Activity: "Initializing"}
+
+	// As on Linux: a standard user may install the update already staged
+	// (which the service would install at the next logon anyway), but not
+	// start a download-and-install that disconnects everyone.
+	if userToken == 0 && !useStaged {
+		progress <- DownloadProgress{Error: errors.New("installing updates needs an administrator")}
+		return
+	}
 
 	if !atomic.CompareAndSwapUint32(&updateInProgress, 0, 1) {
 		progress <- DownloadProgress{Error: errors.New("An update is already in progress")}

@@ -103,14 +103,15 @@ func (am *AuthManager) Initialize() error {
 		am.mu.Unlock()
 	}()
 
+	am.bindLegacyOlmCredentials()
+
 	activeAccount, _ := am.accountManager.ActiveAccount()
 	if activeAccount != nil {
 		logger.Debug("Auth: active account found (userId=%s), loading session token", activeAccount.UserID)
 		// Load session token from secrets store via manager IPC
 		token, found := am.secretManager.GetSessionToken(activeAccount.UserID)
 		if found && token != "" {
-			am.apiClient.UpdateBaseURL(activeAccount.Hostname)
-			am.apiClient.UpdateSessionToken(token)
+			am.apiClient.SetEndpoint(activeAccount.Hostname, token)
 
 			// Health check before fetching user/orgs
 			_ = am.CheckHealthAndSetState()
@@ -184,16 +185,22 @@ func (am *AuthManager) LoginWithDeviceAuth(ctx context.Context, hostnameOverride
 		am.mu.Unlock()
 	}()
 
-	// Use temporary API client if hostname override is provided
-	var loginClient *api.APIClient
+	// Log in with a client of its own, so the main client keeps the current
+	// account's server and session until the new one is confirmed.
+	loginHost := am.apiClient.CurrentBaseURL()
 	if hostnameOverride != nil && *hostnameOverride != "" {
-		// Create temporary client with override hostname
-		loginClient = api.NewAPIClient(*hostnameOverride, "")
-		loginClient.SetSessionCookieName(am.configManager.GetSessionCookieName())
-	} else {
-		// Use main API client
-		loginClient = am.apiClient
+		loginHost = *hostnameOverride
 	}
+	// A new session must not travel over plain http.
+	if err := api.ValidateServerURL(loginHost); err != nil {
+		msg := err.Error()
+		am.mu.Lock()
+		am.errorMessage = &msg
+		am.mu.Unlock()
+		return err
+	}
+	loginClient := api.NewAPIClient(loginHost, "")
+	loginClient.SetSessionCookieName(am.configManager.GetSessionCookieName())
 
 	// Get friendly device name (e.g., "Windows Laptop" or "Windows Desktop")
 	deviceName := config.GetFriendlyDeviceName()
@@ -296,16 +303,11 @@ func (am *AuthManager) LoginWithDeviceAuth(ctx context.Context, hostnameOverride
 		return &AuthError{Type: AuthErrorInvalidToken}
 	}
 
-	// If hostname override was provided, update main API client's base URL
-	if hostnameOverride != nil && *hostnameOverride != "" {
-		am.apiClient.UpdateBaseURL(*hostnameOverride)
-	}
-
-	// Save token
-	am.apiClient.UpdateSessionToken(*sessionToken)
-
-	// Get user info using main API client (now with updated base URL if override was provided)
-	user, err := am.apiClient.GetUser()
+	// Get user info with the new session. The main client only moves to the
+	// new server and session in handleSuccessfulAuth, once the login is
+	// accepted, so a failure here leaves the current account as it was.
+	loginClient.UpdateSessionToken(*sessionToken)
+	user, err := loginClient.GetUser()
 	if err != nil {
 		am.mu.Lock()
 		msg := err.Error()
@@ -418,13 +420,31 @@ func (am *AuthManager) ensureOrgIsSelected(account *config.Account) string {
 
 // handleSuccessfulAuth handles successful authentication
 func (am *AuthManager) handleSuccessfulAuth(user *api.User, hostname string, token string) error {
-	am.apiClient.UpdateBaseURL(hostname)
-	am.apiClient.UpdateSessionToken(token)
+	// A server picks the user ID it reports. One that claims the ID of an
+	// account saved for another server must not replace that account's
+	// session (secrets are keyed by user ID).
+	userID := user.UserId
+	if userID == "" {
+		userID = user.Id
+	}
+	if existing, exists := am.accountManager.Accounts[userID]; exists && !sameServerOrHTTPSUpgrade(existing.Hostname, hostname) {
+		logger.Warn("Auth: refusing sign-in: %s reported user ID %s, which belongs to the account on %s", hostname, userID, existing.Hostname)
+		return fmt.Errorf("this server reported the same account ID as your account on %s; sign out of that account first", existing.Hostname)
+	}
 
 	// Ensure userId is set (map from Id if needed)
 	if user.UserId == "" {
 		user.UserId = user.Id
 	}
+
+	// Save the session before the client switches to it, so a failure leaves
+	// the client on the account it was using.
+	if !am.secretManager.SaveSessionToken(user.UserId, token) {
+		logger.Error("Auth: SaveSessionToken() failed (userId=%s)", user.UserId)
+		return fmt.Errorf("failed to save session token")
+	}
+
+	am.apiClient.SetEndpoint(hostname, token)
 
 	am.UpdateCurrentUser(user)
 
@@ -435,11 +455,6 @@ func (am *AuthManager) handleSuccessfulAuth(user *api.User, hostname string, tok
 	}
 
 	selectedOrgID := am.ensureOrgIsSelected(existingAccount)
-
-	if !am.secretManager.SaveSessionToken(user.UserId, token) {
-		logger.Error("Auth: SaveSessionToken() failed (userId=%s)", user.UserId)
-		return fmt.Errorf("failed to save session token")
-	}
 
 	var username string
 	if user.Username != nil {
@@ -473,6 +488,25 @@ func (am *AuthManager) handleSuccessfulAuth(user *api.User, hostname string, tok
 	_ = am.fetchServerInfo()
 
 	return nil
+}
+
+// sameServerOrHTTPSUpgrade reports whether a sign-in to newHost may replace
+// the saved account on savedHost: the same server, or the same address moved
+// from http:// to https://, which is how an account saved with plain http
+// moves to https.
+func sameServerOrHTTPSUpgrade(savedHost, newHost string) bool {
+	if config.SameServer(savedHost, newHost) {
+		return true
+	}
+	saved := strings.TrimSpace(savedHost)
+	if len(saved) < len("http://") || !strings.EqualFold(saved[:len("http://")], "http://") {
+		return false
+	}
+	n := strings.TrimSpace(newHost)
+	if len(n) < len("https://") || !strings.EqualFold(n[:len("https://")], "https://") {
+		return false
+	}
+	return config.SameServer("https://"+saved[len("http://"):], n)
 }
 
 // MarkSessionExpired sets the session-expired state so the UI shows re-auth and disables connect.
@@ -664,7 +698,33 @@ func (am *AuthManager) GetOlmId() (string, bool) {
 		return "", false
 	}
 
-	return am.secretManager.GetOlmId(userId)
+	olmId, _, ok := am.secretManager.GetOlmCredentialsFor(userId, am.accountHost(userId))
+	return olmId, ok
+}
+
+// bindLegacyOlmCredentials records, for each saved account, its server on
+// OLM credentials saved before the server was recorded. Until now the only
+// account a user ID could have is the one saved, so those credentials are its
+// own. Credentials whose account was signed out stay unbound and are only
+// trusted for the built-in server (secrets.OlmHostMatches).
+func (am *AuthManager) bindLegacyOlmCredentials() {
+	for userID, acc := range am.accountManager.Accounts {
+		if acc.Hostname == "" {
+			continue
+		}
+		if am.secretManager.BindLegacyOlmHost(userID, acc.Hostname) {
+			logger.Info("Auth: recorded the server of saved OLM credentials (userId=%s)", userID)
+		}
+	}
+}
+
+// accountHost returns the server of the saved account userId, or the API
+// client's current server when there is no such account yet.
+func (am *AuthManager) accountHost(userId string) string {
+	if acc, ok := am.accountManager.Accounts[userId]; ok && acc.Hostname != "" {
+		return acc.Hostname
+	}
+	return am.apiClient.CurrentBaseURL()
 }
 
 // CheckOrgAccess checks if the user has access to an organization
@@ -761,24 +821,24 @@ func (am *AuthManager) SelectOrganization(org *api.Org) error {
 
 // EnsureOlmCredentials ensures OLM credentials exist for the user
 func (am *AuthManager) EnsureOlmCredentials(userId string) error {
-	if am.secretManager.HasOlmCredentials(userId) {
-		olmIdString, found := am.secretManager.GetOlmId(userId)
-		if found {
-			olm, err := am.apiClient.GetUserOlm(userId, olmIdString, nil)
-			switch {
-			case err == nil && olm != nil && olm.OlmId == olmIdString:
-				logger.Info("Auth: OLM credentials verified (userId=%s)", userId)
-				return nil
-			case err == nil && olm != nil:
-				logger.Error("Auth: OLM ID mismatch (userId=%s, server=%s, stored=%s)", userId, olm.OlmId, olmIdString)
-				am.secretManager.DeleteOlmCredentials(userId)
-			case isNotFoundError(err):
-				logger.Warn("Auth: stored OLM no longer exists on server, discarding (userId=%s, olmId=%s)", userId, olmIdString)
-				am.secretManager.DeleteOlmCredentials(userId)
-			default:
-				logger.Warn("Auth: could not verify OLM credentials, keeping stored credentials (userId=%s): %v", userId, err)
-				return nil
-			}
+	host := am.accountHost(userId)
+	if olmIdString, olmSecret, found := am.secretManager.GetOlmCredentialsFor(userId, host); found {
+		olm, err := am.apiClient.GetUserOlm(userId, olmIdString, nil)
+		switch {
+		case err == nil && olm != nil && olm.OlmId == olmIdString:
+			logger.Info("Auth: OLM credentials verified (userId=%s)", userId)
+			// Record the server for credentials saved before it was.
+			am.secretManager.SaveOlmCredentials(userId, olmIdString, olmSecret, host)
+			return nil
+		case err == nil && olm != nil:
+			logger.Error("Auth: OLM ID mismatch (userId=%s, server=%s, stored=%s)", userId, olm.OlmId, olmIdString)
+			am.secretManager.DeleteOlmCredentials(userId)
+		case isNotFoundError(err):
+			logger.Warn("Auth: stored OLM no longer exists on server, discarding (userId=%s, olmId=%s)", userId, olmIdString)
+			am.secretManager.DeleteOlmCredentials(userId)
+		default:
+			logger.Warn("Auth: could not verify OLM credentials, keeping stored credentials (userId=%s): %v", userId, err)
+			return nil
 		}
 	}
 
@@ -795,7 +855,7 @@ func (am *AuthManager) EnsureOlmCredentials(userId string) error {
 
 	recoveredCreds, err := am.apiClient.RecoverOlmFromFingerprint(userId, platformFingerprint)
 	if err == nil {
-		saved := am.secretManager.SaveOlmCredentials(userId, recoveredCreds.OlmID, recoveredCreds.Secret)
+		saved := am.secretManager.SaveOlmCredentials(userId, recoveredCreds.OlmID, recoveredCreds.Secret, host)
 		if !saved {
 			return errors.New("failed to save OLM credentials")
 		}
@@ -815,7 +875,7 @@ func (am *AuthManager) EnsureOlmCredentials(userId string) error {
 		return fmt.Errorf("failed to create OLM: %w", err)
 	}
 
-	saved := am.secretManager.SaveOlmCredentials(userId, olmResponse.OlmId, olmResponse.Secret)
+	saved := am.secretManager.SaveOlmCredentials(userId, olmResponse.OlmId, olmResponse.Secret, host)
 	if !saved {
 		return errors.New("failed to save OLM credentials")
 	}
@@ -842,8 +902,7 @@ func (am *AuthManager) SwitchAccount(userID string) error {
 
 	// Step 1: Switch locally first (optimistic switch)
 	_ = am.accountManager.SetActiveUser(userID)
-	am.apiClient.UpdateBaseURL(accountToSwitchTo.Hostname)
-	am.apiClient.UpdateSessionToken(token)
+	am.apiClient.SetEndpoint(accountToSwitchTo.Hostname, token)
 
 	// Step 2: Clear user data and per-session state immediately
 	am.mu.Lock()

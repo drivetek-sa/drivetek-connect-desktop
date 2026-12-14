@@ -17,11 +17,34 @@ import (
 // PacketHandler processes intercepted packets and returns true if packet should be dropped
 type PacketHandler func(packet []byte) bool
 
+// RuleDirection selects which packets a FilterRule sees.
+//
+// Drivetek: upstream applied every rule in both directions, so a WireGuard
+// peer could send packets to an address that only the host should reach (the
+// DNS proxy) and have them handled as if the host had sent them.
+type RuleDirection uint8
+
+const (
+	// RuleBothDirections sees packets in both directions (the default, and
+	// upstream's behavior for AddRule).
+	RuleBothDirections RuleDirection = iota
+	// RuleUpstream sees only packets going UP from the host (Read, towards
+	// WireGuard), including InjectOutbound packets.
+	RuleUpstream
+	// RuleDownstream sees only packets coming DOWN from WireGuard (Write,
+	// towards the host).
+	RuleDownstream
+)
+
 // FilterRule defines a rule for packet filtering
 type FilterRule struct {
-	DestIP  netip.Addr
-	Handler PacketHandler
+	DestIP    netip.Addr
+	Handler   PacketHandler
+	Direction RuleDirection // Drivetek: zero value is RuleBothDirections
 }
+
+func (r FilterRule) seesUpstream() bool   { return r.Direction != RuleDownstream }
+func (r FilterRule) seesDownstream() bool { return r.Direction != RuleUpstream }
 
 // closeAwareDevice wraps a tun.Device along with a flag
 // indicating whether its Close method was called.
@@ -254,13 +277,21 @@ func (d *MiddleDevice) InjectOutbound(packet []byte) {
 	}
 }
 
-// AddRule adds a packet filtering rule
+// AddRule adds a packet filtering rule that sees packets in both directions
 func (d *MiddleDevice) AddRule(destIP netip.Addr, handler PacketHandler) {
+	d.AddDirectedRule(destIP, RuleBothDirections, handler)
+}
+
+// AddDirectedRule adds a packet filtering rule that sees only the packets
+// going in dir. RemoveRule removes it like any other rule for destIP.
+// Drivetek: added so the DNS proxy can ignore packets from WireGuard peers.
+func (d *MiddleDevice) AddDirectedRule(destIP netip.Addr, dir RuleDirection, handler PacketHandler) {
 	d.rulesMutex.Lock()
 	defer d.rulesMutex.Unlock()
 	d.rules = append(d.rules, FilterRule{
-		DestIP:  destIP,
-		Handler: handler,
+		DestIP:    destIP,
+		Handler:   handler,
+		Direction: dir,
 	})
 }
 
@@ -549,7 +580,7 @@ func (d *MiddleDevice) Read(bufs [][]byte, sizes []int, offset int) (n int, err 
 
 			handled := false
 			for _, rule := range rules {
-				if rule.DestIP == destIP {
+				if rule.DestIP == destIP && rule.seesUpstream() { // Drivetek: per-rule direction
 					if rule.Handler(packet) {
 						handled = true
 						break
@@ -615,7 +646,9 @@ func filterDownstreamBufs(bufs [][]byte, rules []FilterRule, offset int) [][]byt
 				drop = true
 			} else if destIP, ok := extractDestIP(packet); ok && len(rules) > 0 {
 				for _, rule := range rules {
-					if rule.DestIP == destIP && rule.Handler(packet) {
+					// Drivetek: upstream-only rules (the DNS proxy) never see
+					// packets from WireGuard peers.
+					if rule.DestIP == destIP && rule.seesDownstream() && rule.Handler(packet) {
 						drop = true
 						break
 					}

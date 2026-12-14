@@ -3,12 +3,15 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fosrl/newt/logger"
@@ -83,10 +86,23 @@ func (e *APIError) RequiresReauthentication() bool {
 		(strings.HasPrefix(e.Message, "Your session has expired") || strings.HasPrefix(e.Message, "Your session is invalid"))
 }
 
+// maxResponseBytes caps how much of a response body is read. The largest
+// legitimate answers (a page of site or launcher resources, the user's org
+// list) are well under 1 MiB; the cap only stops a server from exhausting the
+// UI's memory.
+const maxResponseBytes = 4 << 20
+
+// endpoint is the server and the session token sent to it. It is never
+// changed in place: the client swaps in a new one, so a request always pairs a
+// token with the server it belongs to.
+type endpoint struct {
+	baseURL      string
+	sessionToken string
+}
+
 // APIClient handles HTTP requests to the server's API
 type APIClient struct {
-	baseURL           string
-	sessionToken      string
+	ep                atomic.Pointer[endpoint]
 	sessionCookieName string
 	csrfToken         string
 	client            *http.Client
@@ -100,45 +116,64 @@ type APIClient struct {
 
 // NewAPIClient creates a new API client instance
 func NewAPIClient(baseURL string, sessionToken string) *APIClient {
-	normalizedURL := normalizeBaseURL(baseURL)
-
 	client := &http.Client{
 		Timeout: 30 * time.Second,
 	}
 
 	apiClient := &APIClient{
-		baseURL:           normalizedURL,
-		sessionToken:      sessionToken,
 		sessionCookieName: "p_session_token",
 		csrfToken:         "x-csrf-protection",
 		client:            client,
 	}
+	apiClient.SetEndpoint(baseURL, sessionToken)
 
-	logger.Info("APIClient initialized with baseURL: %s", apiClient.baseURL)
+	logger.Info("APIClient initialized with baseURL: %s", apiClient.CurrentBaseURL())
 	return apiClient
 }
 
 // SetSessionCookieName overrides the cookie name the session token is sent and
-// read under. An empty name keeps the default.
+// read under. An empty name keeps the default. Call it before the client is
+// shared.
 func (c *APIClient) SetSessionCookieName(name string) {
 	if name = strings.TrimSpace(name); name != "" {
 		c.sessionCookieName = name
 	}
 }
 
-// UpdateBaseURL updates the base URL for the API client
-func (c *APIClient) UpdateBaseURL(newBaseURL string) {
-	c.baseURL = normalizeBaseURL(newBaseURL)
+// SetEndpoint points the client at a server and the session token for it, both
+// at once, so no request sees the new server with the old token or the reverse.
+func (c *APIClient) SetEndpoint(baseURL, sessionToken string) {
+	normalized := normalizeBaseURL(baseURL)
+	if IsInsecureServerURL(normalized) {
+		logger.Warn("API: %s uses plain http://, so the session and the tunnel's secret travel unencrypted. Sign in again with an https:// address.", normalized)
+	}
+	c.ep.Store(&endpoint{baseURL: normalized, sessionToken: sessionToken})
 }
 
-// UpdateSessionToken updates the session token
+// Endpoint returns the current server and session token, read together.
+func (c *APIClient) Endpoint() (baseURL, sessionToken string) {
+	ep := c.endpoint()
+	return ep.baseURL, ep.sessionToken
+}
+
+// UpdateSessionToken replaces the session token and keeps the server.
 func (c *APIClient) UpdateSessionToken(token string) {
-	c.sessionToken = token
+	for {
+		old := c.ep.Load()
+		next := &endpoint{baseURL: old.baseURL, sessionToken: token}
+		if c.ep.CompareAndSwap(old, next) {
+			return
+		}
+	}
 }
 
 // CurrentBaseURL returns the current base URL
 func (c *APIClient) CurrentBaseURL() string {
-	return c.baseURL
+	return c.endpoint().baseURL
+}
+
+func (c *APIClient) endpoint() *endpoint {
+	return c.ep.Load()
 }
 
 // SetOnUnauthorized sets the callback invoked when a request sent with a session
@@ -157,7 +192,7 @@ func normalizeBaseURL(urlStr string) string {
 	}
 
 	// Add https:// if no scheme
-	if !strings.HasPrefix(normalized, "http://") && !strings.HasPrefix(normalized, "https://") {
+	if !hasHTTPScheme(normalized) {
 		normalized = "https://" + normalized
 	}
 
@@ -167,8 +202,58 @@ func normalizeBaseURL(urlStr string) string {
 	return normalized
 }
 
-// apiURL constructs the full API URL for a given path
-func (c *APIClient) apiURL(path string) (string, error) {
+// hasHTTPScheme reports whether u starts with http:// or https://, in any case.
+func hasHTTPScheme(u string) bool {
+	l := strings.ToLower(u)
+	return strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "https://")
+}
+
+// ErrInsecureServerURL is returned by ValidateServerURL for a plain http://
+// server that isn't on this computer.
+var ErrInsecureServerURL = errors.New("Use an https:// address. With http://, your sign-in and the tunnel's secret would travel unencrypted.")
+
+// ValidateServerURL checks a server address before signing in to it: it must
+// be https://, or http:// to this computer (localhost, 127.0.0.0/8, ::1),
+// where nothing crosses the network. An address without a scheme counts as
+// https://.
+func ValidateServerURL(serverURL string) error {
+	trimmed := strings.TrimSpace(serverURL)
+	if strings.Contains(trimmed, "://") && !hasHTTPScheme(trimmed) {
+		return errors.New("Enter a valid server address, such as https://connect.example.com.")
+	}
+	u, err := url.Parse(normalizeBaseURL(trimmed))
+	if err != nil || u.Hostname() == "" {
+		return errors.New("Enter a valid server address, such as https://connect.example.com.")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		if isLoopbackHost(u.Hostname()) {
+			return nil
+		}
+		return ErrInsecureServerURL
+	default:
+		return errors.New("Enter a valid server address, such as https://connect.example.com.")
+	}
+}
+
+// IsInsecureServerURL reports whether serverURL is plain http:// to a host
+// other than this computer.
+func IsInsecureServerURL(serverURL string) bool {
+	return errors.Is(ValidateServerURL(serverURL), ErrInsecureServerURL)
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// apiURL constructs the full API URL for a given path on baseURL
+func apiURL(baseURL, path string) (string, error) {
 	// Ensure path starts with /
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
@@ -178,21 +263,28 @@ func (c *APIClient) apiURL(path string) (string, error) {
 	apiPath := "/api/v1" + path
 
 	// Construct full URL
-	fullURL := c.baseURL + apiPath
+	fullURL := baseURL + apiPath
 
 	// Validate URL
 	_, err := url.Parse(fullURL)
 	if err != nil {
-		logger.Error("Error: Invalid URL constructed: %s (baseURL: %s, path: %s)", fullURL, c.baseURL, path)
+		logger.Error("Error: Invalid URL constructed: %s (baseURL: %s, path: %s)", fullURL, baseURL, path)
 		return "", &APIError{Type: ErrorTypeInvalidURL}
 	}
 
 	return fullURL, nil
 }
 
-// makeRequest makes an HTTP request and returns the response data and status
+// makeRequest makes an HTTP request to the current endpoint and returns the
+// response data and status
 func (c *APIClient) makeRequest(method, path string, body []byte) ([]byte, *http.Response, error) {
-	fullURL, err := c.apiURL(path)
+	return c.makeRequestTo(c.endpoint(), method, path, body)
+}
+
+// makeRequestTo makes an HTTP request to ep, which the caller read once, so
+// the server and the token always come from the same endpoint.
+func (c *APIClient) makeRequestTo(ep *endpoint, method, path string, body []byte) ([]byte, *http.Response, error) {
+	fullURL, err := apiURL(ep.baseURL, path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -214,8 +306,8 @@ func (c *APIClient) makeRequest(method, path string, body []byte) ([]byte, *http
 	req.Header.Set("X-CSRF-Token", c.csrfToken)
 
 	// Add session cookie if available
-	if c.sessionToken != "" {
-		req.Header.Set("Cookie", fmt.Sprintf("%s=%s", c.sessionCookieName, c.sessionToken))
+	if ep.sessionToken != "" {
+		req.Header.Set("Cookie", fmt.Sprintf("%s=%s", c.sessionCookieName, ep.sessionToken))
 	}
 
 	logger.Debug("Making request to: %s", fullURL)
@@ -225,12 +317,12 @@ func (c *APIClient) makeRequest(method, path string, body []byte) ([]byte, *http
 		// Handle network errors with more specific messages
 		if urlErr, ok := err.(*url.Error); ok {
 			if urlErr.Timeout() {
-				msg := fmt.Sprintf("Connection to %s timed out. Please check your network connection.", c.baseURL)
+				msg := fmt.Sprintf("Connection to %s timed out. Please check your network connection.", ep.baseURL)
 				logger.Error("%s", msg)
 				return nil, nil, &APIError{Type: ErrorTypeHTTPError, Message: msg, Err: err}
 			}
 			if urlErr.Temporary() {
-				msg := fmt.Sprintf("Temporary network error connecting to %s: %v", c.baseURL, urlErr)
+				msg := fmt.Sprintf("Temporary network error connecting to %s: %v", ep.baseURL, urlErr)
 				logger.Error("%s", msg)
 				return nil, nil, &APIError{Type: ErrorTypeNetworkError, Message: msg, Err: err}
 			}
@@ -242,16 +334,21 @@ func (c *APIClient) makeRequest(method, path string, body []byte) ([]byte, *http
 	}
 	defer resp.Body.Close()
 
-	// Read response body
-	data, err := io.ReadAll(resp.Body)
+	// Read response body, up to the cap
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		logger.Error("Error reading response body: %v", err)
 		return nil, resp, &APIError{Type: ErrorTypeInvalidResponse, Err: err}
 	}
+	if len(data) > maxResponseBytes {
+		logger.Error("Response from %s is larger than %d bytes, discarding it", fullURL, maxResponseBytes)
+		return nil, resp, &APIError{Type: ErrorTypeInvalidResponse, Message: "The server's response is too large"}
+	}
 
 	// Notify when an authenticated request gets 401 so session-expired state can be set.
 	// 403 means the token is accepted but this action is forbidden — leave the session alone.
-	if resp.StatusCode == 401 && c.sessionToken != "" && c.onUnauthorized != nil {
+	// A 401 for a token the client has since replaced says nothing about the current session.
+	if resp.StatusCode == 401 && ep.sessionToken != "" && c.onUnauthorized != nil && c.endpoint() == ep {
 		c.onUnauthorized()
 	}
 

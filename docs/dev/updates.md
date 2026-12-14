@@ -21,9 +21,9 @@ signature**; re-sign with `scripts/sign-manifest.sh signing-keys/release.sec
 [dir]`. Keys: `signing-keys/release.{pub,sec}` locally (gitignored), CI secret
 `UPDATE_SIGNING_KEY`. Same key for Windows and Linux.
 
-`findCandidate` (`updater/versions.go`) picks the first file matching this
-machine's `candidatePattern()` whose version (numeric dot parts only; each
-part parsed as uint16) is newer than `version.Number`:
+`findCandidate` (`updater/versions.go`) picks, of the files matching this
+machine's `candidatePattern()`, the one with the highest version (numeric dot
+parts only; each part parsed as uint16), if that is newer than `version.Number`:
 - Windows: `drivetek-connect-<arch>-<ver>.msi` (`drivetek-connect-amd64-…`).
 - Linux: `drivetek-connect-client-<goarch>-<ver>` + `.deb` / `.rpm` / `.pkg.tar.zst`
   according to `/usr/share/drivetek-connect-client/package-format` (`deb`, `rpm`,
@@ -77,6 +77,12 @@ with `windows-client/latest.sig`, `linux-client/latest.sig`,
 (`.github/workflows/drivetek-release.yml`) publishes them; see `DRIVETEK.md`.
 
 `updateBaseURL` (Linux, `-ldflags -X`) replaces scheme+host for test builds.
+
+Both platforms treat a non-2xx answer as an error and refuse a manifest over
+512 KiB (`readLimited`, `checkHTTPStatus` in `updater/update.go`).
+`get-linux.sh` refuses to install a package whose sha256 it can't check
+(older `--version`, `version.json` unreachable, no sha256 tool) unless run
+with `--insecure-skip-verify`.
 
 ## State machine (`managers/updatestate.go`, shared)
 

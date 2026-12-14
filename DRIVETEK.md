@@ -57,11 +57,82 @@ for every name the forks share.
   those off on its own popup through Hyprland's IPC as it opens (`no_blur`,
   `no_shadow`, `no_dim`, `border_size 0`, `rounding 0`, `no_anim`), so no
   window rule is needed in the user's config (`undecorateTrayOnHyprland`).
-- The tunnel library olm is a patched copy, `third_party/olm` (v1.11.2 plus one
-  fix, see its `DRIVETEK-PATCH.md`), used through a `replace` in `go.mod`.
+- The tunnel library olm is a patched copy, `third_party/olm` (v1.11.2 plus
+  the fixes in its `DRIVETEK-PATCH.md`), used through a `replace` in `go.mod`.
   Upstream never refreshes a site's `lastSeen` and RTT while the client reaches
   it on a local (LAN) endpoint, so the status showed it frozen at the moment it
-  went local.
+  went local. The other fixes are the security ones below.
+- Other local users can't take over or read the tunnel (security sweep,
+  14 Dec 2026). Upstream lets any account on the computer do both.
+  - The tunnel's OLM socket (`olm.sock`, `\\.\pipe\drivetek-connect-olm`)
+    serves only the user who started the tunnel, root or SYSTEM, and on
+    Windows administrators, and refuses `/connect` and `/metadata` from everyone. The
+    app never used those two, so a socket client can no longer point the
+    root/SYSTEM tunnel at another server, turn on the subnet router (IP
+    forwarding) or fake the device posture. The manager sets the owner
+    (`tunnel.Config.Owner`) from the IPC caller.
+  - The manager won't let a standard user replace or stop another user's
+    running tunnel: they get "another user on this computer is connected".
+    Administrators still can. After a Windows manager restart, the owner comes
+    from the running tunnel's config file. The device posture comes only from
+    the manager, never the client. `StopAllTunnels` from a standard user stops only
+    their own, and `Quit` needs an administrator.
+  - The tunnel name from the client is ignored (always `olm`), so it can't
+    pick the path the Windows service writes and deletes as SYSTEM.
+  - Windows: the manager service locks `%ProgramData%\DrivetekConnect` at
+    startup (`config.SecureSystemDirs`): Users may read it, `Tunnels` (which
+    holds the connected user's credentials) is SYSTEM and Administrators only,
+    and in `logs` Users may only create and append. Anything SYSTEM or
+    Administrators don't own is renamed to `<name>.untrusted-<time>` first
+    (once: set-aside entries are left alone after that).
+    The block page CA folder gets the same check before olm reads its CA.
+  - Windows: the ui-action and ui-launch pipes take the caller's session from
+    the pipe, so one user can't connect, disconnect or switch the exit node of
+    another user's session.
+  - Credentials and the WireGuard private key are no longer written to debug
+    logs, and a server-sent IPv6 address no longer crashes the tunnel.
+  - Windows: an administrator's UI runs unelevated; the service holds the
+    elevated token and still allows their admin actions. The service reads
+    users' config files only if they are regular files under 1 MiB.
+  - Device credentials remember the server that issued them and are used only
+    with it, and a sign-in whose user ID belongs to an account on another
+    server is refused ("sign out of that account first"). A server chooses the
+    user ID it reports, so before this a self-hosted server could claim your
+    Drivetek user ID and receive this device's Drivetek credentials.
+    At startup, credentials saved before 1.7 are tied to the server of the
+    saved account they belong to; ones whose account was signed out count
+    only for the built-in server.
+  - "Copy SSH Command" is offered only when the resource's name is plain
+    (letters, digits, `.`, `_`, `-`, not starting with `-`), since the command
+    is pasted into a shell and the server chooses the name.
+  - Release signing secrets belong to the `release` environment (below), and
+    upstream's `linux.yml`, which could sign with the update key on any
+    `linux-*` tag, is gone.
+  - Smaller hardening (low findings):
+    - The API client keeps a server and its token together and caps responses
+      at 4 MiB. New self-hosted servers must be https (http only on
+      loopback). A saved http account keeps working, with a logged warning,
+      until its session expires; signing in again needs its https address,
+      and its device credentials carry over.
+    - The tunnel caps server messages (32 MiB, also after gunzip), never
+      resends its credentials on a redirect, and peers can't reach the local
+      DNS proxy.
+    - Updater: a dropped Windows download fails instead of spinning, HTTP
+      status and manifest size are checked, the highest newer version wins,
+      and a standard user can't start a download-and-install on Windows (a
+      staged update still installs). The manager service installs only from
+      Program Files.
+    - Manager: secrets are capped at 16 KiB each and 64 accounts per OS user;
+      the Linux daemon socket takes at most 128 requests at once (16 per UID);
+      UI actions reach only their own session; the raw serial number isn't
+      handed to the UI; the Windows CLI-secrets pipe refuses a reused process
+      ID; the root tunnel never inherits `SKIP_TLS_VERIFY`.
+    - Linux notification bodies are escaped; `get-linux.sh` refuses to
+      install what it can't verify unless given `--insecure-skip-verify`;
+      `build-msi.bat` checks the WebView2 bootstrapper's signature; the
+      release container is pinned by digest.
+    - Left as is: the Linux daemon log stays readable by all users, because
+      the Logs tab reads it as the user (secrets are no longer logged).
 - On Linux a package upgrade outside the app (`pacman -U`, apt, dnf) or a
   service restart reconnects. Upstream's daemon forgets Always-On when it
   stops, so the tunnel stayed down until someone opened the app. The daemon now
@@ -101,7 +172,9 @@ app's session) uses `/run/drivetek-connect-client/manager.sock` (`S`
 request) and `olm.sock`, and `accounts.json` in
 `~/.config/drivetek-connect-client`; on Windows the pipes
 `\\.\pipe\drivetek-connect-manager-cli-secrets` and
-`\\.\pipe\drivetek-connect-olm`, and `%LOCALAPPDATA%\DrivetekConnect`. The AUR
+`\\.\pipe\drivetek-connect-olm`, and `%LOCALAPPDATA%\DrivetekConnect`. Only the
+user who started the tunnel (and root, or SYSTEM and administrators on Windows) can reach the OLM
+socket, so the CLI sees the tunnel only from that account. The AUR
 files (`packaging/linux/aur/`, `aur.yml`) are unused: there is no AUR package.
 
 ## The 1.5 rename
@@ -202,6 +275,20 @@ package, so the app, the `pgdrop` command and the phone shortcuts interoperate.
   per batch; the last 20 arrivals are kept in
   `~/.local/state/drivetek-connect-client/drop-received.json` (Windows: the app data
   folder).
+- **Receive limits:** a file over 4 GiB (`drop.DefaultMaxSize`), or one that
+  would leave less than 64 MiB free on the receiving disk, is not
+  downloaded; a download is cut off at the size the server listed. A file
+  that fails 3 times in a row (by name, size and mtime; in memory) is put on
+  hold for 30 minutes, then tried once more; a file over the limit goes on
+  hold at once. Going on hold logs once and shows one "Could Not Receive"
+  notification. Such files stay on the server. Names lose control
+  characters (C0, DEL, C1) and invisible format characters (bidi overrides,
+  zero-width, BOM), and Windows device names (`CON`, `COM1`, `COM¹`,
+  `CONIN$`...) get a `_` prefix. On Windows a received file gets the Mark
+  of the Web (a `Zone.Identifier` stream, Internet zone), so SmartScreen
+  and Office's Protected View treat it like a download; a volume without
+  alternate data streams only logs. Redirects that leave the Drop server's
+  scheme and host are refused.
 - **Settings → General → Drop:** on by default; the inbox name defaults to the
   host name (lowercase, `[a-z0-9._-]`). The app creates its inbox (`MKCOL`) if
   it is missing. Settings `dropEnabled`, `dropInbox` in `drivetek-connect.json`.
@@ -276,7 +363,8 @@ app for administrators; tar.gz installs show the release link.
 - **Update signing key:** signify (Ed25519), made 9 Dec 2026.
   `~/.config/drivetek-connect/update-signify.sec` on luna (mode 600, no
   passphrase; the app's 1.5 migration moves only its own files out of that
-  folder, so the key stays) and the repository secret `UPDATE_SIGNING_KEY`. The public key is
+  folder, so the key stays) and the secret `UPDATE_SIGNING_KEY` of the
+  `release` environment (see below). The public key is
   `releasePublicKeyBase64` in `updater/constants.go`:
   `RWRhBJ/PlCahGpDn/2Q1CDBrfhaGqq+CyO+cYzsz5YWQ2viJHvWehI7N`. **Back the secret
   key up** (Bitwarden): without it no installed copy accepts another update,
@@ -286,6 +374,16 @@ app for administrators; tar.gz installs show the release link.
   SmartScreen warns on first install. Updates don't depend on it: upstream's
   Authenticode check in the updater is commented out, and the signed manifest
   carries each MSI's hash.
+- **Where the secrets live:** the GitHub environment `release`, which the
+  signing jobs (`windows-msi`, `release` in `drivetek-release.yml`) run in. Set
+  it to allow only tags matching `dtc-*` (Settings → Environments → release →
+  Deployment branches and tags), add the three secrets there, and delete the
+  repository-level copies. A repository secret is readable by a workflow on
+  any branch, and with this key anyone who can push a branch could ship an
+  update every installed copy accepts. A manual run must then be started from
+  the tag ("Use workflow from" → the `dtc-X.Y` tag, or
+  `gh workflow run drivetek-release.yml --ref dtc-X.Y -f tag=dtc-X.Y`), or the
+  signing jobs are refused.
 
 ## Building by hand
 

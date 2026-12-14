@@ -227,13 +227,11 @@ func (tm *Manager) buildConfig() (Config, error) {
 	}
 
 	userId := tm.authManager.CurrentUser().UserId
-	olmId, found := tm.secretManager.GetOlmId(userId)
-	if !found || olmId == "" {
-		return Config{}, fmt.Errorf("OLM ID not found")
-	}
-	olmSecret, found := tm.secretManager.GetOlmSecret(userId)
-	if !found || olmSecret == "" {
-		return Config{}, fmt.Errorf("OLM secret not found")
+	// Only credentials the account's own server issued (see
+	// secrets.GetOlmCredentialsFor).
+	olmId, olmSecret, found := tm.secretManager.GetOlmCredentialsFor(userId, activeAccount.Hostname)
+	if !found {
+		return Config{}, fmt.Errorf("OLM credentials for %s not found", activeAccount.Hostname)
 	}
 
 	// The server's settings are fetched on every connect; the gateway resolver
@@ -827,7 +825,12 @@ func (tm *Manager) StartStatusPolling() {
 			case <-pollCtx.Done():
 				logger.Info("Status polling stopped")
 				tm.mu.Lock()
-				tm.pollingActive = false
+				// Only if no newer poller has started since: clearing its
+				// flag would make StopStatusPolling a no-op and leak it, and
+				// StopIfTunnelGone (Always-On recovery) would skip it.
+				if tm.pollCtx == pollCtx {
+					tm.pollingActive = false
+				}
 				tm.mu.Unlock()
 				return
 			case <-ticker.C:

@@ -1305,7 +1305,11 @@ func (pm *PeerMonitor) initNetstack() error {
 		return fmt.Errorf("failed to create NIC: %v", err)
 	}
 
-	// Add IP address
+	// Add IP address. Drivetek: As4 panics on an IPv6 address, which would
+	// crash the privileged tunnel process.
+	if !addr.Is4() && !addr.Is4In6() {
+		return fmt.Errorf("monitor netstack needs an IPv4 address, got %s", addr)
+	}
 	ipBytes := addr.As4()
 	protoAddr := tcpip.ProtocolAddress{
 		Protocol:          ipv4.ProtocolNumber,
@@ -1479,6 +1483,15 @@ func (pm *PeerMonitor) dial(network, addr string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Drivetek: As4 and To4 below panic or yield nil on IPv6 addresses, which
+	// a server can send; refuse them instead of crashing the tunnel process.
+	if !localIP.Is4() && !localIP.Is4In6() {
+		return nil, fmt.Errorf("monitor needs an IPv4 local address, got %s", localIP)
+	}
+	remoteIP4 := raddr.IP.To4()
+	if remoteIP4 == nil {
+		return nil, fmt.Errorf("monitor needs an IPv4 server address, got %s", raddr.IP)
+	}
 	ipBytes := localIP.As4()
 
 	// Create UDP connection
@@ -1491,7 +1504,7 @@ func (pm *PeerMonitor) dial(network, addr string) (net.Conn, error) {
 
 	raddrTcpip := &tcpip.FullAddress{
 		NIC:  1,
-		Addr: tcpip.AddrFrom4([4]byte(raddr.IP.To4())),
+		Addr: tcpip.AddrFrom4([4]byte(remoteIP4)),
 		Port: uint16(raddr.Port),
 	}
 

@@ -32,9 +32,8 @@ import (
 // installs them when Drivetek Connect quits or launches, or when the daemon starts.
 
 const (
-	maxManifestSize = 512 * 1024
-	maxPackageSize  = 100 * 1024 * 1024
-	httpTimeout     = 30 * time.Second
+	maxPackageSize = 100 * 1024 * 1024
+	httpTimeout    = 30 * time.Second
 )
 
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -49,9 +48,9 @@ func get(ctx context.Context, rawURL string) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
+	if err := checkHTTPStatus(resp.StatusCode); err != nil {
 		resp.Body.Close()
-		return nil, fmt.Errorf("%s: %s", rawURL, resp.Status)
+		return nil, fmt.Errorf("%s: %w", rawURL, err)
 	}
 	return resp, nil
 }
@@ -85,9 +84,9 @@ func CheckForUpdate() (*UpdateFound, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxManifestSize))
+	data, err := readLimited(resp.Body, maxManifestSize)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading the update manifest: %w", err)
 	}
 	files, err := readFileList(data)
 	if err != nil {

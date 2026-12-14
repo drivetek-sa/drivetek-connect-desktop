@@ -99,6 +99,9 @@ func (pm *PeerMonitor) addExitNodeAddress(tunnelIP string) error {
 	if err != nil {
 		return fmt.Errorf("invalid tunnel IP: %w", err)
 	}
+	if !addr.Is4() { // Drivetek: As4 below panics on IPv6
+		return fmt.Errorf("tunnel IP must be IPv4, got %s", tunnelIP)
+	}
 
 	protoAddr := tcpip.ProtocolAddress{
 		Protocol:          gipv4.ProtocolNumber,
@@ -115,7 +118,7 @@ func (pm *PeerMonitor) addExitNodeAddress(tunnelIP string) error {
 // removeExitNodeAddress undoes addExitNodeAddress.
 func (pm *PeerMonitor) removeExitNodeAddress(tunnelIP string) {
 	addr, err := netip.ParseAddr(tunnelIP)
-	if err != nil {
+	if err != nil || !addr.Is4() { // Drivetek: As4 below panics on IPv6
 		return
 	}
 

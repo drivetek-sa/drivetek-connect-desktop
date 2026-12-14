@@ -109,6 +109,9 @@ var (
 	// dropSkip holds files (drop.Entry.Key) that were saved but couldn't be
 	// deleted from the server, so they aren't downloaded again every poll.
 	dropSkip = map[string]bool{}
+	// dropFailures puts a file that keeps failing on hold (drop.Failures),
+	// so it isn't downloaded again every round.
+	dropFailures = &drop.Failures{}
 
 	dropKick = make(chan struct{}, 1)
 
@@ -123,7 +126,10 @@ var (
 		ResponseHeaderTimeout: 15 * time.Minute,
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   2,
-	}}
+	},
+		// A redirect may not lead off the Drop server.
+		CheckRedirect: drop.CheckRedirect,
+	}
 )
 
 // kickDrop runs a Drop round now instead of at the next tick.
@@ -312,6 +318,7 @@ func dropRoundOnce() {
 	if scope != dropScope || !enabled {
 		dropBase, dropInboxes, dropError, dropReadyInbox = "", nil, "", ""
 		dropSkip = map[string]bool{}
+		dropFailures.Reset()
 		dropScope = scope
 		dropInboxesAt = time.Time{}
 		dropWaitReady, dropWaitState, dropNoWaitUntil = nil, "", time.Time{}
@@ -333,6 +340,7 @@ func dropRoundOnce() {
 					logger.Info("Drop: server %q", base)
 					dropInboxes, dropReadyInbox = nil, ""
 					dropSkip = map[string]bool{}
+					dropFailures.Reset()
 				}
 				dropBase = base
 			}
@@ -361,7 +369,7 @@ func dropRoundOnce() {
 // dropServe collects the inbox and refreshes the inbox list on base.
 func dropServe(base string) {
 	me := dropMyInbox()
-	c := &drop.Client{Base: base, HTTP: dropHTTP}
+	c := &drop.Client{Base: base, HTTP: dropHTTP, Logf: logger.Info}
 	// No total deadline: a large download may take long. Short requests have
 	// their own, and a stalled download ends after drop.StallTimeout.
 	ctx := context.Background()
@@ -398,8 +406,9 @@ func dropServe(base string) {
 	dir := dropDestDir()
 	skip := func(e drop.Entry) bool {
 		dropMu.Lock()
-		defer dropMu.Unlock()
-		return dropSkip[e.Key()]
+		skipped := dropSkip[e.Key()]
+		dropMu.Unlock()
+		return skipped || dropFailures.Skip(e)
 	}
 	var got []drop.Arrival
 	var err error
@@ -408,6 +417,17 @@ func dropServe(base string) {
 		got, err = c.CollectReady(ctx, me, dir, waitReady, skip)
 	} else {
 		got, err = c.Collect(ctx, me, dir, skip)
+	}
+	// A file that keeps failing is put on hold and reported once.
+	for _, fe := range dropFailures.Record(got, err) {
+		logger.Error("Drop: collecting %s: %v; trying again in %v", me, fe, drop.DefaultFailureHold)
+		// A file over the size limit is never retried; its error already
+		// says it stays on the server.
+		body := fmt.Sprintf("%v. The app tries again later.", fe.Err)
+		if errors.Is(fe.Err, drop.ErrTooLarge) {
+			body = fmt.Sprintf("%v.", fe.Err)
+		}
+		notify("Could Not Receive "+drop.SafeFileName(fe.Entry.Name), body)
 	}
 	if len(got) > 0 {
 		dropMu.Lock()

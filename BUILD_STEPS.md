@@ -135,18 +135,15 @@ Upload the following files to your update server:
 
 ## Linux Release Workflow
 
-Linux packages are built by CI (`.github/workflows/linux.yml`) when a
-`linux-` tag is pushed. They can also be built by hand on a machine with Go, Node.js,
+Linux packages are built by CI (`.github/workflows/drivetek-release.yml`)
+when a `dtc-X.Y` tag is pushed (see `DRIVETEK.md`). They can also be built by hand on a machine with Go, Node.js,
 `libgtk-3-dev` and `libwebkit2gtk-4.1-dev` (Arch: `gtk3`, `webkit2gtk-4.1`),
 plus [nfpm](https://nfpm.goreleaser.com).
 
 ### 1. Tag the Release
 
-Push a tag named `linux-` and the version (e.g. `linux-1.0.3` or
-`linux-1.0.3-rc.1`); CI strips the prefix and passes the rest to the build as
-`VERSION`. After publishing the release, upload `linux-latest.sig` to the
-update server as `/linux-client/latest.sig`, then run the AUR workflow with the
-tag.
+Push a `dtc-X.Y` tag (see "Releasing and auto-update" in `DRIVETEK.md`); CI
+builds, signs and publishes everything.
 
 ### 2. Packages (CI or by hand)
 

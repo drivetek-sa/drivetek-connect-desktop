@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -103,6 +104,12 @@ func (s *ManagerService) AlwaysOnEnabled() bool {
 }
 
 func (s *ManagerService) Quit(stopTunnelsOnQuit bool) (alreadyQuit bool, err error) {
+	// Quitting stops (and on Windows uninstalls) the manager for every user.
+	// The app never asks for it, so only an administrator may.
+	if s.elevatedToken == 0 {
+		logger.Warn("IPC server: refusing Quit from session %d, which is not an administrator", s.session)
+		return false, errNotAdmin
+	}
 	if !atomic.CompareAndSwapUint32(&haveQuit, 0, 1) {
 		return true, nil
 	}
@@ -175,6 +182,14 @@ func (s *ManagerService) AutoDownloadUpdatesTurnedOn() {
 }
 
 func (s *ManagerService) Update() {
+	// A standard user may install an update that is already staged, but not
+	// start a download that disconnects everyone. Refuse before anything is
+	// taken or recorded, and tell only this user's UI.
+	if s.elevatedToken == 0 && !stagedUpdateWaiting() {
+		notifySessions(UpdateProgressNotificationType, func(m *ManagerService) bool { return m == s },
+			"", uint64(0), uint64(0), errNotAdmin.Error(), false)
+		return
+	}
 	// Install the silently downloaded update, if any, instead of downloading again.
 	staged := takeStagedUpdate()
 	prepareUpdateRestart()
@@ -202,7 +217,54 @@ func (s *ManagerService) InstallCLI() error {
 	return InstallCLI(uintptr(token))
 }
 
+// errNotAdmin is returned to a standard user for an action only an
+// administrator may take.
+var errNotAdmin = errors.New("this needs an administrator")
+
+// errTunnelInUse is returned when another user's tunnel is running.
+var errTunnelInUse = errors.New("another user on this computer is connected; only they or an administrator can disconnect them")
+
+// tunnelOwnershipLock makes checking who holds the tunnel, starting or
+// stopping it and recording the owner one step, so two sessions can't both
+// pass the check.
+var tunnelOwnershipLock sync.Mutex
+
+// tunnelHeldByOther reports whether the tunnel called name is running and was
+// started from another session, which this client may not replace or stop
+// unless it is an administrator. A tunnel this manager didn't start (on
+// Windows, one still running after the manager restarted) is judged by the
+// owner in its config file.
+func (s *ManagerService) tunnelHeldByOther(name string) bool {
+	if s.elevatedToken != 0 || !tunnelRunning(name) {
+		return false
+	}
+	activeTunnelsLock.Lock()
+	session, ok := activeTunnels[name]
+	activeTunnelsLock.Unlock()
+	if ok {
+		return session != s.session
+	}
+	owner := runningTunnelOwner(name)
+	return owner != "" && owner != s.clientUserKey
+}
+
 func (s *ManagerService) StartTunnel(config tunnel.Config) error {
+	// The app only ever starts the default tunnel. Taking the name from the
+	// client would let it pick file paths the manager writes as root/SYSTEM.
+	config.Name = tunnel.DefaultTunnelName
+	// Only the user who started the tunnel may use its OLM socket.
+	config.Owner = s.clientUserKey
+	// The device posture comes from the manager only; a client's own would
+	// reach the server if the cache below came up empty.
+	config.InitialFingerprint = nil
+	config.InitialPostures = nil
+
+	tunnelOwnershipLock.Lock()
+	defer tunnelOwnershipLock.Unlock()
+	if s.tunnelHeldByOther(config.Name) {
+		logger.Warn("IPC server: refusing StartTunnel from session %d: tunnel %q belongs to another session", s.session, config.Name)
+		return errTunnelInUse
+	}
 	snapshot, ok := fingerprint.CachedDevicePosture()
 	if !ok {
 		logger.Debug("IPC server: StartTunnel device posture cache miss, refreshing")
@@ -245,6 +307,16 @@ func (s *ManagerService) StartTunnel(config tunnel.Config) error {
 }
 
 func (s *ManagerService) StopTunnel() error {
+	name := tunnel.GetTunnelName()
+	if name == "" {
+		name = tunnel.DefaultTunnelName
+	}
+	tunnelOwnershipLock.Lock()
+	defer tunnelOwnershipLock.Unlock()
+	if s.tunnelHeldByOther(name) {
+		logger.Warn("IPC server: refusing StopTunnel from session %d: tunnel %q belongs to another session", s.session, name)
+		return errTunnelInUse
+	}
 	// Set up callback to notify on state changes
 	tunnel.SetStateChangeCallback(func(state TunnelState) {
 		IPCServerNotifyTunnelStateChange(state)
@@ -283,6 +355,11 @@ func (s *ManagerService) StopAllTunnels() error {
 		return UninstallTunnel(name)
 	})
 
+	// A standard user stops only their own tunnels.
+	if s.elevatedToken == 0 {
+		stopSessionTunnels(s.session)
+		return nil
+	}
 	stopActiveTunnels()
 	return nil
 }
@@ -300,7 +377,7 @@ func stopSessionTunnels(session uint32) {
 	activeTunnelsLock.Unlock()
 
 	for _, name := range tunnelNames {
-		logger.Info("Session %d signed out, stopping tunnel: %s", session, name)
+		logger.Info("Stopping tunnel %s of session %d", name, session)
 		if err := UninstallTunnel(name); err != nil {
 			logger.Error("Failed to stop tunnel %s: %v", name, err)
 			continue
@@ -382,6 +459,12 @@ func (s *ManagerService) GetDevicePosture() (fingerprint.DevicePostureSnapshot, 
 	}
 	if !ok {
 		return fingerprint.DevicePostureSnapshot{}, errors.New("device posture cache is not available")
+	}
+	// The UI only needs the hashed platform fingerprint. Don't hand any local
+	// user the raw serial number, which Linux keeps root-only.
+	if snapshot.Fingerprint != nil {
+		snapshot.Fingerprint = maps.Clone(snapshot.Fingerprint)
+		delete(snapshot.Fingerprint, "serialNumber")
 	}
 	return snapshot, nil
 }
@@ -588,6 +671,13 @@ func IPCServerListen(reader, writer, events *os.File, elevatedToken userToken, c
 }
 
 func notifyAll(notificationType NotificationType, adminOnly bool, ifaces ...any) {
+	notifySessions(notificationType, func(m *ManagerService) bool {
+		return !adminOnly || m.elevatedToken != 0
+	}, ifaces...)
+}
+
+// notifySessions sends a notification to the attached UIs that want accepts.
+func notifySessions(notificationType NotificationType, want func(*ManagerService) bool, ifaces ...any) {
 	if len(managerServices) == 0 {
 		return
 	}
@@ -607,7 +697,7 @@ func notifyAll(notificationType NotificationType, adminOnly bool, ifaces ...any)
 
 	managerServicesLock.RLock()
 	for m := range managerServices {
-		if m.elevatedToken == 0 && adminOnly {
+		if !want(m) {
 			continue
 		}
 		m.queueEvent(buf.Bytes())
@@ -666,10 +756,10 @@ func IPCServerNotifyUpdateProgress(dp updater.DownloadProgress) {
 	notifyAll(UpdateProgressNotificationType, false, dp.Activity, dp.BytesDownloaded, dp.BytesTotal, errToString(dp.Error), dp.Complete)
 }
 
-// IPCServerNotifyUIAction asks the UI in sessionID to perform action. Every UI
-// receives it and only the one in that session acts on it.
+// IPCServerNotifyUIAction sends a UI action only to the UIs of sessionID;
+// other users' UIs have no business seeing it.
 func IPCServerNotifyUIAction(sessionID uint32, action UIAction) {
-	notifyAll(UIActionNotificationType, false, sessionID, action)
+	notifySessions(UIActionNotificationType, func(m *ManagerService) bool { return m.session == sessionID }, sessionID, action)
 }
 
 func IPCServerNotifyManagerStopping() {

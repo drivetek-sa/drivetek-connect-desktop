@@ -65,7 +65,7 @@ func notify(title, message string) {
 	if err := notifier.SendNotification(notifications.NotificationOptions{
 		ID:    id,
 		Title: title,
-		Body:  message,
+		Body:  notificationBody(message),
 	}); err != nil {
 		logger.Error("Failed to show notification %q: %v", title, err)
 	}
@@ -96,7 +96,7 @@ func notifyUpdateAvailable(version string) {
 	if err := notifier.SendNotificationWithActions(notifications.NotificationOptions{
 		ID:         "drivetek-connect-update",
 		Title:      "Update Available",
-		Body:       body,
+		Body:       notificationBody(body),
 		CategoryID: updateNotificationCategory,
 	}); err != nil {
 		logger.Error("Failed to show update notification: %v", err)

@@ -118,7 +118,17 @@ func Run() error {
 				}
 				return
 			}
-			go handleDaemonConn(conn)
+			// Any local user can connect, so bound how many requests are
+			// handled at once; each holds a goroutine for up to 10 s.
+			select {
+			case daemonConnSlots <- struct{}{}:
+				go func() {
+					defer func() { <-daemonConnSlots }()
+					handleDaemonConn(conn)
+				}()
+			default:
+				conn.Close()
+			}
 		}
 	}()
 	logger.Info("Drivetek Connect daemon listening on %s", socketPath)
@@ -146,6 +156,19 @@ func Run() error {
 	return nil
 }
 
+// Concurrent daemon socket requests: in all, and from one UID, so one user
+// can't use up the slots and lock the others out.
+const (
+	maxDaemonConns       = 128
+	maxDaemonConnsPerUID = 16
+)
+
+var (
+	daemonConnSlots   = make(chan struct{}, maxDaemonConns)
+	daemonConnsByUID  = make(map[uint32]int)
+	daemonConnsByLock sync.Mutex
+)
+
 func handleDaemonConn(conn *net.UnixConn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
@@ -155,6 +178,20 @@ func handleDaemonConn(conn *net.UnixConn) {
 		logger.Error("Daemon: failed to read peer credentials: %v", err)
 		return
 	}
+	daemonConnsByLock.Lock()
+	if daemonConnsByUID[uid] >= maxDaemonConnsPerUID {
+		daemonConnsByLock.Unlock()
+		return
+	}
+	daemonConnsByUID[uid]++
+	daemonConnsByLock.Unlock()
+	defer func() {
+		daemonConnsByLock.Lock()
+		if daemonConnsByUID[uid]--; daemonConnsByUID[uid] <= 0 {
+			delete(daemonConnsByUID, uid)
+		}
+		daemonConnsByLock.Unlock()
+	}()
 	var request [1]byte
 	if _, err := conn.Read(request[:]); err != nil {
 		return

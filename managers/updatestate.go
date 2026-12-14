@@ -163,6 +163,14 @@ func autoDownloadUpdatesEnabled() {
 }
 
 // takeStagedUpdate reports whether an update is staged, handing it to the caller to install.
+// stagedUpdateWaiting reports whether a downloaded update is staged, without
+// taking it.
+func stagedUpdateWaiting() bool {
+	updateLock.Lock()
+	defer updateLock.Unlock()
+	return stagedUpdate != nil
+}
+
 func takeStagedUpdate() bool {
 	updateLock.Lock()
 	defer updateLock.Unlock()

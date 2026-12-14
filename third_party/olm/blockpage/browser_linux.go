@@ -78,6 +78,15 @@ func installBrowserTrust(ca *CA) error {
 		if !anyExists(b.present) {
 			continue
 		}
+		// Drivetek: check (and create) the policy folder before writing.
+		if err := checkPolicyDir(policyRoot, policyUID, b.policyDir, true); err != nil {
+			if isUntrusted(err) {
+				skipPolicyDir(b.name, err)
+			} else {
+				errs = append(errs, fmt.Errorf("%s policy: %w", b.name, err))
+			}
+			continue
+		}
 		path := filepath.Join(b.policyDir, trustFileName+".json")
 		changed, err := writeIfChanged(path, policy)
 		if err != nil {
@@ -93,7 +102,20 @@ func installBrowserTrust(ca *CA) error {
 		if !anyExists(f.present) {
 			continue
 		}
-		policyFile := f.policyFile()
+		// Drivetek: policyFile only picks files in checked folders, and the
+		// chosen file's folder is checked again as it is created.
+		policyFile, err := f.policyFile()
+		if err == nil {
+			err = checkPolicyDir(policyRoot, policyUID, filepath.Dir(policyFile), true)
+		}
+		if err != nil {
+			if isUntrusted(err) {
+				skipPolicyDir(f.name, err)
+			} else {
+				errs = append(errs, fmt.Errorf("%s policy: %w", f.name, err))
+			}
+			continue
+		}
 		certPath := firefoxCertPath(policyFile)
 		changed, err := writeIfChanged(certPath, ca.CertPEM())
 		if err == nil {
@@ -120,7 +142,16 @@ func removeBrowserTrust() error {
 	var errs []error
 	for _, b := range chromiumBrowsers {
 		path := filepath.Join(b.policyDir, trustFileName+".json")
-		if !fileExists(path) {
+		if !anyLexists(path) {
+			continue
+		}
+		// Drivetek: never remove through a folder someone else controls.
+		if err := checkPolicyDir(policyRoot, policyUID, b.policyDir, false); err != nil {
+			if isUntrusted(err) {
+				skipPolicyDir(b.name, err)
+			} else {
+				errs = append(errs, err)
+			}
 			continue
 		}
 		if err := removeIfExists(path); err != nil {
@@ -129,9 +160,28 @@ func removeBrowserTrust() error {
 		}
 		logger.Info("Removed block page CA from the %s policy", b.name)
 	}
+	// Drivetek: folders already handled, by real path. On merged-/usr
+	// systems /usr/lib64 is a symlink to lib, so its entry would otherwise
+	// fail the check below and warn about a policy already cleaned up.
+	handled := map[string]bool{}
 	for _, f := range firefoxInstalls {
 		for _, policyFile := range f.policyFiles() {
 			certPath := firefoxCertPath(policyFile)
+			// Drivetek: never read, rewrite or remove through a folder
+			// someone else controls.
+			dir := filepath.Dir(policyFile)
+			real, realErr := filepath.EvalSymlinks(dir)
+			if realErr == nil && handled[real] {
+				continue
+			}
+			if err := checkPolicyDir(policyRoot, policyUID, dir, false); err != nil {
+				if !isUntrusted(err) {
+					errs = append(errs, err)
+				} else if anyLexists(policyFile, certPath) {
+					skipPolicyDir(f.name, err)
+				}
+				continue
+			}
 			removed, err := removeFirefoxCert(policyFile, certPath)
 			if err != nil {
 				errs = append(errs, err)
@@ -140,6 +190,9 @@ func removeBrowserTrust() error {
 			if err := removeIfExists(certPath); err != nil {
 				errs = append(errs, err)
 				continue
+			}
+			if realErr == nil {
+				handled[real] = true
 			}
 			if removed {
 				logger.Info("Removed block page CA from the %s policy in %s", f.name, policyFile)
@@ -165,14 +218,30 @@ func chromiumPolicy(ca *CA) []byte {
 // it exists, else an existing one in a distribution directory, else a new one
 // in etcDir. Creating the etcDir file while a distribution one exists would
 // hide the distribution one from Firefox.
-func (f firefoxInstall) policyFile() string {
+//
+// Drivetek: folders that fail checkPolicyDir are passed over when they hold
+// no policies.json. When one does, the error is an *untrustedPathError for
+// that folder, and olm leaves this Firefox alone: writing to etcDir would
+// hide that file, and writing to it would follow whatever its owner put
+// there.
+func (f firefoxInstall) policyFile() (string, error) {
 	files := f.policyFiles()
 	for _, p := range files {
+		err := checkPolicyDir(policyRoot, policyUID, filepath.Dir(p), false)
+		if err != nil {
+			if !isUntrusted(err) {
+				return "", err
+			}
+			if anyLexists(p) {
+				return "", err
+			}
+			continue
+		}
 		if fileExists(p) {
-			return p
+			return p, nil
 		}
 	}
-	return files[0]
+	return files[0], nil
 }
 
 // policyFiles lists every policies.json this Firefox might read, in the order
@@ -224,7 +293,7 @@ func addFirefoxCert(policyFile, certPath string) (bool, error) {
 // It deletes the file when nothing else is left in it, and reports whether
 // it found the entry.
 func removeFirefoxCert(policyFile, certPath string) (bool, error) {
-	raw, err := os.ReadFile(policyFile)
+	raw, err := readFileNoFollow(policyFile) // Drivetek: no symlinks
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -272,7 +341,7 @@ func removeFirefoxCert(policyFile, certPath string) (bool, error) {
 
 func readPolicyJSON(path string) (map[string]any, error) {
 	doc := map[string]any{}
-	data, err := os.ReadFile(path)
+	data, err := readFileNoFollow(path) // Drivetek: no symlinks
 	if errors.Is(err, os.ErrNotExist) {
 		return doc, nil
 	}
@@ -296,9 +365,8 @@ func writePolicyJSON(path string, doc map[string]any) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
+	// Drivetek: the caller checked and created the folder (checkPolicyDir);
+	// MkdirAll would follow symlinks.
 	return writeFileAtomic(path, append(data, '\n'), 0o644)
 }
 
@@ -330,14 +398,14 @@ func installList(certs map[string]any) ([]any, error) {
 	return list, nil
 }
 
-// writeIfChanged writes data to path, creating its directory, unless the file
-// already holds exactly data. It reports whether it wrote.
+// writeIfChanged writes data to path unless the file already holds exactly
+// data. It reports whether it wrote.
+//
+// Drivetek: the caller checks and creates the folder (checkPolicyDir), and
+// the old file is read without following a symlink.
 func writeIfChanged(path string, data []byte) (bool, error) {
-	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
+	if old, err := readFileNoFollow(path); err == nil && bytes.Equal(old, data) {
 		return false, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return false, err
 	}
 	if err := writeFileAtomic(path, data, 0o644); err != nil {
 		return false, err

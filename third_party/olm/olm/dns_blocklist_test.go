@@ -38,3 +38,19 @@ func TestDecodeDNSBlocklist(t *testing.T) {
 		t.Error("expected an error for a corrupt payload")
 	}
 }
+
+// Drivetek: an unusable page URL turns the block page off for the list.
+func TestUsablePageURL(t *testing.T) {
+	for raw, want := range map[string]string{
+		"":                                    "",
+		"https://pangolin.example.com/b/org":  "https://pangolin.example.com/b/org",
+		"http://pangolin.example.com/b/org":   "",
+		"javascript:alert(1)":                 "",
+		"https:///b/org":                      "",
+		"https://user@pangolin.example.com/b": "",
+	} {
+		if got := usablePageURL(raw); got != want {
+			t.Errorf("usablePageURL(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}

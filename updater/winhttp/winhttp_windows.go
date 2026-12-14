@@ -193,6 +193,20 @@ func (response *Response) Length() (length uint64, err error) {
 	return
 }
 
+// StatusCode returns the HTTP status code of the response, such as 200.
+func (response *Response) StatusCode() (code int, err error) {
+	defer convertError(&err)
+	var status uint32
+	size := uint32(unsafe.Sizeof(status))
+	err = winHttpQueryHeaders(response.handle, _WINHTTP_QUERY_STATUS_CODE|_WINHTTP_QUERY_FLAG_NUMBER, nil, unsafe.Pointer(&status), &size, nil)
+	if err != nil {
+		return
+	}
+	return int(status), nil
+}
+
+// Read reads the response body. It returns the error when the read fails,
+// for example after a connection reset, and io.EOF once the body is done.
 func (response *Response) Read(p []byte) (n int, err error) {
 	defer convertError(&err)
 	if len(p) == 0 {
@@ -201,9 +215,9 @@ func (response *Response) Read(p []byte) (n int, err error) {
 	var bytesRead uint32
 	err = winHttpReadData(response.handle, &p[0], uint32(len(p)), &bytesRead)
 	if err != nil {
-		return 0, nil
+		return 0, err
 	}
-	if bytesRead == 0 || int(bytesRead) < 0 {
+	if bytesRead == 0 {
 		return 0, io.EOF
 	}
 	return int(bytesRead), nil

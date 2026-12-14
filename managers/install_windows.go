@@ -41,17 +41,82 @@ func serviceManager() (*mgr.Mgr, error) {
 
 var ErrManagerAlreadyRunning = errors.New("Manager already installed and running")
 
+// ErrManagerLocation is returned by InstallManager when this executable is
+// not inside Program Files, so ordinary users could replace it.
+var ErrManagerLocation = errors.New("Drivetek Connect must be installed in Program Files to set up its service; install it with the Drivetek Connect installer")
+
+// programFilesDirs returns the Program Files folders, which only
+// administrators can write to.
+func programFilesDirs() []string {
+	var dirs []string
+	for _, id := range []*windows.KNOWNFOLDERID{windows.FOLDERID_ProgramFiles, windows.FOLDERID_ProgramFilesX64, windows.FOLDERID_ProgramFilesX86} {
+		// FOLDERID_ProgramFilesX64 fails in a 32-bit process; skip it.
+		if dir, err := windows.KnownFolderPath(id, windows.KF_FLAG_DEFAULT); err == nil && dir != "" {
+			dirs = append(dirs, dir)
+		}
+	}
+	if len(dirs) == 0 {
+		for _, name := range []string{"ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"} {
+			if dir := os.Getenv(name); dir != "" {
+				dirs = append(dirs, dir)
+			}
+		}
+	}
+	return dirs
+}
+
+// normalizeDir cleans an absolute path for a case-insensitive prefix check,
+// ending it in a separator so C:\Program Files Evil doesn't match
+// C:\Program Files.
+func normalizeDir(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		// Also expands 8.3 short names such as PROGRA~1.
+		path = resolved
+	}
+	path = strings.ToLower(filepath.Clean(path))
+	if !strings.HasSuffix(path, string(filepath.Separator)) {
+		path += string(filepath.Separator)
+	}
+	return path
+}
+
+// CheckManagerLocation fails with ErrManagerLocation unless the running
+// executable is inside Program Files. The manager service runs it as SYSTEM,
+// so it must be somewhere users can't write: a copy in Downloads that an
+// administrator installed the service for once could later be replaced.
+func CheckManagerLocation() error {
+	path, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("finding this executable: %w", err)
+	}
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("%w (running from %s)", ErrManagerLocation, path)
+	}
+	dir := normalizeDir(filepath.Dir(path))
+	for _, pf := range programFilesDirs() {
+		if !filepath.IsAbs(pf) {
+			continue
+		}
+		if strings.HasPrefix(dir, normalizeDir(pf)) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w (running from %s)", ErrManagerLocation, path)
+}
+
 func InstallManager() error {
+	if err := CheckManagerLocation(); err != nil {
+		logger.Error("Not installing the manager service: %v", err)
+		return err
+	}
 	m, err := serviceManager()
 	if err != nil {
 		return err
 	}
 	path, err := os.Executable()
 	if err != nil {
-		return nil
+		return err
 	}
-
-	// TODO: Do we want to bail if executable isn't being run from the right location?
 
 	serviceName := config.AppID + "Manager"
 	service, err := m.OpenService(serviceName)
@@ -180,12 +245,16 @@ func InstallTunnel(configJSON string) error {
 		}
 	}
 
-	// Save config to temp file to pass to service
-	configDir := filepath.Join(os.Getenv("ProgramData"), config.AppID, "Tunnels")
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		return fmt.Errorf("failed to create config directory: %w", err)
+	// Save config to a file only SYSTEM and administrators can read, to pass
+	// to the service. The name is sanitized so it can't leave the folder.
+	configDir, notes, err := config.EnsureTunnelConfigDir()
+	for _, note := range notes {
+		logger.Warn("Tunnel config folder: %s", note)
 	}
-	configPath := filepath.Join(configDir, name+".json")
+	if err != nil {
+		return fmt.Errorf("failed to prepare config directory: %w", err)
+	}
+	configPath := filepath.Join(configDir, sanitizeServiceName(name)+".json")
 	if err := os.WriteFile(configPath, []byte(configJSON), 0600); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
@@ -208,6 +277,31 @@ func InstallTunnel(configJSON string) error {
 	err = service.Start()
 	service.Close()
 	return err
+}
+
+// tunnelRunning reports whether the tunnel service called name is running.
+func tunnelRunning(name string) bool {
+	m, err := serviceManager()
+	if err != nil {
+		return false
+	}
+	serviceName := config.AppID + "Tunnel$" + sanitizeServiceName(name)
+	if len(serviceName) > 80 {
+		serviceName = serviceName[:80]
+	}
+	service, err := m.OpenService(serviceName)
+	if err != nil {
+		return false
+	}
+	defer service.Close()
+	status, err := service.Query()
+	return err == nil && status.State != svc.Stopped
+}
+
+// runningTunnelOwner returns the Owner in the tunnel's config file, or ""
+// when it can't be read.
+func runningTunnelOwner(name string) string {
+	return tunnelOwnerIn(filepath.Join(config.TunnelConfigDir(), sanitizeServiceName(name)+".json"))
 }
 
 // UninstallTunnel removes a Windows service for a tunnel
@@ -244,8 +338,7 @@ func UninstallTunnel(name string) error {
 	waitForServiceDeleted(m, serviceName, serviceDeleteTimeout)
 
 	// Clean up config file
-	configDir := filepath.Join(os.Getenv("ProgramData"), config.AppID, "Tunnels")
-	configPath := filepath.Join(configDir, name+".json")
+	configPath := filepath.Join(config.TunnelConfigDir(), sanitizeServiceName(name)+".json")
 	os.Remove(configPath) // Best effort cleanup
 
 	return nil

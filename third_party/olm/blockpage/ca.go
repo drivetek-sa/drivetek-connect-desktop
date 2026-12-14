@@ -89,6 +89,10 @@ func LoadOrCreateCA(dir string) (*CA, error) {
 // there is none or it is about to expire. replaced is the previous CA when one
 // was replaced, so the caller can take it out of the trust store.
 func loadOrCreateCA(dir string) (ca *CA, replaced *x509.Certificate, err error) {
+	// Drivetek: check the folder before trusting anything in it.
+	if err := prepareCADir(dir); err != nil {
+		return nil, nil, err
+	}
 	cert, key, err := readCA(dir)
 	switch {
 	case err == nil && time.Until(cert.NotAfter) > caRenewBefore:
@@ -284,12 +288,35 @@ func writeCA(dir string, cert *x509.Certificate, key *ecdsa.PrivateKey) error {
 	return writeFileAtomic(filepath.Join(dir, caCertFile), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), 0o644)
 }
 
+// writeFileAtomic replaces path with data through a temporary file in the
+// same folder.
+//
+// Drivetek: upstream wrote to the fixed name path+".tmp" with os.WriteFile,
+// which follows a symlink someone planted under that name, so root (or
+// SYSTEM) truncated and overwrote the file it pointed to. os.CreateTemp
+// creates a new, randomly named file with O_CREATE|O_EXCL, which fails
+// rather than follow a symlink. Callers that write into folders other users
+// might control check those folders first (checkPolicyDir on Linux).
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	tmp := f.Name()
+	err = f.Chmod(mode)
+	if err == nil {
+		_, err = f.Write(data)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

@@ -126,6 +126,6 @@ in the manifest until they've updated.
 
 ## Make a release
 
-See BUILD_STEPS.md. Short version: tag `linux-X.Y.Z` / `windows-X.Y.Z`, wait
-for the draft release, publish, owner uploads `<os>-latest.sig`. Don't tag,
-publish or upload unless asked.
+See "Releasing and auto-update" in DRIVETEK.md. Short version: tag
+`dtc-X.Y`; `drivetek-release.yml` does the rest. Don't tag, publish or upload
+unless asked.

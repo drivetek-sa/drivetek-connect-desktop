@@ -31,6 +31,8 @@ func fakeBrowsers(t *testing.T) (root string, chrome, absent chromiumBrowser, ff
 	chromiumBrowsers = []chromiumBrowser{chrome, absent}
 	firefoxInstalls = []firefoxInstall{ff}
 	t.Cleanup(func() { chromiumBrowsers, firefoxInstalls = oldChromium, oldFirefox })
+	// Drivetek: policy folders are checked from root down, owned by this user.
+	useTestPolicyRoot(t, root)
 	return root, chrome, absent, ff
 }
 

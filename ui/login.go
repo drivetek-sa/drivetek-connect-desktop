@@ -224,6 +224,19 @@ func loginStart(hostname string) {
 	if s == nil || hostname == "" || authManager == nil {
 		return
 	}
+	if msg := loginServerError(hostname); msg != "" {
+		logger.Warn("Login: refusing server %s: %s", hostname, msg)
+		withSession(s, func() {
+			if s.cancel != nil {
+				s.cancel()
+				s.cancel = nil
+			}
+			s.hostname = hostname
+			s.loggingIn = false
+			s.err = msg
+		})
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ok := withSession(s, func() {
 		if s.cancel != nil {

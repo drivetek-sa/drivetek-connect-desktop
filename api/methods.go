@@ -305,7 +305,7 @@ func (c *APIClient) TestConnection() (bool, error) {
 	}
 
 	// Use HEAD request to test connection
-	fullURL := c.baseURL
+	fullURL := c.CurrentBaseURL()
 	req, err := http.NewRequest("HEAD", fullURL, nil)
 	if err != nil {
 		return false, &APIError{Type: ErrorTypeInvalidURL, Err: err}
@@ -441,8 +441,11 @@ func (c *APIClient) ListLauncherPrivateResources(orgID, query string, page, page
 	}
 	path := fmt.Sprintf("/org/%s/launcher/resources", url.PathEscape(orgID))
 
+	// One endpoint for every request here, so the filter fallback is
+	// remembered for the server that answered.
+	ep := c.endpoint()
 	fetch := func(p url.Values) (*ListLauncherResourcesResponse, error) {
-		data, resp, err := c.makeRequest("GET", path+"?"+p.Encode(), nil)
+		data, resp, err := c.makeRequestTo(ep, "GET", path+"?"+p.Encode(), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -453,7 +456,7 @@ func (c *APIClient) ListLauncherPrivateResources(orgID, query string, page, page
 		return &result, nil
 	}
 
-	server := c.CurrentBaseURL()
+	server := ep.baseURL
 	c.launcherMu.Lock()
 	noFilter := c.launcherNoTypeFilter[server]
 	c.launcherMu.Unlock()

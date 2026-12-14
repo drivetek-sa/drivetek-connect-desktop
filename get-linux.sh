@@ -11,6 +11,11 @@
 # Options:
 #   --format deb|rpm|arch|tar   Skip distribution detection.
 #   --version X.Y.Z             Install this version instead of the latest.
+#   --insecure-skip-verify      Install even when the package's sha256 can't
+#                               be checked. Checksums are published only for
+#                               the latest release, so an older --version
+#                               needs this. Without it the script refuses to
+#                               install a package it couldn't verify.
 
 set -e
 
@@ -103,22 +108,37 @@ sha256_of() {
     fi
 }
 
+# Stop because a download couldn't be verified, unless --insecure-skip-verify
+# was given, in which case warn and carry on.
+unverified() {
+    if [ "$INSECURE_SKIP_VERIFY" = 1 ]; then
+        print_warning "$1"
+        print_warning "Installing without verification because of --insecure-skip-verify."
+        return 0
+    fi
+    print_error "$1"
+    print_error "Refusing to install a package that couldn't be verified. Nothing was installed."
+    print_error "To install it anyway, re-run with --insecure-skip-verify."
+    exit 1
+}
+
 # Check a downloaded file against the checksum published for its release
-# asset. Exits on a mismatch; warns and carries on when there's no published
-# checksum (pinned older version, or the API was unreachable).
+# asset. Exits on a mismatch. When it can't check (a pinned older version,
+# version.json unreachable, or no sha256 tool), it exits too unless
+# --insecure-skip-verify was given.
 verify_checksum() {
     checksum_file="$1"
     checksum_asset="$2"
 
     checksum_expected=$(release_info_digest "$checksum_asset")
     if [ -z "$checksum_expected" ]; then
-        print_warning "No published checksum for ${checksum_asset}; skipping verification."
+        unverified "No published checksum for ${checksum_asset} (checksums are published only for the latest release)."
         return 0
     fi
 
     checksum_actual=$(sha256_of "$checksum_file" || true)
     if [ -z "$checksum_actual" ]; then
-        print_warning "No sha256 tool found (sha256sum, shasum, sha256 or openssl); skipping verification."
+        unverified "No sha256 tool found (sha256sum, shasum, sha256 or openssl) to verify ${checksum_asset}."
         return 0
     fi
 
@@ -268,14 +288,18 @@ install_tarball() {
 parse_args() {
     FORMAT=""
     VERSION=""
+    INSECURE_SKIP_VERIFY=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --format) FORMAT="${2:-}"; shift ;;
             --format=*) FORMAT="${1#--format=}" ;;
             --version) VERSION="${2:-}"; shift ;;
             --version=*) VERSION="${1#--version=}" ;;
+            --insecure-skip-verify) INSECURE_SKIP_VERIFY=1 ;;
             -h|--help)
-                echo "Usage: get-linux.sh [--format deb|rpm|arch|tar] [--version X.Y.Z]"
+                echo "Usage: get-linux.sh [--format deb|rpm|arch|tar] [--version X.Y.Z] [--insecure-skip-verify]"
+                echo "  --insecure-skip-verify  install even when the package's sha256 can't be checked"
+                echo "                          (needed for --version with an older release)"
                 exit 0
                 ;;
             *) print_warning "Ignoring unknown argument: $1" ;;
@@ -321,7 +345,7 @@ main() {
     if [ -z "$VERSION" ]; then
         if [ -z "$LATEST" ]; then
             print_error "Could not get the latest version from ${RELEASE_API_URL}"
-            print_error "Re-run with --version X.Y.Z, or download a package from https://github.com/${REPO}/releases"
+            print_error "Try again later, or download a package from https://github.com/${REPO}/releases"
             exit 1
         fi
         VERSION="$LATEST"

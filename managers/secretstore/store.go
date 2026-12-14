@@ -3,7 +3,10 @@ package secretstore
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/fosrl/newt/logger"
 )
@@ -50,8 +53,36 @@ func (s *Store) Load(windowsSID, userID string) (UserSecrets, error) {
 	return secrets, nil
 }
 
+// Limits on what one OS user can make the privileged service store: the
+// store is written as root/SYSTEM, outside that user's disk quota.
+const (
+	maxSecretLen       = 16 << 10 // a session token, OLM ID, secret or host
+	maxAccountsPerUser = 64
+)
+
 // Save merges updates into stored secrets and writes atomically.
 func (s *Store) Save(windowsSID, userID string, update SecretsUpdate) error {
+	for _, v := range []string{update.Secrets.SessionToken, update.Secrets.OlmId, update.Secrets.OlmSecret, update.Secrets.OlmHost} {
+		if len(v) > maxSecretLen {
+			return errors.New("secret is too long")
+		}
+	}
+	path, err := userSecretsPath(windowsSID, userID)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		entries, _ := os.ReadDir(filepath.Dir(path))
+		n := 0
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), secretsFileSuffix) {
+				n++
+			}
+		}
+		if n >= maxAccountsPerUser {
+			return fmt.Errorf("too many accounts saved (limit %d)", maxAccountsPerUser)
+		}
+	}
 	current, err := s.Load(windowsSID, userID)
 	if err != nil {
 		return err
@@ -64,6 +95,9 @@ func (s *Store) Save(windowsSID, userID string, update SecretsUpdate) error {
 	}
 	if update.SetOlmSecret {
 		current.OlmSecret = update.Secrets.OlmSecret
+	}
+	if update.SetOlmHost {
+		current.OlmHost = update.Secrets.OlmHost
 	}
 	return s.write(windowsSID, userID, current)
 }
@@ -80,6 +114,7 @@ func (s *Store) Delete(windowsSID, userID string, flags DeleteSecretsFlags) erro
 	if flags.OlmCredentials {
 		current.OlmId = ""
 		current.OlmSecret = ""
+		current.OlmHost = ""
 	}
 	if current.SessionToken == "" && current.OlmId == "" && current.OlmSecret == "" {
 		path, err := userSecretsPath(windowsSID, userID)

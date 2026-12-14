@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"sync"
 
 	"github.com/fosrl/newt/logger"
 	"github.com/fosrl/olm/api"
@@ -48,6 +50,8 @@ func (o *Olm) handleDNSBlocklist(msg websocket.WSMessage) {
 		logger.Error("Invalid DNS blocklist message")
 		return
 	}
+	// Drivetek: only an https page URL turns the block page on.
+	pageURL = usablePageURL(pageURL)
 
 	seq := o.blocklistSeq.Add(1)
 
@@ -100,6 +104,40 @@ func (o *Olm) handleDNSBlocklist(msg websocket.WSMessage) {
 	}()
 }
 
+// badPageURLLogged is the last reason usablePageURL logged, so an unusable
+// URL is logged once rather than on every list update.
+var badPageURLLogged struct {
+	sync.Mutex
+	reason string
+}
+
+// usablePageURL returns raw when it is a block page URL olm may redirect to,
+// and "" otherwise.
+//
+// Drivetek: the server's pageUrl could be plain http (or anything else), and
+// the local CA makes browsers accept olm's answer for every domain on the
+// page list, so a server could swap any HTTPS site on its list for an http
+// page of its choosing. With an unusable URL the block page stays off for
+// the list (applyBlockPage sees no URL), so the domains on it fail to
+// resolve like other blocked domains.
+func usablePageURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	err := blockpage.CheckPageURL(raw)
+	badPageURLLogged.Lock()
+	defer badPageURLLogged.Unlock()
+	if err == nil {
+		badPageURLLogged.reason = ""
+		return raw
+	}
+	if reason := err.Error(); reason != badPageURLLogged.reason {
+		badPageURLLogged.reason = reason
+		logger.Warn("Block page is off, blocked sites fail to load instead: the server sent an unusable page URL (%v)", err)
+	}
+	return ""
+}
+
 // decodeDNSBlocklist decodes a "compressed" blocklist payload. An empty payload
 // is an empty (nil) blocklist.
 func decodeDNSBlocklist(compressed string) (*dns.Blocklist, error) {
@@ -111,8 +149,22 @@ func decodeDNSBlocklist(compressed string) (*dns.Blocklist, error) {
 		return nil, fmt.Errorf("inflate: %w", err)
 	}
 	defer zr.Close()
-	return dns.LoadBlocklist(zr)
+	// Drivetek: the message is capped (websocket maxMessageSize), but zlib
+	// inflates up to ~1000x; cap what is read so a server can't exhaust the
+	// privileged process's memory. A real blocklist is far smaller.
+	limited := &io.LimitedReader{R: zr, N: maxInflatedBlocklist + 1}
+	bl, err := dns.LoadBlocklist(limited)
+	if err != nil {
+		return nil, err
+	}
+	if limited.N <= 0 {
+		return nil, fmt.Errorf("blocklist inflates past %d bytes", maxInflatedBlocklist)
+	}
+	return bl, nil
 }
+
+// maxInflatedBlocklist bounds a decompressed blocklist (Drivetek).
+const maxInflatedBlocklist = 256 << 20
 
 // setupDNSBlocking prepares a freshly created DNS proxy for blocking: it applies
 // any blocklist that arrived before the proxy existed, and starts reporting

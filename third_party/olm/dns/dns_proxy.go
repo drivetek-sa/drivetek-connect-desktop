@@ -113,6 +113,11 @@ func NewDNSProxy(middleDevice *device.MiddleDevice, mtu int, utilitySubnet strin
 	if err != nil {
 		return nil, fmt.Errorf("failed to pick DNS proxy IP from subnet: %v", err)
 	}
+	// Drivetek: the proxy's netstack is IPv4 (As4 below panics otherwise),
+	// and the subnet comes from the server.
+	if !proxyIP.Is4() {
+		return nil, fmt.Errorf("DNS proxy needs an IPv4 utility subnet, got %s", utilitySubnet)
+	}
 
 	if len(upstreamDns) == 0 {
 		return nil, fmt.Errorf("at least one upstream DNS server must be specified")
@@ -194,6 +199,11 @@ func NewDNSProxy(middleDevice *device.MiddleDevice, mtu int, utilitySubnet strin
 
 // initTunnelNetstack creates a separate netstack for outbound DNS queries through the tunnel
 func (p *DNSProxy) initTunnelNetstack() error {
+	// Drivetek: the netstack is IPv4 (As4 below panics otherwise), and the
+	// tunnel IP comes from the server.
+	if !p.tunnelIP.Is4() {
+		return fmt.Errorf("tunneled DNS needs an IPv4 tunnel IP, got %s", p.tunnelIP)
+	}
 	// Create gvisor netstack for outbound tunnel queries
 	stackOpts := stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
@@ -277,8 +287,15 @@ func (p *DNSProxy) handleTunnelResponse(packet []byte) bool {
 
 // Start starts the DNS proxy and registers with the filter
 func (p *DNSProxy) Start() error {
-	// Install packet filter rule
-	p.middleDevice.AddRule(p.proxyIP, p.handlePacket)
+	// Install packet filter rule.
+	// Drivetek: only the host's own packets reach the proxy. Upstream's rule
+	// saw both directions, so a WireGuard peer could send UDP/53 to the proxy
+	// IP and have the client resolve through its local resolvers and connect
+	// sites on demand. Packets from peers to the proxy IP are dropped rather
+	// than passed to the host, which with IP forwarding on (subnet router)
+	// would route them straight back into the tunnel and the upstream rule.
+	p.middleDevice.AddDirectedRule(p.proxyIP, device.RuleUpstream, p.handlePacket)
+	p.middleDevice.AddDirectedRule(p.proxyIP, device.RuleDownstream, dropPacket)
 
 	// Start DNS listeners
 	p.wg.Add(3)
@@ -331,6 +348,10 @@ func (p *DNSProxy) Stop() {
 
 	logger.Info("DNS proxy stopped")
 }
+
+// dropPacket is a filter handler that drops every packet it sees.
+// Drivetek: see Start.
+func dropPacket([]byte) bool { return true }
 
 func (p *DNSProxy) GetProxyIP() netip.Addr {
 	return p.proxyIP

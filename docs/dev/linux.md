@@ -217,7 +217,9 @@ repository):
   `managers/cli_secrets.go`: u32 length + account user id → u32 status, u32
   length, JSON payload or error).
 - The tunnel's OLM API is `/run/drivetek-connect-client/olm.sock` (Windows
-  `\\.\pipe\drivetek-connect-olm`).
+  `\\.\pipe\drivetek-connect-olm`). The socket is 0666, but olm checks each
+  connection's `SO_PEERCRED` and serves only root and the tunnel's owner
+  (`third_party/olm/api/api_peercred_linux.go`).
 - Accounts are in `accounts.json` in the user config folder,
   `~/.config/drivetek-connect-client` (Windows
   `%LOCALAPPDATA%\DrivetekConnect`); the agent name is "Drivetek Connect

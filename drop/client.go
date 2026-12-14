@@ -51,9 +51,14 @@ func (e Entry) IsDir() bool { return e.PathType == "Dir" || e.PathType == "Symli
 type Client struct {
 	Base string
 	// HTTP sends the requests; nil uses a client without a total timeout,
-	// since sends and downloads may take long. Short requests get their own
-	// deadline from requestTimeout.
+	// since sends and downloads may take long, that follows redirects only
+	// within the server (give your own client CheckRedirect for that). Short
+	// requests get their own deadline from requestTimeout.
 	HTTP *http.Client
+	// MaxSize is the largest file Collect downloads; 0 is DefaultMaxSize.
+	MaxSize int64
+	// Logf, when set, gets problems that don't fail a request.
+	Logf func(format string, args ...any)
 
 	// The server's clock as of its last response (its Date header) and when
 	// that response arrived here, for ServerNow.
@@ -97,8 +102,11 @@ func (c *Client) http() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return http.DefaultClient
+	return defaultHTTP
 }
+
+// defaultHTTP is http.DefaultClient, but stays on the Drop server.
+var defaultHTTP = &http.Client{CheckRedirect: CheckRedirect}
 
 // URL is the address of a path below Base, each part escaped as one segment.
 func (c *Client) URL(parts ...string) string {
@@ -126,6 +134,21 @@ func (e *StatusError) Error() string {
 func IsNotFound(err error) bool {
 	var se *StatusError
 	return errors.As(err, &se) && se.Code == http.StatusNotFound
+}
+
+// CheckRedirect is an http.Client CheckRedirect that follows a redirect only
+// to the same scheme and host as the original request, so a Drop server can't
+// send the client's requests elsewhere.
+func CheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	// Same host only; the scheme may stay or go from http to https.
+	if len(via) > 0 && (!strings.EqualFold(req.URL.Host, via[0].URL.Host) ||
+		(req.URL.Scheme != via[0].URL.Scheme && !(via[0].URL.Scheme == "http" && req.URL.Scheme == "https"))) {
+		return fmt.Errorf("refusing a redirect to %s://%s", req.URL.Scheme, req.URL.Host)
+	}
+	return nil
 }
 
 // do sends a request and returns the response if its status is 2xx; the
