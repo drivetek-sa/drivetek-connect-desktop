@@ -1,13 +1,13 @@
 {
-  "latestVersion": "1.6",
+  "latestVersion": "1.7",
   "sha256": {
-    "drivetek-connect-client-amd64-1.6.deb": "94dbecb75726bfda33770afe494d99e478b7f3229318061651c6c17e7fb065b5",
-    "drivetek-connect-client-arm64-1.6.deb": "cd385d5e66211de7dd0c6235e8b8f87de68ef6852017e1b45c50b2330c989927",
-    "drivetek-connect-client-amd64-1.6.rpm": "3f52c2d0559e4979db4c3c0b911f22c0fcfcf66495f7ee917348aa308be9a402",
-    "drivetek-connect-client-arm64-1.6.rpm": "3f38faf3a3b7f44d0bb606cefbcf41b26e55d133aebf2ee741b947a748d95568",
-    "drivetek-connect-client-amd64-1.6.pkg.tar.zst": "78e21b58988aacedc4cb52bc1150d5b185edf3f824332f66dad9a91f182dc5b7",
-    "drivetek-connect-client-arm64-1.6.pkg.tar.zst": "bb60887f32ee3ef8e37887573163cca4ac23fcad1f8c83fc94a88f6df4c11fca",
-    "drivetek-connect-client-amd64-1.6.tar.gz": "43a7484d695d2272e5422eaa911abc45a9da3be32fff0363460c4a8f2dea8126",
-    "drivetek-connect-client-arm64-1.6.tar.gz": "ec6f416d2ccce40feb00a28a811f8f04acb7f0ce43eeb40639ad834e2b67b948"
+    "drivetek-connect-client-amd64-1.7.deb": "89e85d5ae67ef6a4a1c2813775fe277393f6bdd3ec10afda43a1a4b256427cae",
+    "drivetek-connect-client-arm64-1.7.deb": "89d0ef6a5b548173c67517f501f08d2bfb1a6e6b5a799245640ed142af9ef263",
+    "drivetek-connect-client-amd64-1.7.rpm": "99f58a9e1442766529eb2015bfe85ec7b0720f3ed547d0e982310dd5162cf13c",
+    "drivetek-connect-client-arm64-1.7.rpm": "fea16e95312a451e49f61fba1a516bf870f085be5b35ff4ce29bfc12ff3e2665",
+    "drivetek-connect-client-amd64-1.7.pkg.tar.zst": "4329b0d65a585090ef77c810e20f63f6f8c2034891bb9cb825245232c8b8fd1d",
+    "drivetek-connect-client-arm64-1.7.pkg.tar.zst": "e93248defb65cfdbb69f440c69747e14557c1ed7a21ef4b29380e4ae6cd06b5d",
+    "drivetek-connect-client-amd64-1.7.tar.gz": "f05f9d52fa42da4ef371bca497cfd36b8dd6a16f2f9034d897e3b2b9deb4634f",
+    "drivetek-connect-client-arm64-1.7.tar.gz": "2db5cdf079d3f36787d7d9e59d99ae3db809d861d9ad39b8d2e295060d3d004e"
   }
 }
