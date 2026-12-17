@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # Get Drivetek Connect - Linux desktop client installation script
-# Usage: curl -fsSL https://t1nk333r.github.io/drivetek-connect-desktop/get-linux.sh | sh
+# Usage: curl -fsSL https://drivetek-sa.github.io/drivetek-connect-desktop/get-linux.sh | sh
 #
 # Detects the distribution and CPU architecture, downloads the matching
 # package (deb, rpm or Arch) from the latest Linux release on GitHub and
@@ -23,9 +23,9 @@ NC='\033[0m' # No Color
 # GitHub repository info. Drivetek Connect releases Windows and Linux together
 # from one tag (dtc-1.5). The release workflow publishes version.json,
 # with the latest version and each package's sha256, next to the update manifest.
-REPO="t1nk333r/drivetek-connect-desktop"
+REPO="drivetek-sa/drivetek-connect-desktop"
 TAG_PREFIX="dtc-"
-RELEASE_API_URL="https://t1nk333r.github.io/drivetek-connect-desktop/linux-client/version.json"
+RELEASE_API_URL="https://drivetek-sa.github.io/drivetek-connect-desktop/linux-client/version.json"
 
 # Output helpers
 print_status() {

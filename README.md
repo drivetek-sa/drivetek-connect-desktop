@@ -11,12 +11,12 @@ fork changes, how it is named, released and updated: [DRIVETEK.md](DRIVETEK.md).
 
 ## Download & Install
 
-- [Releases](https://github.com/t1nk333r/drivetek-connect-desktop/releases):
+- [Releases](https://github.com/drivetek-sa/drivetek-connect-desktop/releases):
   `drivetek-connect-amd64-<version>.msi` for Windows;
   `drivetek-connect-client-<arch>-<version>` `.deb`, `.rpm`, `.pkg.tar.zst`
   and `.tar.gz` for Linux.
 - Linux, any distribution:
-  `curl -fsSL https://t1nk333r.github.io/drivetek-connect-desktop/get-linux.sh | sh`
+  `curl -fsSL https://drivetek-sa.github.io/drivetek-connect-desktop/get-linux.sh | sh`
 
 Installed copies update themselves from signed manifests.
 

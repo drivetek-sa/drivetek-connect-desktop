@@ -26,7 +26,7 @@ the app and repeats the action once.
 On a machine running haseen/Omarchy:
 
 ```sh
-omarchy plugin add https://github.com/t1nk333r/drivetek-connect-desktop --path omarchy-plugin --enable
+omarchy plugin add https://github.com/drivetek-sa/drivetek-connect-desktop --path omarchy-plugin --enable
 ```
 
 or copy this directory to `~/.config/omarchy/plugins/t1nk33r.drivetek-connect`

@@ -36,7 +36,7 @@ list plain X.Y files.
 
 Download location: absolute URL, or a path relative to the update server.
 Manifests point at the GitHub release assets,
-`https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-<ver>/<file>`
+`https://github.com/drivetek-sa/drivetek-connect-desktop/releases/download/dtc-<ver>/<file>`
 (`scripts/generate-manifest.sh`, `scripts/generate-linux-manifest.sh`,
 override with `DOWNLOAD_LOCATION_TEMPLATE`).
 
@@ -71,7 +71,7 @@ folders didn't change.
 ## Update server
 
 GitHub Pages of this repository, from the `gh-pages` branch:
-`https://t1nk333r.github.io/drivetek-connect-desktop/` (`updater/constants*.go`)
+`https://drivetek-sa.github.io/drivetek-connect-desktop/` (`updater/constants*.go`)
 with `windows-client/latest.sig`, `linux-client/latest.sig`,
 `linux-client/version.json` and `get-linux.sh`. The release workflow
 (`.github/workflows/drivetek-release.yml`) publishes them; see `DRIVETEK.md`.

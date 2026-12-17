@@ -12,8 +12,8 @@ import (
 
 // The links the app opens; the frontend's are in ui/frontend/src/lib.ts.
 const (
-	urlDocs     = "https://github.com/t1nk333r/drivetek-connect-desktop/blob/drivetek/DRIVETEK.md"
-	urlSource   = "https://github.com/t1nk333r/drivetek-connect-desktop"
+	urlDocs     = "https://github.com/drivetek-sa/drivetek-connect-desktop/blob/drivetek/DRIVETEK.md"
+	urlSource   = "https://github.com/drivetek-sa/drivetek-connect-desktop"
 	urlUpstream = "https://github.com/fosrl/windows-linux"
 )
 

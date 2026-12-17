@@ -19,7 +19,7 @@
 # Optional environment variables:
 #   DOWNLOAD_LOCATION_TEMPLATE: as in generate-manifest.sh, with %s for the
 #     version and %s for the file name, or just %s for the file name.
-#     Default: https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-%s/%s
+#     Default: https://github.com/drivetek-sa/drivetek-connect-desktop/releases/download/dtc-%s/%s
 
 set -euo pipefail
 
@@ -27,7 +27,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${SCRIPT_DIR}/../build"
 OUT_DIR="${BUILD_DIR}/linux"
 MANIFEST_FILE="${OUT_DIR}/filelist.txt"
-TEMPLATE="${DOWNLOAD_LOCATION_TEMPLATE:-https://github.com/t1nk333r/drivetek-connect-desktop/releases/download/dtc-%s/%s}"
+TEMPLATE="${DOWNLOAD_LOCATION_TEMPLATE:-https://github.com/drivetek-sa/drivetek-connect-desktop/releases/download/dtc-%s/%s}"
 NAME_PREFIX="drivetek-connect-client"
 LEGACY_PREFIX="drivetek-connect"
 

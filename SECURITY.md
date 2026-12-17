@@ -4,7 +4,7 @@ If you discover a security vulnerability, please report it privately using GitHu
 
 ## How to report
 
-1. Go to the [Security Advisories page](https://github.com/t1nk333r/drivetek-connect-desktop/security/advisories/new) for this repository, or open the "Security" tab and select "Report a vulnerability".
+1. Go to the [Security Advisories page](https://github.com/drivetek-sa/drivetek-connect-desktop/security/advisories/new) for this repository, or open the "Security" tab and select "Report a vulnerability".
 2. Describe the vulnerability and include:
 
 - Description and location of the vulnerability.

@@ -113,7 +113,7 @@ func ManualUpdate() (instructions, command string) {
 			"yay -Syu drivetek-connect-client-bin"
 	default:
 		return "This copy of Drivetek Connect wasn't installed from a package. Download the new version from:",
-			"https://github.com/t1nk333r/drivetek-connect-desktop/releases/latest"
+			"https://github.com/drivetek-sa/drivetek-connect-desktop/releases/latest"
 	}
 }
 

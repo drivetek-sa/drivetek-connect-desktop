@@ -8,7 +8,7 @@ var releasePublicKeyBase64 = "RWRhBJ/PlCahGpDn/2Q1CDBrfhaGqq+CyO+cYzsz5YWQ2viJHv
 const (
 	// updateServerHost is GitHub Pages for the drivetek-connect-desktop fork; its
 	// release workflow publishes the signed manifests there.
-	updateServerHost = "t1nk333r.github.io"
+	updateServerHost = "drivetek-sa.github.io"
 	// updateServerPort is the port number for the update server
 	updateServerPort = 443
 	// updateServerUseHttps indicates whether to use HTTPS

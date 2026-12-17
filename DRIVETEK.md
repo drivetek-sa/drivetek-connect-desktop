@@ -71,7 +71,7 @@ for every name the forks share.
   Connect CLI's command, on Linux and Windows. 1.1 to 1.4 had the app's own
   `drivetek-connect ssh` on Linux; it went in 1.5, when the CLI fork took the
   `drivetek-connect` name. "Install Drivetek Connect CLI…" installs that CLI
-  from the latest `t1nk333r/drivetek-connect-cli` release, checked against
+  from the latest `drivetek-sa/drivetek-connect-cli` release, checked against
   its `SHA256SUMS`, and the Linux packages recommend its package
   (`drivetek-connect`).
 - The built-in server is Drivetek's, `https://p.aloqaili.xyz`
@@ -257,12 +257,12 @@ It vets and tests, builds the Linux packages (amd64 and arm64, in an Ubuntu
 makes the update manifests (BLAKE2b-256 of each package and its release
 download URL; the Linux one also under the pre-1.5 package name), signs them, publishes the GitHub
 release, and commits the manifests to the `gh-pages` branch. GitHub Pages
-serves that branch at <https://t1nk333r.github.io/drivetek-connect-desktop/>:
+serves that branch at <https://drivetek-sa.github.io/drivetek-connect-desktop/>:
 
 - `windows-client/latest.sig`, `linux-client/latest.sig`: what the apps check
   (`updater/constants*.go`), daily by default or from "Check for Updates…";
 - `linux-client/version.json`, `get-linux.sh`: for
-  `curl -fsSL https://t1nk333r.github.io/drivetek-connect-desktop/get-linux.sh | sh`.
+  `curl -fsSL https://drivetek-sa.github.io/drivetek-connect-desktop/get-linux.sh | sh`.
 
 The channel never moves backwards. A manual run (Actions → Drivetek release →
 Run workflow) with "publish to the update channel" off makes a prerelease for

@@ -21,7 +21,7 @@ name: Drivetek release
 #      Drivetek signify key;
 #   4. publishes a GitHub release with the packages and manifests;
 #   5. publishes the manifests to the gh-pages branch, which GitHub Pages serves
-#      at https://t1nk333r.github.io/drivetek-connect-desktop/. The apps read
+#      at https://drivetek-sa.github.io/drivetek-connect-desktop/. The apps read
 #      windows-client/latest.sig and linux-client/latest.sig from there
 #      (updater/constants*.go), so this step is what makes them update.
 #
@@ -406,7 +406,7 @@ jobs:
 
             - Windows 10+: `drivetek-connect-amd64-${{ env.VERSION }}.msi`
             - Debian/Ubuntu: `drivetek-connect-client-*.deb`; Fedora/openSUSE: `.rpm`; Arch: `drivetek-connect-client-*.pkg.tar.zst`; others: `.tar.gz` with `install.sh`. (`drivetek-connect-<arch>-*.pkg.tar.zst` only moves Arch copies from before 1.5 to the new package name.)
-            - Or: `curl -fsSL https://t1nk333r.github.io/drivetek-connect-desktop/get-linux.sh | sh`
+            - Or: `curl -fsSL https://drivetek-sa.github.io/drivetek-connect-desktop/get-linux.sh | sh`
 
             Installed copies update themselves from the signed manifests. Source: AGPL-3.0, this repository.
           files: |

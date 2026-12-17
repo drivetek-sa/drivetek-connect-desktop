@@ -19,8 +19,8 @@ import (
 // drivetek-connect) from GitHub, checked against the release's SHA256SUMS,
 // as the CLI's own install script does.
 const (
-	cliReleaseAPIURL      = "https://api.github.com/repos/t1nk333r/drivetek-connect-cli/releases/latest"
-	cliReleaseDownloadURL = "https://github.com/t1nk333r/drivetek-connect-cli/releases/download"
+	cliReleaseAPIURL      = "https://api.github.com/repos/drivetek-sa/drivetek-connect-cli/releases/latest"
+	cliReleaseDownloadURL = "https://github.com/drivetek-sa/drivetek-connect-cli/releases/download"
 	cliChecksumsAssetName = "SHA256SUMS"
 	cliInstallerUserAgent = "drivetek-connect-cli-installer"
 	maxChecksumsSize      = 64 * 1024

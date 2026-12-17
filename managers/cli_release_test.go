@@ -20,7 +20,7 @@ func TestParseSHA256Sums(t *testing.T) {
 	r := &cliRelease{Version: "v1.4", AssetDigests: got}
 	url, digest, err := r.asset("drivetek-connect_linux_amd64")
 	if err != nil || digest != sum ||
-		url != "https://github.com/t1nk333r/drivetek-connect-cli/releases/download/v1.4/drivetek-connect_linux_amd64" {
+		url != "https://github.com/drivetek-sa/drivetek-connect-cli/releases/download/v1.4/drivetek-connect_linux_amd64" {
 		t.Fatalf("asset = %q, %q, %v", url, digest, err)
 	}
 	if _, _, err := r.asset("drivetek-connect_linux_riscv64"); err == nil {
