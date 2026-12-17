@@ -16,9 +16,9 @@ export function report(p: Promise<unknown>) {
 // The links the app opens. AppService.OpenURL (ui/services.go) opens only
 // these.
 export const urls = {
-  docs: "https://github.com/t1nk333r/drivetek-connect-desktop/blob/drivetek/DRIVETEK.md",
+  docs: "https://github.com/drivetek-sa/drivetek-connect-desktop/blob/drivetek/DRIVETEK.md",
   // This app's source (AGPL-3.0), and the upstream project it is based on.
-  source: "https://github.com/t1nk333r/drivetek-connect-desktop",
+  source: "https://github.com/drivetek-sa/drivetek-connect-desktop",
   upstream: "https://github.com/fosrl/windows-linux"
 };
 

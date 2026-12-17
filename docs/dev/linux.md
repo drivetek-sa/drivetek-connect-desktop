@@ -168,7 +168,7 @@ admins install immediately; others are asked via polkit (`pkcheck
 and `install-linux` do). pkcheck exit codes: 1 not authorized, 2 no
 authentication agent in the session, 3 cancelled, 127 + "is not registered" =
 policy missing. The install takes the latest GitHub release of the Drivetek
-Connect CLI (`t1nk333r/drivetek-connect-cli`, from the GitHub API), its
+Connect CLI (`drivetek-sa/drivetek-connect-cli`, from the GitHub API), its
 `SHA256SUMS` and `drivetek-connect_linux_<arch>` (`managers/cli_release.go`,
 shared with Windows), checks the sha256 and that it's an ELF, and renames it
 into `/usr/local/bin/drivetek-connect` (where the CLI's install script puts it). Test with network: `DRIVETEK_CONNECT_TEST_CLI_DOWNLOAD=1 go test ./managers -run CLI`.
@@ -206,7 +206,7 @@ the root daemon, cached, refreshed every 3h.
 
 ## CLI companion mode
 
-The Drivetek Connect CLI (`t1nk333r/drivetek-connect-cli`, binary
+The Drivetek Connect CLI (`drivetek-sa/drivetek-connect-cli`, binary
 `drivetek-connect`) can sign in using the desktop app's session, and owns
 `drivetek-connect ssh`, which "Copy SSH Command" copies on Linux and Windows
 (`ui/resources.go`). What the CLI uses on Linux (NAMING.md in the umbrella

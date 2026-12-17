@@ -181,7 +181,7 @@ under `$PREFIX` (default `/usr/local`) and the unit in `/etc/systemd/system/`.
 It doesn't enable the service: `sudo systemctl enable --now drivetek-connect-client`.
 No `package-format` file → updates are notify-only. `uninstall-linux` reverses it.
 
-## get-linux.sh (`curl -fsSL https://t1nk333r.github.io/drivetek-connect-desktop/get-linux.sh | sh`)
+## get-linux.sh (`curl -fsSL https://drivetek-sa.github.io/drivetek-connect-desktop/get-linux.sh | sh`)
 
 - Detects arch (`amd64`/`arm64`) and format (deb/rpm/arch from os-release and
   package managers), `--format deb|rpm|arch|tar`, `--version X.Y.Z`.
