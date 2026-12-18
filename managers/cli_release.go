@@ -15,7 +15,7 @@ import (
 )
 
 // The CLI install on each platform takes the latest release of the
-// Drivetek Connect CLI (github.com/t1nk333r/drivetek-connect-cli, binary
+// Drivetek Connect CLI (github.com/drivetek-sa/drivetek-connect-cli, binary
 // drivetek-connect) from GitHub, checked against the release's SHA256SUMS,
 // as the CLI's own install script does.
 const (
