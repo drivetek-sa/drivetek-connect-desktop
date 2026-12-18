@@ -271,6 +271,16 @@ testing without updating anyone.
 Windows installs the MSI in the app; deb, rpm and Arch installs update in the
 app for administrators; tar.gz installs show the release link.
 
+### The move to drivetek-sa (1.8)
+
+On 18 Dec 2026 this repository and the CLI fork moved from `t1nk333r` to the
+`drivetek-sa` organisation. GitHub redirects the repository and release
+downloads, but not GitHub Pages: `t1nk333r.github.io/drivetek-connect-desktop/`
+now returns 404. 1.7 and earlier read the update channel there, so they find
+no updates and each one must install 1.8 by hand once (the release assets, or
+`get-linux.sh`). From 1.8 the apps read
+`drivetek-sa.github.io/drivetek-connect-desktop/`.
+
 ### Keys and secrets
 
 - **Update signing key:** signify (Ed25519), made 9 Dec 2026.
