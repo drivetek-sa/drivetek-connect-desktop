@@ -64,8 +64,10 @@ leave changes staged or uncommitted unless asked.
 - **GitHub issue comments**: short, no tropes from `/home/owen/tropes.md`.
 - **olm fixes go in a patched copy, `third_party/olm`**, not an olm fork
   (Drivetek owner, 2026-12-13): no extra repository, at the cost of
-  refreshing the copy by hand on each olm bump. First fix: `lastSeen` for
-  sites on a local endpoint (see `third_party/olm/DRIVETEK-PATCH.md`).
+  refreshing the copy by hand on each olm bump. Fixes: `lastSeen` for
+  sites on a local endpoint; and (20 Dec 2026) systemd-resolved routing
+  domains from `dnsMatchDomains` instead of the `~.` default route (see
+  `third_party/olm/DRIVETEK-PATCH.md`).
 
 ## Open issues and threads
 

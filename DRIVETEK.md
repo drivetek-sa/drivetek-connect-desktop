@@ -58,11 +58,17 @@ for every name the forks share.
   those off on its own popup through Hyprland's IPC as it opens (`no_blur`,
   `no_shadow`, `no_dim`, `border_size 0`, `rounding 0`, `no_anim`), so no
   window rule is needed in the user's config (`undecorateTrayOnHyprland`).
-- The tunnel library olm is a patched copy, `third_party/olm` (v1.11.2 plus one
-  fix, see its `DRIVETEK-PATCH.md`), used through a `replace` in `go.mod`.
+- The tunnel library olm is a patched copy, `third_party/olm` (v1.11.2 plus two
+  fixes, see its `DRIVETEK-PATCH.md`), used through a `replace` in `go.mod`.
   Upstream never refreshes a site's `lastSeen` and RTT while the client reaches
   it on a local (LAN) endpoint, so the status showed it frozen at the moment it
-  went local.
+  went local. And on Linux with systemd-resolved, upstream makes the tunnel
+  link the default DNS route with the root zone `~.`, so every name was asked
+  of both the tunnel and the LAN's resolver (`*.internal` leaked to the ISP,
+  and a cached NXDOMAIN broke `*.internal` resolution, luna 18 Dec 2026). With
+  `dnsMatchDomains` set to suffix patterns (`*.internal`, `*.edge.aloqaili.xyz`),
+  the link gets those suffixes as routing domains (`~internal`) and is not a
+  default route; other names stay on the system's DNS.
 - On Linux a package upgrade outside the app (`pacman -U`, apt, dnf) or a
   service restart reconnects. Upstream's daemon forgets Always-On when it
   stops, so the tunnel stayed down until someone opened the app. The daemon now

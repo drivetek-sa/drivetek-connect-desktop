@@ -33,6 +33,14 @@ func (o *Olm) applyDNSConfigUpdate(cfg DNSConfigUpdate) {
 		o.tunnelConfig.MatchDomains = cfg.MatchDomains
 		if o.dnsProxy != nil {
 			o.dnsProxy.SetMatchDomains(cfg.MatchDomains)
+			// Drivetek patch: the system resolver's routing domains follow the
+			// match domains, so re-apply a running override.
+			if o.tunnelConfig.OverrideDNS && !o.tunnelConfig.NativeDNSManaged {
+				dnsOverride.SetMatchDomains(cfg.MatchDomains)
+				if err := dnsOverride.SetupDNSOverride(o.tunnelConfig.InterfaceName, o.dnsProxy.GetProxyIP()); err != nil {
+					logger.Error("Failed to re-apply DNS override for new match domains: %v", err)
+				}
+			}
 		}
 	}
 
@@ -68,6 +76,7 @@ func (o *Olm) applyDNSOverride(enable bool) error {
 
 	if enable {
 		if !o.tunnelConfig.NativeDNSManaged {
+			dnsOverride.SetMatchDomains(o.tunnelConfig.MatchDomains) // Drivetek patch
 			if err := dnsOverride.SetupDNSOverride(o.tunnelConfig.InterfaceName, o.dnsProxy.GetProxyIP()); err != nil {
 				return fmt.Errorf("failed to setup DNS override: %w", err)
 			}

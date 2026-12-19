@@ -31,9 +31,17 @@ func SetupDNSOverride(interfaceName string, proxyIp netip.Addr) error {
 	// Create configurator based on detected manager
 	switch managerType {
 	case platform.SystemdResolvedManager:
-		configurator, err = platform.NewSystemdResolvedDNSConfigurator(interfaceName)
+		var resolved *platform.SystemdResolvedDNSConfigurator
+		resolved, err = platform.NewSystemdResolvedDNSConfigurator(interfaceName)
 		if err == nil {
 			logger.Info("Using systemd-resolved DNS configurator")
+			// Drivetek patch: route only the match domains to the tunnel when
+			// they can be expressed as DNS suffixes.
+			if domains, ok := platform.RoutingDomainsFromMatch(currentMatchDomains()); ok {
+				resolved.SetRoutingDomains(domains)
+				logger.Info("Routing only these DNS domains to the tunnel: %v", domains)
+			}
+			configurator = resolved
 			return setDNS(proxyIp, configurator)
 		}
 		logger.Warn("Failed to create systemd-resolved configurator: %v, falling back", err)

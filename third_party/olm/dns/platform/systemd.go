@@ -48,6 +48,19 @@ type SystemdResolvedDNSConfigurator struct {
 	ifaceName      string
 	dbusLinkObject dbus.ObjectPath
 	originalState  *DNSState
+	// routingDomains, when set, are the only DNS suffixes routed to the
+	// tunnel; otherwise the root zone takes every query (Drivetek patch).
+	routingDomains []string
+}
+
+// SetRoutingDomains routes only these DNS suffixes (e.g. "internal") to the
+// tunnel's resolver, as routing domains, and leaves the link off the default
+// DNS route. Every other name stays on the system's own DNS, and the tunnel's
+// names never reach it. Empty restores upstream's behavior: the root zone, so
+// the tunnel takes every query. Call before SetDNS. Drivetek patch (see
+// DRIVETEK-PATCH.md).
+func (s *SystemdResolvedDNSConfigurator) SetRoutingDomains(domains []string) {
+	s.routingDomains = domains
 }
 
 // NewSystemdResolvedDNSConfigurator creates a new systemd-resolved DNS configurator
@@ -198,19 +211,25 @@ func (s *SystemdResolvedDNSConfigurator) applyDNSServers(servers []netip.Addr) e
 		return fmt.Errorf("set DNS servers: %w", err)
 	}
 
-	// Set this interface as the default route for DNS
-	// This ensures all DNS queries prefer this interface
-	if err := s.callLinkMethod(systemdDbusSetDefaultRouteMethod, true); err != nil {
+	// Drivetek patch: with routing domains, only those suffixes go to the
+	// tunnel and the link is not a default DNS route. Otherwise, as upstream,
+	// the link is the default route and the root zone "." captures every query.
+	defaultRoute := len(s.routingDomains) == 0
+	if err := s.callLinkMethod(systemdDbusSetDefaultRouteMethod, defaultRoute); err != nil {
 		return fmt.Errorf("set default route: %w", err)
 	}
 
-	// Set the root zone "." as a match-only domain
-	// This captures ALL DNS queries and routes them through this interface
 	domainsInput := []systemdDbusDomainsInput{
 		{
 			Domain:    RootZone,
 			MatchOnly: true,
 		},
+	}
+	if !defaultRoute {
+		domainsInput = domainsInput[:0]
+		for _, d := range s.routingDomains {
+			domainsInput = append(domainsInput, systemdDbusDomainsInput{Domain: d, MatchOnly: true})
+		}
 	}
 	if err := s.callLinkMethod(systemdDbusSetDomainsMethod, domainsInput); err != nil {
 		return fmt.Errorf("set domains: %w", err)
