@@ -12,9 +12,9 @@ import (
 
 // The links the app opens; the frontend's are in ui/frontend/src/lib.ts.
 const (
-	urlDocs     = "https://github.com/drivetek-sa/drivetek-connect-desktop/blob/drivetek/DRIVETEK.md"
-	urlSource   = "https://github.com/drivetek-sa/drivetek-connect-desktop"
-	urlUpstream = "https://github.com/fosrl/windows-linux"
+	urlDocs    = "https://github.com/drivetek-sa/drivetek-connect-desktop/blob/drivetek/DRIVETEK.md"
+	urlSource  = "https://github.com/drivetek-sa/drivetek-connect-desktop"
+	urlLicense = "https://github.com/drivetek-sa/drivetek-connect-desktop/blob/drivetek/LICENSE"
 )
 
 func openURL(url string) {

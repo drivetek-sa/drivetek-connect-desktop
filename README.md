@@ -2,12 +2,11 @@
 
 The Drivetek Connect desktop client: a tray app with a settings window that
 connects this computer to your Drivetek networks, on Drivetek's server
-(`p.aloqaili.xyz`) or your own self-hosted one. A background service manages
+(`connect.aloqaili.xyz`) or your own self-hosted one. A background service manages
 the tunnel and installs updates.
 
-Based on Pangolin by Fossorial, Inc., AGPL-3.0
-([fosrl/windows-linux](https://github.com/fosrl/windows-linux)). What this
-fork changes, how it is named, released and updated: [DRIVETEK.md](DRIVETEK.md).
+Licensed under the AGPL-3.0 ([LICENSE](LICENSE)). How it is named, released
+and updated: [DRIVETEK.md](DRIVETEK.md).
 
 ## Download & Install
 

@@ -170,7 +170,7 @@ const logs: LogsSnapshot = {
 const accounts: AccountsView = {
   busyUserId: "", tunnelStarting: false,
   accounts: params.get("accounts") === "none" ? [] : [
-    { userId: "1", displayName: "milo@example.com", host: "p.aloqaili.xyz", hostname: "https://p.aloqaili.xyz", subtitle: "p.aloqaili.xyz · Drivetek", active: true, locked: false },
+    { userId: "1", displayName: "milo@example.com", host: "connect.aloqaili.xyz", hostname: "https://connect.aloqaili.xyz", subtitle: "connect.aloqaili.xyz · Drivetek", active: true, locked: false },
     { userId: "2", displayName: "ops@example.com", host: "connect.example.com", hostname: "https://connect.example.com", subtitle: "connect.example.com", active: false, locked: false },
     { userId: "3", displayName: "lab@home.arpa", host: "connect.home.arpa", hostname: "https://connect.home.arpa", subtitle: "connect.home.arpa · Login required", active: false, locked: true },
   ],
@@ -178,7 +178,7 @@ const accounts: AccountsView = {
 
 // Login sheet: `?step=` previews a step; otherwise Continue walks through them.
 const loginView = (step: string, extra: Partial<LoginView> = {}): LoginView => ({
-  session: 1, step, host: "p.aloqaili.xyz", code: "ABCD-EFGH", email: "milo@example.com", error: "",
+  session: 1, step, host: "connect.aloqaili.xyz", code: "ABCD-EFGH", email: "milo@example.com", error: "",
   renewing: false, fixedHost: false, selfHosted: false, serverUrl: "", ...extra,
 });
 function mockLoginStart(hostname: string) {
@@ -221,7 +221,7 @@ function mockListResources(query: string, page: number): Promise<ResourcesPage> 
   const matches = mockResources.filter((r) => !q || r.name.includes(q) || r.address.includes(q));
   const items = matches.slice((page - 1) * 25, page * 25);
   const result: ResourcesPage = params.get("resources") === "error"
-    ? { scope: "mock", items: [], nextPage: page, hasMore: false, error: "Cannot connect to server at https://p.aloqaili.xyz." }
+    ? { scope: "mock", items: [], nextPage: page, hasMore: false, error: "Cannot connect to server at https://connect.aloqaili.xyz." }
     : { scope: "mock", items, nextPage: page + 1, hasMore: page * 25 < matches.length, error: "" };
   return new Promise((resolve) => setTimeout(() => resolve(result), 350));
 }

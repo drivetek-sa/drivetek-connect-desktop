@@ -143,9 +143,11 @@ func TestIsDefaultServer(t *testing.T) {
 		hostname string
 		want     bool
 	}{
+		{"https://connect.aloqaili.xyz", true},
+		{"https://connect.aloqaili.xyz/", true},
+		{" HTTPS://CONNECT.ALOQAILI.XYZ ", true},
 		{"https://p.aloqaili.xyz", true},
 		{"https://p.aloqaili.xyz/", true},
-		{" HTTPS://P.ALOQAILI.XYZ ", true},
 		{"https://pangolin.aloqaili.xyz", true},
 		{"https://app.example.net", false},
 		{"https://connect.example.com", false},

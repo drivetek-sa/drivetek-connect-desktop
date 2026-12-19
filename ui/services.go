@@ -134,7 +134,7 @@ func (AppService) PixelRatio(ctx context.Context, ratio float64) {
 func (AppService) OpenURL(url string) {
 	// Only the fixed links in ui/frontend/src/lib.ts are opened from the frontend.
 	switch url {
-	case urlDocs, urlSource, urlUpstream:
+	case urlDocs, urlSource, urlLicense:
 		openURL(url)
 	}
 }

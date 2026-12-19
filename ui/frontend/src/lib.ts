@@ -17,9 +17,9 @@ export function report(p: Promise<unknown>) {
 // these.
 export const urls = {
   docs: "https://github.com/drivetek-sa/drivetek-connect-desktop/blob/drivetek/DRIVETEK.md",
-  // This app's source (AGPL-3.0), and the upstream project it is based on.
+  // This app's source and its license (AGPL-3.0): the legal notices the license asks the UI to show.
   source: "https://github.com/drivetek-sa/drivetek-connect-desktop",
-  upstream: "https://github.com/fosrl/windows-linux"
+  license: "https://github.com/drivetek-sa/drivetek-connect-desktop/blob/drivetek/LICENSE"
 };
 
 /** True in the Linux build (WebKitGTK), false on Windows (WebView2). */

@@ -17,7 +17,7 @@ const (
 	// ProgramData and AppData directories.
 	AppName                             = "Drivetek Connect"
 	AppID                               = "DrivetekConnect"
-	DefaultHostname                     = "https://p.aloqaili.xyz" // Drivetek's server
+	DefaultHostname                     = "https://connect.aloqaili.xyz" // Drivetek's server
 	ConfigFileName                      = "drivetek-connect.json"
 	LogLevel                            = "info"
 	DefaultDNSOverride                  = true
@@ -1021,13 +1021,25 @@ func GetFriendlyDeviceName() string {
 	return version.OSDisplayName + " Desktop"
 }
 
-// formerDefaultHostname is the Drivetek server's earlier name. Its API still
-// answers, so accounts saved under it keep working.
-const formerDefaultHostname = "https://pangolin.aloqaili.xyz"
+// formerDefaultHostnames are the Drivetek server's earlier names, so accounts
+// saved under them still count as Drivetek. The server stopped answering on
+// them on 19 Dec 2026.
+var formerDefaultHostnames = []string{
+	"https://p.aloqaili.xyz",
+	"https://pangolin.aloqaili.xyz",
+}
 
 // IsDefaultServer reports whether hostname is Drivetek's built-in server,
-// under its current or its earlier name.
+// under its current or an earlier name.
 func IsDefaultServer(hostname string) bool {
 	h := strings.TrimRight(strings.TrimSpace(hostname), "/")
-	return strings.EqualFold(h, DefaultHostname) || strings.EqualFold(h, formerDefaultHostname)
+	if strings.EqualFold(h, DefaultHostname) {
+		return true
+	}
+	for _, former := range formerDefaultHostnames {
+		if strings.EqualFold(h, former) {
+			return true
+		}
+	}
+	return false
 }

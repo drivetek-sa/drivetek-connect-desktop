@@ -24,7 +24,7 @@ export function AboutTab({ onShowLogs }: { onShowLogs: () => void }) {
 
       <Section header="Legal">
         <LinkRow href={urls.source}>Source Code (AGPL-3.0)</LinkRow>
-        <LinkRow href={urls.upstream}>Based on Pangolin by Fossorial, Inc., AGPL-3.0</LinkRow>
+        <LinkRow href={urls.license}>© Fossorial, Inc. and Drivetek · AGPL-3.0, no warranty</LinkRow>
       </Section>
 
       <Section header="Troubleshooting">

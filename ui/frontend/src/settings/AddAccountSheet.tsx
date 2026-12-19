@@ -8,7 +8,7 @@ import { report, useEvent } from "../lib";
 // server choice.
 
 // Drivetek's server (config.DefaultHostname).
-const drivetekHostname = "https://p.aloqaili.xyz";
+const drivetekHostname = "https://connect.aloqaili.xyz";
 // Steps cross-fade with a blur and the sheet eases to its new height, like the
 // macOS sheet's `.smooth(duration: 0.3)`.
 const stepMs = 300;
@@ -97,7 +97,7 @@ export function AddAccountSheet({ renewHostname, onClose }: { renewHostname: str
               checked={server === "drivetek"}
               onSelect={() => setServer("drivetek")}
               title="Drivetek"
-              detail="p.aloqaili.xyz"
+              detail="connect.aloqaili.xyz"
             />
             <Radio
               checked={server === "selfHosted"}

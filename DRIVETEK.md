@@ -2,7 +2,7 @@
 
 A fork of the upstream desktop client for Windows and Linux,
 [fosrl/windows-linux](https://github.com/fosrl/windows-linux) (AGPL-3.0,
-© Fossorial, Inc.), for Drivetek's self-hosted server at `p.aloqaili.xyz`. The
+© Fossorial, Inc.), for Drivetek's self-hosted server at `connect.aloqaili.xyz`. The
 `drivetek` branch carries the changes on top of upstream; `main` follows
 upstream. The Android, Apple and CLI builds are the sibling forks
 `drivetek-connect-android`, `drivetek-connect-apple` and
@@ -16,8 +16,9 @@ for every name the forks share.
   (teal when connected, gray otherwise) and the app icon (white D with the teal
   fold on navy). The "DRIVETEK." wordmark replaces upstream's. Teal `#00B8A9`
   is the accent, with navy `#0A1F44` text on it and a deeper teal for links on
-  light backgrounds. About links to this source and has the attribution
-  line `NAMING.md` requires, linking to upstream.
+  light backgrounds. About links to this source and shows the AGPL
+  notices (copyright, license, no warranty) linking to `LICENSE`; no "Based on
+  Pangolin" line (owner, 18 Dec 2026).
 - No upstream name is left (owner's decision, 13 Dec 2026), apart from what
   `NAMING.md` allows: the license and copyright, that About line, what the
   stock server defines (API paths, JSON fields, cookies), and the upstream
@@ -74,11 +75,12 @@ for every name the forks share.
   from the latest `drivetek-sa/drivetek-connect-cli` release, checked against
   its `SHA256SUMS`, and the Linux packages recommend its package
   (`drivetek-connect`).
-- The built-in server is Drivetek's, `https://p.aloqaili.xyz`
+- The built-in server is Drivetek's, `https://connect.aloqaili.xyz`
   (`config.DefaultHostname`). Add Account offers "Drivetek" (the default) or
-  "Self-hosted" with a URL. Accounts saved under the server's earlier name,
-  `pangolin.aloqaili.xyz`, count as Drivetek (`config.IsDefaultServer`): its
-  API still answers on that name.
+  "Self-hosted" with a URL. Accounts saved under the server's earlier names,
+  `p.aloqaili.xyz` and `pangolin.aloqaili.xyz`, count as Drivetek
+  (`config.IsDefaultServer`). The server stopped answering on those names on
+  19 Dec 2026; sign in again on `connect.aloqaili.xyz`.
 - Signing in stops as soon as the server says the code is gone. When the code
   disappears after the app saw it waiting, the app says another device used it,
   and that changing the password signs out every other
