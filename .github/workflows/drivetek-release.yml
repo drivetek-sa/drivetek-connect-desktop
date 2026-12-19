@@ -4,10 +4,13 @@ name: Drivetek release
 # moves the auto-update channel to it.
 #
 # Push a tag named dtc-X.Y: the Drivetek Connect version all the Drivetek apps
-# share and release together (dtc-1.0, dtc-1.1...). The upstream client
+# share and release together (dtc-1.0, dtc-1.1...). A three-part tag
+# dtc-X.Y.Z is a desktop-only patch within the X.Y line (dtc-1.8.1); the
+# other Drivetek Connect apps stay at X.Y. The upstream client
 # release the branch is rebased on is in UPSTREAM_VERSION and shows
 # beside it ("1.0 - 0.19.2"). The updater compares dot-separated integers, so
-# 1.1 updates 1.0 (and 1.0 updated the old 0.19.2.N versions).
+# 1.1 updates 1.0 and 1.8.1 updates 1.8 (and 1.0 updated the old 0.19.2.N
+# versions).
 #
 # The workflow:
 #   1. vets and tests the code;
@@ -42,10 +45,11 @@ on:
   push:
     tags:
       - "dtc-[0-9]+.[0-9]+"
+      - "dtc-[0-9]+.[0-9]+.[0-9]+"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build (dtc-X.Y, e.g. dtc-1.0)"
+        description: "Existing tag to build (dtc-X.Y, or a desktop-only patch dtc-X.Y.Z, e.g. dtc-1.8.1)"
         required: true
         type: string
       publish_channel:
@@ -72,22 +76,29 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+      line: ${{ steps.version.outputs.line }}
+      patch: ${{ steps.version.outputs.patch }}
     steps:
       - name: Check the tag is a Drivetek release version
         id: version
         run: |
           set -eu
-          if ! printf '%s' "$TAG" | grep -Eq '^dtc-[0-9]+\.[0-9]+$'; then
-            echo "Invalid tag: $TAG (expected dtc-X.Y, the Drivetek version all the apps share)" >&2; exit 1
+          if ! printf '%s' "$TAG" | grep -Eq '^dtc-[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+            echo "Invalid tag: $TAG (expected dtc-X.Y, the Drivetek version all the apps share, or dtc-X.Y.Z for a desktop-only patch)" >&2; exit 1
           fi
           version="${TAG#dtc-}"
           # Each part must fit the updater's uint16 and the MSI's limits
-          # (major, minor <= 255).
-          IFS=. read -r a b <<< "$version"
-          if [ "$a" -gt 255 ] || [ "$b" -gt 255 ]; then
-            echo "Version part out of range: $version" >&2; exit 1
-          fi
+          # (major, minor <= 255; the MSI gets X.Y.Z as X.Y.Z.0, so a patch
+          # number is its build number).
+          IFS=. read -r a b c <<< "$version"
+          for part in "$a" "$b" "${c:-0}"; do
+            if [ "$part" -gt 255 ]; then
+              echo "Version part out of range: $version" >&2; exit 1
+            fi
+          done
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "line=$a.$b" >> "$GITHUB_OUTPUT"
+          if [ -n "${c:-}" ]; then echo "patch=true" >> "$GITHUB_OUTPUT"; else echo "patch=false" >> "$GITHUB_OUTPUT"; fi
 
   test:
     name: Vet and test
@@ -402,7 +413,7 @@ jobs:
           make_latest: ${{ env.PUBLISH_CHANNEL == 'true' }}
           fail_on_unmatched_files: true
           body: |
-            Drivetek Connect ${{ env.VERSION }} for Windows and Linux, built on upstream client release ${{ env.UPSTREAM_VERSION }}. ${{ env.VERSION }} is the Drivetek version all the Drivetek Connect apps share and release together; ${{ env.UPSTREAM_VERSION }} is the upstream release this one is rebased on.
+            Drivetek Connect ${{ env.VERSION }} for Windows and Linux, built on upstream client release ${{ env.UPSTREAM_VERSION }}. ${{ needs.check.outputs.patch == 'true' && format('{0} is a desktop-only patch of the {1} line; the other Drivetek Connect apps stay at {1}.', env.VERSION, needs.check.outputs.line) || format('{0} is the Drivetek version all the Drivetek Connect apps share and release together.', env.VERSION) }} ${{ env.UPSTREAM_VERSION }} is the upstream release this one is rebased on.
 
             - Windows 10+: `drivetek-connect-amd64-${{ env.VERSION }}.msi`
             - Debian/Ubuntu: `drivetek-connect-client-*.deb`; Fedora/openSUSE: `.rpm`; Arch: `drivetek-connect-client-*.pkg.tar.zst`; others: `.tar.gz` with `install.sh`. (`drivetek-connect-<arch>-*.pkg.tar.zst` only moves Arch copies from before 1.5 to the new package name.)

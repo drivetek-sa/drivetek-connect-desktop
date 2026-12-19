@@ -190,7 +190,8 @@ and the AUR helper don't fight (`drivetek-connect-client-bin` conflicts with
 
 ## Releasing an update
 
-Push tag `dtc-X.Y`; `.github/workflows/drivetek-release.yml` builds the
+Push tag `dtc-X.Y` (or `dtc-X.Y.Z` for a desktop-only patch within that
+line); `.github/workflows/drivetek-release.yml` builds the
 packages (with the Arch bridge) and the MSI, makes and signs both manifests
 (with the old-name Linux lines), publishes the GitHub release and then the
 channel on `gh-pages`. See `DRIVETEK.md`.

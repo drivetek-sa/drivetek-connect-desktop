@@ -238,9 +238,11 @@ The upstream version is in `UPSTREAM_VERSION` (set it when taking an upstream
 release; the Makefile stamps it as `version.Upstream`). The tunnel (olm)
 reports the upstream version to the server; the user agent has the Drivetek
 version. The updater
-compares dot-separated integers, so 1.1 updates 1.0. The MSI gets `X.Y.0`.
-The deb, rpm and Arch packages use the version as is
-(`version_schema: none`).
+compares dot-separated integers, so 1.1 updates 1.0 and 1.8.1 updates 1.8.
+A three-part `X.Y.Z` (tag `dtc-X.Y.Z`, e.g. `dtc-1.8.1`) is a desktop-only
+patch within the `X.Y` line; the other Drivetek Connect apps stay at `X.Y`.
+The MSI gets `X.Y.0`, or `X.Y.Z.0` for a patch. The deb, rpm and Arch
+packages use the version as is (`version_schema: none`).
 
 Until 13 Dec 2026 versions were `X.Y.Z.N` (the upstream release plus a
 Drivetek build number, last `0.19.2.4`); 1.0 counts as newer, so installed
@@ -252,6 +254,7 @@ Push a tag; `.github/workflows/drivetek-release.yml` does the rest:
 
 ```sh
 git tag dtc-1.1 && git push origin dtc-1.1
+git tag dtc-1.8.1 && git push origin dtc-1.8.1   # a desktop-only patch of the 1.8 line
 ```
 
 It vets and tests, builds the Linux packages (amd64 and arm64, in an Ubuntu
