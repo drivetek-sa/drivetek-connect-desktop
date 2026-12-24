@@ -8,8 +8,12 @@ import (
 func (s *tunnelService) destroyTunnel(config Config) {
 	logger.Debug("Destroy tunnel called")
 
-	s.olm.StopApi()
-	s.olm.StopTunnel()
+	o := s.olm
+	o.StopApi()
+	if !runWithin(stopTunnelTimeout, func() { _ = o.StopTunnel() }) {
+		logger.Error("olm did not stop within %v; the stacks of all goroutines follow", stopTunnelTimeout)
+		logGoroutineStacks()
+	}
 
 	s.olm = nil
 
